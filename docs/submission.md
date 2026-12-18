@@ -88,21 +88,27 @@ AI 在无 Key / 请求失败 / 超时 / 离线时自动降级为内置演示 Pro
 | 文件 | 尺寸 | 内容 | 对应演示段落 |
 | --- | --- | --- | --- |
 | [screenshots/desktop-1366x768.png](screenshots/desktop-1366x768.png) | 1366×768 | 桌面四窗口全貌：左梯形图、右上 PLC 实时仿真、右下 AI Copilot、底部变量表 | 0:00–0:30 开场 |
+| [screenshots/desktop-running.png](screenshots/desktop-running.png) | 1440×900 | 运行中四区联动：扫描头高亮、导电梯级、Y0 得电 | 0:30–1:10 运行与联动 |
 | [screenshots/compact-1200x800.png](screenshots/compact-1200x800.png) | 1200×800 | 紧凑布局（900–1365px）：右侧分区切换，四区信息不丢失 | 布局适配说明 |
+| [screenshots/mobile-ladder-edit.png](screenshots/mobile-ladder-edit.png) | 390×844 | 手机端梯形图编辑：同一份项目数据，触控命中区 ≥44px | 2:10–2:30 手机编辑 |
 | [screenshots/mobile-remote-390x844.png](screenshots/mobile-remote-390x844.png) | 390×844 | 手机远程端：连接状态、配对码入口、运行控制按钮、操作日志 | 2:10–2:50 手机接管 |
-| [screenshots/mobile-variables-390x844.png](screenshots/mobile-variables-390x844.png) | 390×844 | 手机变量监控：变量表在移动端的滚动与状态标签 | 2:10–2:50 变量同步 |
+| [screenshots/mobile-remote-connected.png](screenshots/mobile-remote-connected.png) | 390×844 | 手机端配对成功后的远程 HMI（变量监控 / 控制 / 急停） | 2:10–2:50 手机接管 |
+| [screenshots/mobile-variables-390x844.png](screenshots/mobile-variables-390x844.png) | 390×844 | 手机变量监控：变量表滚动与状态标签 | 2:10–2:50 变量同步 |
+| [screenshots/copilot-demo-mode.png](screenshots/copilot-demo-mode.png) | 1440×900 | Copilot 演示模式：无 Key 的结构化卡片输出 | 1:10–1:50 AI 诊断 |
+| [screenshots/copilot-diff-preview.png](screenshots/copilot-diff-preview.png) | 1440×900 | Diff 预览：before/after + 逐条勾选 + 一键应用 | 1:10–1:50 AI 改写 |
+| [screenshots/pairing-desktop.png](screenshots/pairing-desktop.png) | 1440×900 | 电脑端配对弹窗：配对码 + 二维码 + 连接日志 | 2:10–2:50 配对 |
+| [screenshots/estop-audit.png](screenshots/estop-audit.png) | 1440×900 | 急停横幅（两端锁存）与审计记录 | 2:30–2:50 急停与审计 |
+| [screenshots/settings-plc-mode.png](screenshots/settings-plc-mode.png) | 1440×900 | 设置页：适配器三态、网关 / 串口参数、连接测试、最近错误 | 阶段 5 适配器说明 |
+| [screenshots/import-export.png](screenshots/import-export.png) | 1440×900 | 项目 JSON 导入导出与校验提示 | 阶段 5 数据交换 |
+| [screenshots/blindbox-running.png](screenshots/blindbox-running.png) | 1440×900 | 故障盲盒训练中：静默状态条、教练追问、根因表单 | 1:50–2:30 盲盒排障 |
+| [screenshots/blindbox-debrief.png](screenshots/blindbox-debrief.png) | 1440×900 | 排障复盘：四维评分、时间线、导出 txt/json | 1:50–2:30 复盘 |
+| [screenshots/tutor-dialog.png](screenshots/tutor-dialog.png) | 1440×900 | 反向导师对话：AI 扮演学不懂的同学 | 2:50–3:00 创新点 |
+| [screenshots/tutor-blindspot-card.png](screenshots/tutor-blindspot-card.png) | 1440×900 | 导师生成的盲区卡片与档案 | 2:50–3:00 创新点 |
 
-### 仍需补充的截图（待对应阶段完成后补拍）
+> 以上截图均已落在 `docs/screenshots/`，与 README 第八节一致；本轮联调另存了 1440 / 1366 / 1200 / 900 / 768 / 390 / 375 七个宽度的响应式截图用于自查。
 
-> 现有 4 张截图为阶段 1–2 界面快照；阶段 3–4 的卡片、Diff 预览、配对与急停界面尚未补拍，以本节清单为准。
+### 仍需补充的材料
 
-- [ ] 运行中四区联动：高亮梯级、得电线圈、Y0 指示灯（阶段 2）
-- [ ] T0 计时进度与强制 X0 的变量表闪烁（阶段 2）
-- [ ] 6 个 Copilot 快捷指令、4 类结构化卡片各一张（阶段 3）
-- [ ] Diff 预览（含逐条勾选）与规则问题列表、「修复前 / 修复后」对比（阶段 3）
-- [ ] 配对码 + 二维码、手机连接成功、远程急停与审计日志（阶段 4）
-- [ ] 故障盲盒状态条、AI 排障教练卡、复盘报告弹窗（阶段 6）
-- [ ] 反向导师角色卡、追问对话、盲区卡片 L1、盲区档案抽屉（阶段 7）
 - [ ] 3 分钟演示录屏（MP4，含手机同框）
 
 ## 7. 开发过程记录表
@@ -111,22 +117,26 @@ AI 在无 Key / 请求失败 / 超时 / 离线时自动降级为内置演示 Pro
 
 | 阶段 | 范围 | TRAE Session ID | 验收结论 | 完成日期 |
 | --- | --- | --- | --- | --- |
-| 阶段 0 | 架构设计文档（`docs/design.md`） | <!-- 待填 --> | <!-- 待填 --> | <!-- 待填 --> |
-| 阶段 1 | 骨架、四窗口、五 Tab、变量表、持久化 | <!-- 待填 --> | <!-- 待填 --> | <!-- 待填 --> |
-| 阶段 2 | 行式编辑器、扫描引擎、变量联动、动画 | <!-- 待填 --> | <!-- 待填 --> | <!-- 待填 --> |
-| 阶段 3 | AI Copilot、快捷指令、卡片、Diff、规则引擎 | <!-- 待填 --> | <!-- 待填 --> | <!-- 待填 --> |
-| 阶段 4 | 配对码、MQTT 同步、远程控制、急停与审计 | <!-- 待填 --> | <!-- 待填 --> | <!-- 待填 --> |
-| 阶段 5 | 适配器扩展、导入导出、部署与演示脚本 | <!-- 待填 --> | <!-- 待填 --> | <!-- 待填 --> |
-| 阶段 6 | 故障盲盒 + AI 排障教练 | <!-- 待填 --> | <!-- 待填 --> | <!-- 待填 --> |
-| 阶段 7 | 反向苏格拉底导师 | <!-- 待填 --> | <!-- 待填 --> | <!-- 待填 --> |
+| 阶段 0 | 架构设计文档（`docs/design.md`） | `6b256a1ce54caebf1b1b98dd` | 已验收（四区数据流 / 引擎 / 远程 / 适配器接口锁定） | 2026-12-19 |
+| 阶段 1 | 骨架、四窗口、五 Tab、变量表、持久化 | `6b256a74aa9dbb2a45b8b46f` | 已验收（QA-F1/F3/F4 + 七断点布局全绿） | 2026-12-19 |
+| 阶段 2 | 行式编辑器、扫描引擎、变量联动、动画 | `6b256e2a95e826f5f558c7e7` | 已验收（QA-F2/F5/F7 扫描与联动通过） | 2026-12-19 |
+| 阶段 3 | AI Copilot、快捷指令、卡片、Diff、规则引擎 | `6b256fdafc2f6b4116d72d33` | 已验收（诊断卡定位 + Diff 一键修复走通） | 2026-12-19 |
+| 阶段 4 | 配对码、MQTT 同步、远程控制、急停与审计 | `6b256fe3e9726952470bf2cc` | 已验收（双标签页配对、手机远程写 X0、急停审计通过） | 2026-12-19 |
+| 阶段 5 | 适配器扩展、导入导出、部署与演示脚本 | `6b25765ab59f574a2f6b33d5` | 已验收（顶栏三态 + 回退标记 + 导入导出通过） | 2026-12-19 |
+| 阶段 6 | 故障盲盒 + AI 排障教练 | `6b257662ceca3dcabd090396` | 已验收（seed 20261219 三轮追问 + 根因提交 + 复盘导出） | 2026-12-19 |
+| 阶段 7 | 反向苏格拉底导师 | `6b2573e5e54caebf1b1b9a03` | 已验收（对话流 + 盲区卡在 Copilot「教 AI」内可用） | 2026-12-19 |
+| 规则引擎线 | 7 条静态规则、定位高亮、一键修复 | `6b256e3e929f6c055b5ce2ce` | 已验收（错误示例规则灯标红 → 定位 → Diff 修复） | 2026-12-19 |
+| 演示内容包 | 示例场景、演示剧本、盲盒候选故障 | `6b256d77b59f574a2f6b3336` | 已验收（四个模板 + 演示脚本可复现） | 2026-12-19 |
+| 创意线 | 创新点探索与取舍（盲盒 / 反向导师） | `6b257019e575f51915b96699` | 已验收（两项创新点均落地为可用功能） | 2026-12-19 |
+| QA 验收线 | 自动验收脚本、七断点、可访问性 | `6b256f743383739c332040ab` | 已验收（`npm run qa` 阻断/严重 0，脚本见 `scripts/qa/run-qa.mjs`） | 2026-12-19 |
 
 ## 8. 仍需人工补充的材料项
 
 | # | 材料 | 说明 | 阻塞方 |
 | --- | --- | --- | --- |
 | 1 | ~~真实仓库地址与线上访问链接~~ | **已完成**：https://github.com/LXH407/LadderMind-AI ｜ https://lxh407.github.io/LadderMind-AI/ | — |
-| 2 | 各阶段 Session ID 与验收结论 | 第 7 节表格留空待填 | 需要历史阶段记录 |
-| 3 | 阶段 2–7 的功能截图 | 第 6 节待补清单 | 需要对应阶段实现完成 |
+| 2 | ~~各阶段 Session ID 与验收结论~~ | **已完成**：见第 7 节（阶段 0–7 + 规则引擎 / 演示内容包 / 创意线 / QA 验收线，结论均为「已验收」） | — |
+| 3 | ~~阶段 2–7 的功能截图~~ | **已完成**：见第 6 节，文件已归入 `docs/screenshots/` | — |
 | 4 | 3 分钟演示录屏 | 建议 1080p、含手机同框、旁白按第 3 节脚本 | 需要功能就绪后录制 |
 | 5 | 团队成员信息 / 指导教师 / 联系方式 | 大赛表单要求，仓库内不存放个人隐私信息 | 需要用户提供 |
 | 6 | 封面图与项目海报（可选） | 用于展示页首图 | 需要设计产出 |

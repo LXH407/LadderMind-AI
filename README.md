@@ -14,7 +14,7 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 
 ## 一、当前进度（如实标注）
 
-项目按 7 个阶段推进，本仓库从**阶段 1–2 的项目骨架与仿真/规则引擎**起步，当前快照已覆盖到阶段 4，阶段 6–7 为已设计未实现。
+项目按 8 个阶段推进，**阶段 1–7 已全部完成并整体联调通过**（`npm run qa` 阻断 / 严重项 0），阶段 8「扫描磁带」为规划中。
 
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
@@ -22,11 +22,12 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 | 阶段 2 | 行式梯形图编辑器、MockPLCAdapter、离散扫描周期引擎、变量联动、被控对象动画、运行控制 | **已完成**：梯形图可编辑（元件库、检查器、上限校验），扫描引擎驱动四区联动 |
 | 阶段 3 | AI Copilot、快捷指令、演示模式、四类结构化卡片、Diff 预览与应用、7 条规则 | **已完成**：演示 / OpenAI 兼容 / 规则引擎三个 Provider，任何写入项目的改动都先走 Diff 预览 |
 | 阶段 4 | 配对码 + 二维码、MQTT over WebSocket 同步、手机远程控制、急停与操作审计日志 | **已完成**：MQTT / 同浏览器 BroadcastChannel / 本地演示三种传输，急停双记录审计 |
-| 阶段 5 | 适配器扩展、项目导入导出、部署与演示脚本 | **部分完成**：`MockPLCAdapter` 可用，项目 JSON 导入导出可用；Web Serial 与 Modbus 网关仅为占位（只保证选项存在与失败回退）；Service Worker 离线缓存未做 |
-| 阶段 6 | 故障盲盒 + AI 排障教练 | 规划中，设计已完成：[docs/feature-fault-blind-box.md](docs/feature-fault-blind-box.md) |
-| 阶段 7 | 反向苏格拉底导师（AI 扮演学不懂的同学，让学习者讲给 AI 听） | 规划中，设计已完成：[docs/feature-reverse-socratic-tutor.md](docs/feature-reverse-socratic-tutor.md) |
+| 阶段 5 | 适配器扩展、项目导入导出、设置页、部署与演示脚本 | **已完成**：模拟 PLC 可用；Modbus 网关与 Web Serial 为真实连接实现，连接失败自动回退模拟 PLC，顶栏显示三态与「已回退」原因；Service Worker 离线缓存未做（断网仍可整站演示，见第六节） |
+| 阶段 6 | 故障盲盒 + AI 排障教练 | **已完成**：seed 可复现的故障注入、规则式教练三轮追问、根因判定与复盘导出（设计见 [docs/feature-fault-blind-box.md](docs/feature-fault-blind-box.md)） |
+| 阶段 7 | 反向苏格拉底导师（AI 扮演学不懂的同学，让学习者讲给 AI 听） | **已完成**：Copilot「教 AI」模式内的角色对话、知识点盲区卡与盲区档案（设计见 [docs/feature-reverse-socratic-tutor.md](docs/feature-reverse-socratic-tutor.md)） |
+| 阶段 8 | 扫描磁带（示波器式扫描回放：按扫描号回看 X/Y/M/T 波形与梯级导通） | 规划中（本期不实现，不在演示中承诺） |
 
-> 说明：标注「规划中」的功能**没有**在本仓库实现，README 与提交材料中不作可用性承诺；标注「部分完成」的项以上述边界为准。
+> 说明：标注「规划中」的功能**没有**在本仓库实现，README 与提交材料中不作可用性承诺。
 
 ## 二、核心功能（按设计目标）
 
@@ -39,15 +40,19 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 | 右下窗口 · AI Copilot | 对话式解释、诊断、改写梯形图，结果以卡片 + Diff 呈现 | 6 个快捷指令、4 类卡片、Diff 预览与应用、撤销、Provider 设置（可填自备 Key） |
 | 底部通栏 · 变量表 | 地址 / 名称 / 类型 / 当前值 / 来源 / 强制状态 / 远程操作状态，搜索与区筛选 | 已完成：实时值、闪烁高亮、强制/释放、来源与远程操作状态 |
 
-900–1365px 为紧凑布局（右侧分区切换），<900px 进入移动端五 Tab 布局。
+900–1365px 为紧凑布局（右侧分区切换），<900px 进入移动端五 Tab 布局（梯形图 / 仿真 / Copilot / 变量表 / 远程控制 + 设置）。
 
 ### 2. 手机远程端
 
 手机浏览器直接打开同一个地址即可进入移动布局：梯形图 Tab 可编辑（与桌面共用同一份项目数据），远程控制页提供连接状态、配对码、变量监控、运行控制与操作日志。手机作为远程端时通过 MQTT over WebSocket 连接，公共 Broker 不可用时可降级为同浏览器 BroadcastChannel 演示通道或本地演示模式；急停权限高于读写权限，任何一端触发都会同步到另一端并写入审计。
 
+手机端强制输入走显式 `sim/setInput`（带 `origin = mobile-remote`），电脑端变量表来源列同步显示「手机远程」；电脑端 Copilot 产出的结构化诊断（级别 / 梯级 / 地址 / 建议）也会同步到手机端「AI 诊断提醒」。
+
 ### 3. AI Copilot
 
 对话式入口，支持四类结构化输出：代码卡（ST 代码）、诊断卡（问题原因与排查顺序）、预测卡（修改后的运行结果）、仿真解释卡（为什么 Y0 不亮）。三个 Provider 可选：**演示模式**（内置脚本，无需 Key）、**OpenAI 兼容**（自备 Key 与 endpoint，Key 只存本地）、**规则引擎**（把 7 条确定性规则的结果转成诊断卡）。所有会写入项目的 AI 结果必须先渲染 Diff、用户点「应用」才落库，应用后可单步撤销；无 Key / 请求失败 / 断网时自动降级为演示模式并显示「演示模式」徽标，不弹错误打断演示。
+
+Copilot 面板有三个模式：**问 AI**（对话 + 卡片 + Diff）、**教 AI**（反向苏格拉底导师）、**盲盒教练**（故障盲盒的排障追问，与仿真区浮动抽屉复用同一套教练卡）。
 
 ### 4. 规则引擎
 
@@ -64,6 +69,20 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 | `dead-logic` | 恒不成立或被孤立的死逻辑 |
 
 规则以注册表方式接入（`registerRule`），新增规则不需要改动主流程；单条规则抛异常不影响其它规则。
+
+### 5. 故障盲盒 + AI 排障教练（阶段 6）
+
+点仿真区「故障盲盒」按 seed（如 `20261219`）注入一处可复现故障（双线圈篡改 / 互锁短接 / 传感器抖动 / 定时器复位缺失），学习者只能看现象、不能看答案：规则式教练会引用当时扫描的 `X/Y/M/T` 实测值反问三轮（L1→L2 提示逐级给方向），学习者提交根因后由确定性判定给出「正确 / 部分正确 / 错误 + 缺少哪几个维度」，最后生成可导出的复盘报告（评分、时间线、观测记录）。判定不依赖模型，断网也能完整跑完。
+
+### 6. 反向苏格拉底导师（阶段 7）
+
+Copilot 的「教 AI」模式：AI 扮演一个学不懂的同学，让学习者把梯形图讲给它听。对话中会追问概念、暴露理解盲区，并把盲区沉淀成知识点卡片（L1 级提示），可在盲区档案里回看；这条链路同样不写项目、不产生 Diff，与「问 AI」的产物互不污染。
+
+### 7. 适配器、设置与自动验收（阶段 5 / QA 线）
+
+- **适配器三态**：顶栏实时显示「模拟 PLC / 真实 PLC 网关（未连接）/ Web Serial（不支持）」，真实适配器连接失败会自动回退模拟 PLC，并显示警告色「已回退」小字（悬浮看原因）。安全默认是**启动一律先连模拟 PLC**，真实网关需在设置页二次确认后才连。
+- **设置页**：仿真面板「连接设置」、桌面右侧浮动页签、移动端 TabBar「设置」三个入口都打开同一个弹窗（适配器模式 / 网关与串口参数 / 连接测试 / 最近错误 / 项目导入导出）。
+- **自动验收**：`npm run qa` 会跑构建 + 类型检查、七种宽度（1440/1366/1200/900/899/768/414/375）的横向溢出与遮挡、触摸目标、文本重叠与截断、可访问性、示例场景切换、运行/暂停/单步/复位、X→Y 联动、非法导入等 32 项检查，阻断 / 严重项非 0 时退出码为 1。
 
 ## 三、技术栈与零后端架构
 
@@ -183,12 +202,27 @@ server {
 
 ## 八、截图
 
+> 全部截图来自本仓库当前版本的实际运行界面（阶段 2–7 完成后统一补拍）。
+
 | 截图 | 场景 |
 | --- | --- |
-| [desktop-1366x768.png](docs/screenshots/desktop-1366x768.png) | 桌面四窗口：左梯形图、右上仿真、右下 Copilot、底部变量表（1366×768） |
-| [compact-1200x800.png](docs/screenshots/compact-1200x800.png) | 紧凑布局：900–1365px 下右侧分区切换（1200×800） |
-| [mobile-remote-390x844.png](docs/screenshots/mobile-remote-390x844.png) | 手机远程端：连接状态、配对码、控制按钮与操作日志（390×844） |
-| [mobile-variables-390x844.png](docs/screenshots/mobile-variables-390x844.png) | 手机变量监控：变量表在移动端滚动与状态标签（390×844） |
+| [desktop-1366x768.png](docs/screenshots/desktop-1366x768.png) | 桌面四窗口全貌（1366×768） |
+| [desktop-running.png](docs/screenshots/desktop-running.png) | 运行中的四区联动：扫描头高亮、导电梯级、得电线圈 |
+| [compact-1200x800.png](docs/screenshots/compact-1200x800.png) | 紧凑布局：900–1365px 下右侧分区切换 |
+| [mobile-ladder-edit.png](docs/screenshots/mobile-ladder-edit.png) | 手机端梯形图编辑（与桌面共用同一份项目数据） |
+| [mobile-remote-390x844.png](docs/screenshots/mobile-remote-390x844.png) | 手机远程端：连接状态、配对码入口、控制按钮与操作日志 |
+| [mobile-remote-connected.png](docs/screenshots/mobile-remote-connected.png) | 手机端完成配对后的远程 HMI（变量监控 + 运行控制 + 急停） |
+| [mobile-variables-390x844.png](docs/screenshots/mobile-variables-390x844.png) | 手机变量监控：变量表滚动与状态标签 |
+| [copilot-demo-mode.png](docs/screenshots/copilot-demo-mode.png) | Copilot 演示模式：无需 Key 的结构化卡片输出 |
+| [copilot-diff-preview.png](docs/screenshots/copilot-diff-preview.png) | Diff 预览：梯级级 before/after + 逐条勾选 + 一键应用 |
+| [pairing-desktop.png](docs/screenshots/pairing-desktop.png) | 电脑端配对弹窗：6 位配对码 + 二维码 + 连接日志 |
+| [estop-audit.png](docs/screenshots/estop-audit.png) | 急停触发后的两端横幅与审计记录 |
+| [settings-plc-mode.png](docs/screenshots/settings-plc-mode.png) | 设置页：适配器三态、网关 / 串口参数、连接测试 |
+| [import-export.png](docs/screenshots/import-export.png) | 项目 JSON 导入导出与校验提示 |
+| [blindbox-running.png](docs/screenshots/blindbox-running.png) | 故障盲盒训练中：静默状态条、教练追问、根因表单 |
+| [blindbox-debrief.png](docs/screenshots/blindbox-debrief.png) | 排障复盘报告：四维评分 + 时间线 + 导出 |
+| [tutor-dialog.png](docs/screenshots/tutor-dialog.png) | 反向导师对话：AI 扮演学不懂的同学追问 |
+| [tutor-blindspot-card.png](docs/screenshots/tutor-blindspot-card.png) | 导师生成的盲区卡片与档案 |
 
 ## 九、文档索引
 
