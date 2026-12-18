@@ -7,15 +7,12 @@ import type {
   VariableOrigin,
 } from '../types';
 import type { ElementKind } from '../types';
-import { activateAdapter, setMockPorts } from '../adapters';
 import { getTemplate } from '../templates';
-import { buildExportName } from '../utils/format';
-import { downloadJson } from '../utils/download';
+import { exportProjectJson, readProjectFile } from '../project';
 import { createId } from '../utils/id';
 import { nowIso } from '../utils/time';
-import { validateProject } from '../utils/validate';
 import { aiStore } from './aiStore';
-import { mockPlcPorts } from './mockPorts';
+import { initAdapterStore, requestAdapterMode } from './adapterStore';
 import { projectStore, type ProjectSource } from './projectStore';
 import { remoteStore } from './remoteStore';
 import { simStore } from './simStore';
@@ -52,32 +49,22 @@ export function loadTemplate(templateId: string): void {
 }
 
 export function importProjectFile(file: File): void {
-  const reader = new FileReader();
-  reader.onload = () => {
-    try {
-      const parsed: unknown = JSON.parse(String(reader.result ?? ''));
-      const result = validateProject(parsed);
-      if (!result.ok || !result.project) {
-        toast('danger', `导入失败：${result.error ?? '文件格式不正确'}`);
-        return;
-      }
-      applyProject(result.project, 'import');
-      toast('success', `已导入项目：${result.project.name}`);
-    } catch {
-      toast('danger', '导入失败：文件不是合法的 JSON');
+  void readProjectFile(file).then((result) => {
+    if (!result.ok) {
+      toast('danger', `导入失败：${result.error}`);
+      return;
     }
-  };
-  reader.onerror = () => {
-    toast('danger', '导入失败：文件读取错误');
-  };
-  reader.readAsText(file);
+    applyProject(result.project, 'import');
+    const migrated = result.migratedFrom !== undefined ? `（已从 v${result.migratedFrom} 迁移）` : '';
+    toast('success', `已导入项目：${result.project.name}${migrated}`);
+  });
 }
 
 export function exportCurrentProject(): void {
   const { project } = projectStore.getState();
   try {
-    downloadJson(buildExportName(project.name, project.meta.templateId), project);
-    toast('success', '已导出当前项目 JSON');
+    const { filename } = exportProjectJson(project);
+    toast('success', `已导出项目 JSON：${filename}`);
   } catch {
     toast('danger', '导出失败：当前浏览器不支持文件下载');
   }
@@ -96,51 +83,17 @@ export function setMobileTab(tab: 'ladder' | 'sim' | 'copilot' | 'variables' | '
 }
 
 /**
- * 启动时接入默认适配器（模拟 PLC）：
- * 注册 I/O 端点 → 连接 → 把自描述状态写入 simStore 供顶栏展示。
+ * 启动时接入默认适配器（模拟 PLC）。
+ * 阶段 5 起实现迁移到 `adapterStore`（配置持久化 / 回退记录 / 设置页共用一份状态），
+ * 本入口保留原名，避免阶段 2–4 的调用方改动。
  */
-export async function initSimRuntime(): Promise<void> {
-  setMockPorts(mockPlcPorts);
-  try {
-    const { adapter } = await activateAdapter('mock');
-    const status = adapter.getStatus();
-    simStore.dispatch({
-      type: 'sim/setAdapter',
-      label: status.modeLabel,
-      status: status.status,
-      plcMode: 'mock',
-    });
-    adapter.onStateChange((next) => {
-      simStore.dispatch({
-        type: 'sim/setAdapter',
-        label: next.modeLabel,
-        status: next.status,
-        plcMode: next.id === 'mock' ? 'mock' : 'gateway',
-      });
-    });
-  } catch {
-    simStore.dispatch({ type: 'sim/setAdapter', label: '模拟 PLC', status: 'error', plcMode: 'mock' });
-  }
+export function initSimRuntime(): void {
+  initAdapterStore();
 }
 
+/** 顶栏 PLC 模式切换（阶段 2 兼容入口，内部走 adapterStore 的二次确认流程） */
 export function setPlcMode(mode: 'mock' | 'gateway'): void {
-  uiStore.dispatch({ type: 'ui/setPlcMode', plcMode: mode });
-  if (mode === 'mock') {
-    void initSimRuntime();
-    toast('info', '已切换到模拟 PLC');
-    return;
-  }
-  void activateAdapter('modbus-gateway').then((result) => {
-    simStore.dispatch({
-      type: 'sim/setAdapter',
-      label: result.adapter.getStatus().modeLabel,
-      status: result.adapter.getStatus().status,
-      plcMode: 'mock',
-    });
-    uiStore.dispatch({ type: 'ui/setPlcMode', plcMode: 'mock' });
-    const reason = result.fallback?.reason ?? '真实 PLC 网关未连接';
-    toast('warning', `真实 PLC 网关连接失败：${reason}。已回退到模拟 PLC，演示不受影响。`);
-  });
+  requestAdapterMode(mode === 'gateway' ? 'modbus-gateway' : 'mock');
 }
 
 /** 本地 / 远程共用的输入点切换入口（仅 X 区） */

@@ -4,7 +4,8 @@
  */
 import type { LadderProject, PLCConnectionState, SimState, SimTimerRuntime } from '../types';
 import { createPlantState, resolveScene } from './plantModels';
-import { scanOnce, scanIntervalMs, SIM_STEP_MS, type ScanOptions } from './scanCycle';
+import { scanOnce, SIM_STEP_MS, type ScanOptions } from './scanCycle';
+import { hookAfterScan, hookBeforeScan } from './faultHook';
 
 export { evaluateRung, contactOn, isContactKind, isCoilKind } from './evaluate';
 export { derivePlant, createPlantState, resolveScene } from './plantModels';
@@ -99,7 +100,10 @@ export function createInitialSimState(project: LadderProject, options: InitialSi
 
 /** 执行一次扫描并合并成新的 SimState（合并逻辑在此，便于单测） */
 export function stepSimState(project: LadderProject, state: SimState, options: ScanOptions = {}): SimState {
-  const result = scanOnce(project, state, options);
+  // 阶段 6：故障盲盒在这里挂一次钩子（无运行态时零开销直通，见 engine/faultHook.ts）
+  const pre = hookBeforeScan(project, state);
+  const scanOptions = pre.inputs ? { ...options, inputs: pre.inputs } : options;
+  const result = hookAfterScan(state, scanOnce(pre.project, state, scanOptions));
   return {
     ...state,
     scanCount: result.scanCount,
@@ -128,5 +132,3 @@ export function stepSimStateBatch(
   }
   return next;
 }
-
-export { scanIntervalMs as scanIntervalForSpeed };

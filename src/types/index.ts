@@ -6,3 +6,4 @@ export * from './rules';
 export * from './remote';
 export * from './adapter';
 export * from './template';
+export * from './tutor';

@@ -160,16 +160,34 @@ function measureAssets(bundleOk = true) {
   const jsGzip = sum(js, 'gzip');
   const cssGzip = sum(css, 'gzip');
   const budget = 260 * 1024;
+
+  // 首屏口径：dist/index.html 直接引用的 entry JS + CSS（按需 chunk 不计入，如 MQTT / 导师 / AI 剧本）
+  const indexPath = path.join(ROOT, 'dist', 'index.html');
+  const firstScreenFiles = [];
+  if (existsSync(indexPath)) {
+    const html = readFileSync(indexPath, 'utf8');
+    [...html.matchAll(/(?:src|href)="\/(assets\/[^"]+\.(?:js|css))"/g)].forEach((match) => {
+      const file = match[1].replace('assets/', '');
+      const asset = assets.find((item) => item.file === file);
+      if (asset && !firstScreenFiles.some((item) => item.file === file)) firstScreenFiles.push(asset);
+    });
+  }
+  const firstScreenJs = firstScreenFiles.filter((a) => a.file.endsWith('.js'));
+  const firstScreenCss = firstScreenFiles.filter((a) => a.file.endsWith('.css'));
+  const firstScreenJsGzip = sum(firstScreenJs, 'gzip');
+  const firstScreenCssGzip = sum(firstScreenCss, 'gzip');
+  const lazyJs = js.filter((item) => !firstScreenJs.some((entry) => entry.file === item.file));
+
   record({
     id: 'QA-B3',
     group: '构建与类型',
-    title: '产物体积（JS/CSS 原始 + gzip）',
-    status: !bundleOk ? 'WARN' : jsGzip > budget ? 'FAIL' : 'PASS',
+    title: '首屏产物体积（JS/CSS 原始 + gzip）',
+    status: !bundleOk ? 'WARN' : firstScreenJsGzip > budget ? 'FAIL' : 'PASS',
     severity: !bundleOk ? 'info' : 'critical',
-    detail: `${!bundleOk ? '⚠ dist 不是本次构建产物（可能陈旧）：' : ''}JS ${(sum(js, 'raw') / 1024).toFixed(1)}KB / gzip ${(jsGzip / 1024).toFixed(1)}KB；CSS ${(sum(css, 'raw') / 1024).toFixed(1)}KB / gzip ${(cssGzip / 1024).toFixed(1)}KB（预算：首屏 JS gzip < 260KB，design.md 2.4）`,
-    evidence: { assets, jsGzip, cssGzip, budget, freshBuild: bundleOk },
+    detail: `${!bundleOk ? '⚠ dist 不是本次构建产物（可能陈旧）：' : ''}首屏 JS ${(sum(firstScreenJs, 'raw') / 1024).toFixed(1)}KB / gzip ${(firstScreenJsGzip / 1024).toFixed(1)}KB；首屏 CSS ${(sum(firstScreenCss, 'raw') / 1024).toFixed(1)}KB / gzip ${(firstScreenCssGzip / 1024).toFixed(1)}KB（预算：首屏 JS gzip < 260KB，design.md 2.4）。按需 chunk（不计入首屏）：${lazyJs.map((a) => `${a.file.split('-')[0]} ${(a.gzip / 1024).toFixed(1)}KB`).join(' / ') || '无'}；全量 JS gzip ${(jsGzip / 1024).toFixed(1)}KB / CSS gzip ${(cssGzip / 1024).toFixed(1)}KB`,
+    evidence: { assets, firstScreenFiles: firstScreenFiles.map((a) => a.file), firstScreenJsGzip, firstScreenCssGzip, jsGzip, cssGzip, budget, freshBuild: bundleOk },
   });
-  return { assets, jsGzip, cssGzip };
+  return { assets, jsGzip, cssGzip, firstScreenJsGzip };
 }
 
 /* ============================== 2. 服务与浏览器 ============================== */
@@ -1041,7 +1059,9 @@ async function main() {
       page.evaluate(() => {
         const badge = document.querySelector('.lm-panel--sim .lm-panel__header .lm-badge')?.textContent?.trim() ?? null;
         const footer = document.querySelector('.lm-panel--sim .lm-panel__footer')?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
-        const scan = Number((footer || '').match(/扫描计数\s*(\d+)/)?.[1] ?? -1);
+        // 扫描号只取状态条第一个 span（"扫描 12"）；整段 textContent 会与耗时拼成 "扫描 120.10ms" 而误读
+        const scanSpan = document.querySelector('.lm-panel--sim .lm-panel__footer .lm-sim__status > span:first-child')?.textContent ?? '';
+        const scan = Number(scanSpan.match(/(\d+)/)?.[1] ?? -1);
         const topStatus = [...document.querySelectorAll('.lm-status')]
           .map((node) => node.textContent.replace(/\s+/g, ' ').trim())
           .find((text) => text.includes('运行状态')) ?? null;

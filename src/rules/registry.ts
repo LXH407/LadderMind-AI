@@ -1,6 +1,15 @@
 /**
  * 规则注册表：规则以「注册」方式接入，新增规则不需要改动本文件的主流程。
  * 运行顺序 = 注册顺序；结果排序 = error → warning → info，同级别按梯级序号升序。
+ *
+ * 统一形态（docs/design.md §12 第 1 项）：`registerRule / listRules / getRule`。
+ *
+ * 新增一条规则的最小步骤（5 行内）：
+ * 1. 新建 `src/rules/xxx.ts`：`export const xxx: RuleDefinition = { id, name, severity, description, check(ctx) { … } }`；
+ * 2. 在 `src/rules/index.ts` 里 `import { xxx } from './xxx'`；
+ * 3. 调一次 `registerRule(xxx)`；
+ * 4. 如需一键修复，在定义里加 `fixer(issue, project)`，规则引擎会自动挂到 `issue.fix`；
+ * 5. 完成——Copilot / 诊断面板只遍历 `listRules()`，不需要改 UI 或 AI 主流程。
  */
 import type {
   IssueSeverity,
@@ -28,10 +37,12 @@ export function registerRule(rule: RuleDefinition): void {
   rules.set(rule.id, rule);
 }
 
+/** 列出全部已注册规则（注册顺序 = 运行顺序） */
 export function listRules(): RuleDefinition[] {
   return Array.from(rules.values());
 }
 
+/** 按 id 取规则（用于「只跑某条规则」或文档生成） */
 export function getRule(id: string): RuleDefinition | undefined {
   return rules.get(id);
 }

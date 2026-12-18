@@ -1,4 +1,11 @@
-export { buildTemplateProject, DEFAULT_TEMPLATE_ID, getDefaultTemplate, getTemplate, listTemplates } from './registry';
+export {
+  buildTemplateProject,
+  DEFAULT_TEMPLATE_ID,
+  getDefaultTemplate,
+  getTemplate,
+  listTemplates,
+  registerTemplate,
+} from './registry';
 export { motorForwardReverse } from './motorForwardReverse';
 export { conveyorDelayStop } from './conveyorDelayStop';
 export { trafficLight } from './trafficLight';

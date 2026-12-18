@@ -56,6 +56,29 @@
   accent-color: var(--color-primary);
 }
 
+/*
+ * 阶段 6：盲盒训练态。
+ * 只加一个不可点击 chip；值变化闪烁统一用 warning 色（不针对异常行，避免靠颜色定位）。
+ */
+.lm-vars__training-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--color-warning);
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-soft);
+  color: var(--color-text);
+  font-size: var(--font-12);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.lm-vars--blindbox .lm-var-row.is-flash td {
+  animation-name: lm-flash;
+  animation-duration: 300ms;
+}
+
 .lm-var-table__scroll {
   flex: 1;
   min-height: 0;

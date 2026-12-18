@@ -22,6 +22,14 @@ export function EstopBanner() {
   if (!estop.latched) return null;
   const record = estops.find((item) => item.id === estop.recordId);
   const canRelease = role === 'host' || transport === 'local-demo';
+  const sourceText =
+    role === 'host'
+      ? estop.source === 'remote'
+        ? `手机远程${record?.deviceLabel ? ` · ${record.deviceLabel}` : ''}`
+        : '电脑端'
+      : estop.source === 'remote'
+        ? '本机（手机端）触发'
+        : '电脑端触发';
 
   return createPortal(
     <div className="lm-estop" role="alert" aria-live="assertive">
@@ -29,8 +37,7 @@ export function EstopBanner() {
       <div className="lm-estop__text">
         <strong>急停已触发 · 输出全部断开</strong>
         <span>
-          {estop.source === 'remote' ? '手机远程' : '电脑端'}
-          {record?.deviceLabel ? ` · ${record.deviceLabel}` : ''}
+          {sourceText}
           {record ? ` · 扫描 #${record.snapshot.scanCount}` : ''}
           {record && record.snapshot.activeOutputs.length > 0
             ? ` · 当时得电 ${record.snapshot.activeOutputs.join('/')}`

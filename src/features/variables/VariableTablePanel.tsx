@@ -5,6 +5,8 @@ import SearchInput from '../../components/common/SearchInput';
 import Panel from '../../components/layout/Panel';
 import type { VariableArea } from '../../types';
 import { AREA_LABELS } from '../../constants/addresses';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { blindBoxStore, noteArea, noteObserve } from '../../store/blindBoxStore';
 import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
 import { selectVariableRows } from '../../store/selectors';
@@ -17,6 +19,10 @@ const AREA_FILTERS: Array<VariableArea | 'all'> = ['all', 'X', 'Y', 'M', 'T'];
 export function VariableTablePanel() {
   const project = useStoreSelector(projectStore, (state) => state.project);
   const sim = useStoreSelector(simStore, (state) => state);
+  const isMobile = useMediaQuery('(max-width: 899px)');
+  const blindBoxActive = useStoreSelector(blindBoxStore, (state) =>
+    Boolean(state.session && (state.session.status === 'active' || state.session.status === 'suspended')),
+  );
   const [query, setQuery] = useState('');
   const [area, setArea] = useState<VariableArea | 'all'>('all');
   const [onlyForced, setOnlyForced] = useState(false);
@@ -55,11 +61,15 @@ export function VariableTablePanel() {
         </div>
       }
     >
-      <div className="lm-vars">
+      <div className={`lm-vars${blindBoxActive ? ' lm-vars--blindbox' : ''}`}>
         <div className="lm-vars__toolbar">
           <SearchInput
             value={query}
-            onChange={setQuery}
+            onChange={(value) => {
+              setQuery(value);
+              // 盲盒期间：学生按地址搜索也算一次观测（不改变任何展示）
+              if (blindBoxActive && /^[XYMT]\d{1,3}$/i.test(value.trim())) noteObserve(value.trim());
+            }}
             placeholder="搜索地址或名称，例如 X0 / 正转"
             ariaLabel="搜索变量"
           />
@@ -70,12 +80,20 @@ export function VariableTablePanel() {
                 type="button"
                 className={`lm-filter-btn${area === item ? ' is-active' : ''}`}
                 aria-pressed={area === item}
-                onClick={() => setArea(item)}
+                onClick={() => {
+                  setArea(item);
+                  if (blindBoxActive && item !== 'all') noteArea(item);
+                }}
               >
                 {item === 'all' ? '全部' : `${item} ${AREA_LABELS[item]}`}
               </button>
             ))}
           </div>
+          {blindBoxActive && !isMobile ? (
+            <span className="lm-vars__training-chip" aria-label="当前处于排障训练状态">
+              排障训练中
+            </span>
+          ) : null}
           <label className="lm-vars__checkbox">
             <input
               type="checkbox"

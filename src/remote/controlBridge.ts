@@ -124,6 +124,7 @@ export function buildRunPayload(project: LadderProject, sim: SimState): RemoteRu
       trafficLight: sim.plant.trafficLight,
     },
     lastEstopId: remoteStore.getState().estop.recordId ?? undefined,
+    lastEstopSource: remoteStore.getState().estop.source ?? undefined,
   };
 }
 
@@ -199,11 +200,11 @@ export function triggerEmergencyStop(input: {
   simStore.dispatch({ type: 'sim/estop' });
 }
 
-/** 解除急停（电脑端横幅 / 手机端复位触发） */
+/** 解除急停（电脑端横幅 / 手机端复位触发）：只清锁存，复位走独立入口 */
 export function releaseEmergencyStopLatch(releasedBy: 'local' | 'remote'): void {
   const { estop } = remoteStore.getState();
   const project = projectStore.getState().project;
-  simStore.dispatch({ type: 'sim/reset', project });
+  simStore.dispatch({ type: 'sim/releaseEstop', project });
   if (estop.latched) {
     if (estop.recordId) releaseEmergencyStop(estop.recordId, releasedBy);
     remoteStore.dispatch({ type: 'remote/setEstop', latched: false });
@@ -295,11 +296,8 @@ export function executeCommand<T extends RemoteWireCommandType>(
       if (variable.remoteState === 'blocked') return reject(`${address} 禁止远程写入`);
       const current = Boolean(sim.values[address]);
       const next = Boolean(payload.value);
-      if (current !== next) {
-        // TODO（阶段 2）：simStore 只有 toggleInput，没有显式 setInput；
-        // 期望值不同则调一次 toggle，等价于「写到目标值」。
-        simStore.dispatch({ type: 'sim/toggleInput', address, origin: 'mobile-remote' });
-      }
+      // 显式写值：origin 标记为手机远程，变量表来源列据此显示「手机远程」
+      simStore.dispatch({ type: 'sim/setInput', address, value: next, origin: 'mobile-remote' });
       appendLog(context.source === 'remote' ? 'remote' : 'local', 'FORCE_INPUT', `强制 ${address} = ${next ? 'ON' : 'OFF'}`, {
         commandId: command.id,
         deviceLabel: context.deviceLabel,

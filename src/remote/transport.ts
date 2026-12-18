@@ -2,7 +2,6 @@
  * 传输通道实现：MQTT over WebSocket / BroadcastChannel / 本地演示回环。
  * 上层（hostSession / clientSession）只依赖 Transport 接口，消息体完全一致（design §10.2）。
  */
-import mqtt from 'mqtt';
 import type { MqttClient } from 'mqtt';
 import type { RemoteEnvelope, RemoteRole, RemoteTransportKind, TopicSuffix } from '../types';
 import { PROTOCOL_VERSION, TOPIC_SUFFIXES, parseEnvelope, topicOf, topicRoot } from './protocol';
@@ -64,49 +63,59 @@ export class MqttTransport implements Transport {
         this.fail(new Error('WebSocket 握手超时'));
       }, MQTT_CONNECT_TIMEOUT_MS);
 
-      try {
-        const client = mqtt.connect(brokerUrl, {
-          clean: true,
-          connectTimeout: MQTT_CONNECT_TIMEOUT_MS,
-          reconnectPeriod: 0,
-          protocolVersion: 4,
-          clientId: `lm-${options.role}-${options.sessionId.slice(-8)}`,
-          keepalive: 30,
-        });
-        this.client = client;
-
-        client.on('connect', () => {
+      // 动态 import：mqtt.js 只在真正尝试 MQTT 时加载，避免主包体积超预算
+      void (async () => {
+        try {
+          const mod = await import('mqtt');
+          const lib = (mod.default ?? mod) as { connect: typeof import('mqtt').connect };
           if (this.status !== 'connecting') return;
-          this.status = 'ready';
-          window.clearTimeout(this.timer);
-          this.subscribeAll();
-          this.connectResolve?.();
-          this.connectResolve = null;
-          this.connectReject = null;
-        });
-
-        client.on('message', (topic: string, payload: Uint8Array) => {
-          const suffix = topic.split('/').pop() as TopicSuffix | undefined;
-          if (!suffix || !TOPIC_SUFFIXES.includes(suffix)) return;
-          const envelope = parseEnvelope(new TextDecoder().decode(payload));
-          if (!envelope || envelope.code !== this.code) return;
-          this.handlers.get(suffix)?.forEach((handler) => handler(envelope));
-        });
-
-        client.on('error', (error: Error) => {
-          this.fail(error instanceof Error ? error : new Error(String(error)));
-        });
-
-        client.on('close', () => {
-          if (this.status === 'ready') {
-            this.status = 'closed';
-          } else if (this.status === 'connecting') {
-            this.fail(new Error('连接被关闭'));
+          const client = lib.connect(brokerUrl, {
+            clean: true,
+            connectTimeout: MQTT_CONNECT_TIMEOUT_MS,
+            reconnectPeriod: 0,
+            protocolVersion: 4,
+            clientId: `lm-${options.role}-${options.sessionId.slice(-8)}`,
+            keepalive: 30,
+          });
+          this.client = client;
+          if (this.status !== 'connecting') {
+            client.end(true);
+            return;
           }
-        });
-      } catch (error) {
-        this.fail(error instanceof Error ? error : new Error(String(error)));
-      }
+
+          client.on('connect', () => {
+            if (this.status !== 'connecting') return;
+            this.status = 'ready';
+            window.clearTimeout(this.timer);
+            this.subscribeAll();
+            this.connectResolve?.();
+            this.connectResolve = null;
+            this.connectReject = null;
+          });
+
+          client.on('message', (topic: string, payload: Uint8Array) => {
+            const suffix = topic.split('/').pop() as TopicSuffix | undefined;
+            if (!suffix || !TOPIC_SUFFIXES.includes(suffix)) return;
+            const envelope = parseEnvelope(new TextDecoder().decode(payload));
+            if (!envelope || envelope.code !== this.code) return;
+            this.handlers.get(suffix)?.forEach((handler) => handler(envelope));
+          });
+
+          client.on('error', (error: Error) => {
+            this.fail(error instanceof Error ? error : new Error(String(error)));
+          });
+
+          client.on('close', () => {
+            if (this.status === 'ready') {
+              this.status = 'closed';
+            } else if (this.status === 'connecting') {
+              this.fail(new Error('连接被关闭'));
+            }
+          });
+        } catch (error) {
+          this.fail(error instanceof Error ? error : new Error(String(error)));
+        }
+      })();
     });
   }
 

@@ -237,12 +237,14 @@ export function projectReducer(state: ProjectState, action: ProjectAction): Proj
         if (index < 0) return rung;
         const elements = rung.elements.map((element) => ({ ...element }));
         const current = elements[index];
+        // 并联组只容纳触点：线圈 / TON / 互锁标注不参与分叉
+        if (current.kind !== 'NO' && current.kind !== 'NC') return rung;
         if (current.parallelGroup) {
           delete current.parallelGroup;
           return { ...rung, elements: normalizeParallelGroups(elements) };
         }
         const previous = elements[index - 1];
-        if (!previous) return rung;
+        if (!previous || (previous.kind !== 'NO' && previous.kind !== 'NC')) return rung;
         const groupId = previous.parallelGroup ?? createId('pg');
         const groups = new Set(elements.map((element) => element.parallelGroup).filter(Boolean));
         if (!previous.parallelGroup && groups.size >= LIMITS.maxParallelGroupsPerRung) return rung;

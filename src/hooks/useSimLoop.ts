@@ -37,14 +37,13 @@ export function useSimLoop(): void {
       accumulator += delta;
 
       const interval = scanIntervalMs(state.speed);
-      let scans = 0;
-      while (accumulator >= interval && scans < 200) {
-        accumulator -= interval;
-        scans += 1;
-      }
-      if (scans === 0) return;
+      // 注意：渲染节流发生在扣减累加器之前，否则被丢弃的扫描会让模拟时间倒退
+      const due = Math.floor(accumulator / interval);
+      if (due <= 0) return;
       if (busy || now - lastRender < RENDER_FRAME_MS) return;
 
+      const scans = Math.min(due, 200);
+      accumulator -= scans * interval;
       lastRender = now;
       busy = true;
       const project = projectStore.getState().project;

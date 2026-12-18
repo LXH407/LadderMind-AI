@@ -9,18 +9,24 @@ import { useStoreSelector } from '../../store/hooks';
 import { aiStore } from '../../store/aiStore';
 import { projectStore } from '../../store/projectStore';
 import { simStore } from '../../store/simStore';
+import { tutorStore } from '../../store/tutorStore';
+import { blindBoxStore, hydrateBlindBox } from '../../store/blindBoxStore';
 import { formatClock } from '../../utils/time';
 import { AICardView } from './cards';
+import BlindBoxDrawer from '../blindbox/BlindBoxDrawer';
 import ContextBar from './ContextBar';
 import PromptBar, { type QuickPrompt } from './PromptBar';
 import ProviderSettings from './ProviderSettings';
+import '../tutor/tutor.css';
 
 /**
- * 体积预算：Diff 预览与 AI Provider 都按需加载，避免打进主包。
+ * 体积预算：Diff 预览、AI Provider 与「教 AI」都按需加载，避免打进主包。
  * - `import('../../components/diff/DiffPreviewModal')` → 独立 chunk
  * - `import('../../ai')`（Provider 注册表 / 剧本 / 规则适配）→ 独立 chunk
+ * - `import('../tutor/TutorPanel')`（反向苏格拉底导师）→ 独立 chunk
  */
 const DiffPreviewModal = lazy(() => import('../../components/diff/DiffPreviewModal'));
+const TutorPanel = lazy(() => import('../tutor/TutorPanel'));
 
 async function ai(): Promise<typeof import('../../ai')> {
   return import('../../ai');
@@ -126,6 +132,8 @@ export function CopilotPanel() {
   const project = useStoreSelector(projectStore, (state) => state.project);
   const selectedRungId = useStoreSelector(projectStore, (state) => state.selectedRungId);
   const simStatus = useStoreSelector(simStore, (state) => state.status);
+  const copilotMode = useStoreSelector(tutorStore, (state) => state.mode);
+  const blindBoxSession = useStoreSelector(blindBoxStore, (state) => state.session);
 
   const [input, setInput] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -142,6 +150,11 @@ export function CopilotPanel() {
       dispose = module.bootstrapCopilot();
     });
     return () => dispose?.();
+  }, []);
+
+  // 移动端可能没进过「仿真」Tab，这里补一次盲盒会话恢复，保证「盲盒教练」直接可用
+  useEffect(() => {
+    hydrateBlindBox();
   }, []);
 
   useEffect(() => {
@@ -209,13 +222,15 @@ export function CopilotPanel() {
           >
             设置
           </button>
-          <button
-            type="button"
-            className="lm-btn lm-btn--ghost lm-btn--sm"
-            onClick={() => void ai().then((module) => module.clearConversation())}
-          >
-            清空
-          </button>
+          {copilotMode === 'qa' ? (
+            <button
+              type="button"
+              className="lm-btn lm-btn--ghost lm-btn--sm"
+              onClick={() => void ai().then((module) => module.clearConversation())}
+            >
+              清空
+            </button>
+          ) : null}
         </>
       }
       footer={
@@ -232,6 +247,50 @@ export function CopilotPanel() {
       }
     >
       <div className="lm-copilot">
+        <div className="lm-copilot__mode" role="tablist" aria-label="Copilot 模式">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={copilotMode === 'qa'}
+            className={`lm-copilot__mode-btn${copilotMode === 'qa' ? ' is-active' : ''}`}
+            onClick={() => tutorStore.dispatch({ type: 'tutor/setMode', mode: 'qa' })}
+          >
+            问 AI
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={copilotMode === 'tutor'}
+            className={`lm-copilot__mode-btn${copilotMode === 'tutor' ? ' is-active' : ''}`}
+            onClick={() => tutorStore.dispatch({ type: 'tutor/setMode', mode: 'tutor' })}
+          >
+            教 AI
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={copilotMode === 'blindbox'}
+            className={`lm-copilot__mode-btn${copilotMode === 'blindbox' ? ' is-active' : ''}`}
+            onClick={() => tutorStore.dispatch({ type: 'tutor/setMode', mode: 'blindbox' })}
+          >
+            盲盒教练
+          </button>
+        </div>
+
+        {copilotMode === 'tutor' ? (
+          <Suspense fallback={<div className="lm-copilot__mode-loading">正在加载「教 AI」…</div>}>
+            <TutorPanel />
+          </Suspense>
+        ) : copilotMode === 'blindbox' ? (
+          blindBoxSession ? (
+            <BlindBoxDrawer variant="inline" />
+          ) : (
+            <div className="lm-copilot__mode-loading">
+              尚未开启故障盲盒：先在「仿真」区点「故障盲盒」开始一次排障训练，教练追问会显示在这里。
+            </div>
+          )
+        ) : (
+          <>
         <PromptBar disabled={isTyping} onSend={handleQuick} />
         <ContextBar project={project} simStatus={simStatus} selectedRungId={selectedRungId} snapshot={lastSnapshot} />
 
@@ -359,6 +418,8 @@ export function CopilotPanel() {
             </Button>
           </div>
         </form>
+          </>
+        )}
       </div>
 
       {pendingDiff ? (

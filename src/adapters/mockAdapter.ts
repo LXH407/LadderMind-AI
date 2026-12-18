@@ -94,6 +94,22 @@ export class MockPLCAdapter implements PLCAdapter {
     return this.emit({ message: reason });
   }
 
+  /**
+   * 阶段 5：真实适配器连接失败后由注册表调用。
+   * 状态迁移到 `fallback`（仍可正常读输入 / 写输出，仿真不受影响），
+   * 并把「从哪来、为什么」写入状态，供设置页与顶栏展示。
+   */
+  markFallback(from: AdapterId, reason: string): AdapterState {
+    return this.emit({
+      status: 'fallback',
+      modeLabel: '模拟 PLC',
+      message: reason,
+      fallbackFrom: from,
+      fallbackReason: reason,
+      lastError: reason,
+    });
+  }
+
   onStateChange(handler: (state: AdapterState) => void): () => void {
     this.listeners.add(handler);
     return () => {

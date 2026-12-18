@@ -1,15 +1,22 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import Panel from '../../components/layout/Panel';
 import { IconPause, IconPlay, IconReset, IconStep, IconStop } from '../../components/icons';
 import { SIM_STATUS_LABELS, SPEED_OPTIONS } from '../../constants/addresses';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { controlSim, setSimSpeed, toggleInput } from '../../store/actions';
+import { openSettings } from '../../store/adapterStore';
 import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
 import { selectInputs, selectOutputs } from '../../store/selectors';
 import { simStore } from '../../store/simStore';
-import { formatClock, formatDuration } from '../../utils/time';
+import { hydrateBlindBox, noteStep } from '../../store/blindBoxStore';
+import BlindBoxBar from '../blindbox/BlindBoxBar';
+import BlindBoxDrawer from '../blindbox/BlindBoxDrawer';
+import BlindBoxEntry from '../blindbox/BlindBoxEntry';
+import DebriefModal from '../blindbox/DebriefModal';
+import { formatDuration } from '../../utils/time';
 import { toPercent } from '../../utils/format';
 import PlantAnimation from './PlantAnimation';
 
@@ -19,10 +26,16 @@ const PHASE_HINT = '四阶段：读输入 → 逐梯级求值 → 扫描末刷�
 export function SimulationPanel() {
   const project = useStoreSelector(projectStore, (state) => state.project);
   const sim = useStoreSelector(simStore, (state) => state);
+  const isMobile = useMediaQuery('(max-width: 899px)');
   const inputs = useMemo(() => selectInputs(project), [project]);
   const outputs = useMemo(() => selectOutputs(project), [project]);
   const activeRung = project.rungs.find((rung) => rung.id === sim.activeRungId);
   const activeIndex = project.rungs.findIndex((rung) => rung.id === sim.activeRungId);
+
+  // 刷新恢复：只尝试一次（指纹不符会自动归档本次训练）
+  useEffect(() => {
+    hydrateBlindBox();
+  }, []);
 
   return (
     <Panel
@@ -30,18 +43,22 @@ export function SimulationPanel() {
       title="PLC 实时仿真"
       hint={`${sim.adapterLabel} · 扫描周期 ${sim.cycleMs}ms`}
       actions={
-        <Badge
-          tone={sim.status === 'running' ? 'success' : sim.status === 'estopped' ? 'danger' : sim.status === 'paused' ? 'warning' : 'neutral'}
-          dot
-        >
-          {SIM_STATUS_LABELS[sim.status]}
-        </Badge>
+        <>
+          <Badge
+            tone={sim.status === 'running' ? 'success' : sim.status === 'estopped' ? 'danger' : sim.status === 'paused' ? 'warning' : 'neutral'}
+            dot
+          >
+            {SIM_STATUS_LABELS[sim.status]}
+          </Badge>
+          <Button size="sm" variant="ghost" onClick={openSettings} title="PLC 适配器与项目导入导出">
+            连接设置
+          </Button>
+        </>
       }
       footer={
         <div className="lm-sim__status">
-          <span>扫描计数 {sim.scanCount}</span>
-          <span>本次扫描 {sim.lastScanDurationMs.toFixed(2)}ms</span>
-          <span>最近扫描 {formatClock(sim.lastScanAt)}</span>
+          <span>扫描 {sim.scanCount}</span>
+          <span>{sim.lastScanDurationMs.toFixed(2)}ms</span>
           <span className="lm-sim__status-right" title={PHASE_HINT}>
             输出映像扫描末刷新
           </span>
@@ -67,7 +84,7 @@ export function SimulationPanel() {
           >
             暂停
           </Button>
-          <Button size="sm" icon={<IconStep size={14} />} onClick={() => controlSim('step')} disabled={sim.status === 'estopped'}>
+          <Button size="sm" icon={<IconStep size={14} />} onClick={() => { controlSim('step'); noteStep(); }} disabled={sim.status === 'estopped'}>
             单步
           </Button>
           <Button size="sm" icon={<IconReset size={14} />} onClick={() => controlSim('reset')}>
@@ -82,7 +99,10 @@ export function SimulationPanel() {
           >
             急停
           </Button>
+          <BlindBoxEntry isMobile={isMobile} />
         </div>
+
+        <BlindBoxBar isMobile={isMobile} />
 
         <div className="lm-sim__speed">
           <span className="lm-sim__label">速度</span>
@@ -97,7 +117,10 @@ export function SimulationPanel() {
               {speed}×
             </button>
           ))}
-          <span className="lm-sim__scan">
+          <span
+            className="lm-sim__scan"
+            title={activeRung ? `扫描头：梯级 ${activeIndex + 1} · ${activeRung.comment}` : '扫描头：—'}
+          >
             扫描头：{activeIndex >= 0 ? `梯级 ${activeIndex + 1}` : '—'}
             {activeRung ? ` · ${activeRung.comment}` : ''}
           </span>
@@ -190,6 +213,8 @@ export function SimulationPanel() {
           )}
         </div>
 
+        {!isMobile ? <BlindBoxDrawer /> : null}
+        <DebriefModal />
       </div>
     </Panel>
   );

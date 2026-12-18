@@ -158,8 +158,8 @@ export interface RemoteSentCommand {
   type: RemoteWireCommandType;
   /** 中文标签，用于列表展示 */
   label: string;
-  /** sent=已送达（已发布）/ acked=已执行 / failed=未确认 */
-  delivery: 'sending' | 'sent' | 'acked' | 'failed';
+  /** sent=已送达（已发布）/ acked=已执行 / rejected=被拒绝 / failed=未确认 */
+  delivery: 'sending' | 'sent' | 'acked' | 'rejected' | 'failed';
   at: string;
   latencyMs?: number;
   message?: string;
@@ -231,6 +231,8 @@ export interface RemoteRunPayload {
   currentRungIndex: number | null;
   plant: { motorDirection: -1 | 0 | 1; trafficLight: 'red' | 'yellow' | 'green' };
   lastEstopId?: string;
+  /** 最近一次急停的触发方：local=电脑端 / remote=手机端（两端横幅据此显示来源） */
+  lastEstopSource?: 'local' | 'remote';
 }
 
 /** scan topic payload（1Hz） */
@@ -240,7 +242,7 @@ export interface RemoteScanPayload {
   ts: string;
 }
 
-/** ai topic payload：只推诊断摘要 */
+/** ai topic payload：诊断摘要（阶段 3 起带结构化字段，旧字段保持必填以兼容） */
 export interface RemoteAiPayload {
   messageId: string;
   level: 'error' | 'warning' | 'info';
@@ -248,6 +250,10 @@ export interface RemoteAiPayload {
   summary: string;
   rungIndex: number | null;
   addresses: string[];
+  /** 结构化诊断附加字段（来自 Copilot 诊断卡，缺省时手机端只显示摘要） */
+  rungId?: string | null;
+  suggestion?: string;
+  ruleId?: string;
   ts: string;
 }
 

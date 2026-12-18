@@ -1,11 +1,13 @@
 import { useRef } from 'react';
-import type { SimRunStatus } from '../../types';
+import type { AdapterId, AdapterState, SimRunStatus } from '../../types';
+import type { FallbackRecord } from '../../store/adapterStore';
 import type { BadgeTone } from '../common/Badge';
 import Badge from '../common/Badge';
 import Button from '../common/Button';
 import { IconDownload, IconLogo, IconTheme, IconUpload } from '../icons';
 import { CONNECTION_LABELS, SIM_STATUS_LABELS } from '../../constants/addresses';
 import { exportCurrentProject, importProjectFile, setMobileMode, setPlcMode, toggleTheme } from '../../store/actions';
+import { adapterStore } from '../../store/adapterStore';
 import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
 import { remoteStore } from '../../store/remoteStore';
@@ -27,6 +29,24 @@ interface TopBarProps {
   variant: 'desktop' | 'mobile';
 }
 
+/**
+ * 顶栏适配器三态文案（只读 adapterStore，不再从 simStore 猜）：
+ * 模拟 PLC / 真实 PLC 网关（未连接）/ Web Serial（不支持）。
+ * 回退状态下优先显示「回退来源」，让观众一眼知道当前是降级运行。
+ */
+function adapterTriLabel(mode: AdapterId, state: AdapterState, fallback: FallbackRecord | null): string {
+  if (fallback) return fallback.from === 'webserial' ? 'Web Serial 不支持' : '真实 PLC 网关未连接';
+  if (mode === 'modbus-gateway') {
+    return state.id === 'modbus-gateway' && state.status === 'connected' ? '真实 PLC 网关' : '真实 PLC 网关未连接';
+  }
+  if (mode === 'webserial') {
+    if (state.id === 'webserial' && state.status === 'connected') return 'Web Serial 已连接';
+    if (state.id === 'webserial' && state.status === 'error') return 'Web Serial 不支持';
+    return 'Web Serial 未连接';
+  }
+  return '模拟 PLC';
+}
+
 function StatusItem({ label, value, tone }: { label: string; value: string; tone: BadgeTone }) {
   return (
     <span className="lm-status">
@@ -42,24 +62,31 @@ export function TopBar({ variant }: TopBarProps) {
   const project = useStoreSelector(projectStore, (state) => state.project);
   const lastSavedAt = useStoreSelector(projectStore, (state) => state.lastSavedAt);
   const simStatus = useStoreSelector(simStore, (state) => state.status);
-  const adapterLabel = useStoreSelector(simStore, (state) => state.adapterLabel);
-  const adapterStatus = useStoreSelector(simStore, (state) => state.adapterStatus);
   const connection = useStoreSelector(remoteStore, (state) => state.session.connection);
   const theme = useStoreSelector(uiStore, (state) => state.theme);
   const plcMode = useStoreSelector(uiStore, (state) => state.plcMode);
   const mobileMode = useStoreSelector(uiStore, (state) => state.mobileMode);
+  const adapterMode = useStoreSelector(adapterStore, (state) => state.mode);
+  const adapterState = useStoreSelector(adapterStore, (state) => state.state);
+  const adapterFallback = useStoreSelector(adapterStore, (state) => state.lastFallback);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const template = project.meta.templateId ? getTemplate(project.meta.templateId) : undefined;
   const connectionLabel = CONNECTION_LABELS[connection];
   const connectionTone: BadgeTone =
     connection === 'connected' ? 'success' : connection === 'connecting' ? 'warning' : connection === 'demo' ? 'primary' : 'neutral';
-  const adapterTone: BadgeTone =
-    adapterStatus === 'connected'
-      ? 'primary'
-      : adapterStatus === 'connecting'
+  const adapterLabel = adapterTriLabel(adapterMode, adapterState, adapterFallback);
+  const fallbackReason = adapterFallback?.reason ?? adapterState.fallbackReason ?? adapterState.message;
+  const gatewayConnected = adapterMode === 'modbus-gateway' && adapterState.id === 'modbus-gateway' && adapterState.status === 'connected';
+  const adapterTone: BadgeTone = adapterFallback
+    ? 'warning'
+    : adapterState.status === 'connected'
+      ? adapterState.id === 'mock'
+        ? 'primary'
+        : 'success'
+      : adapterState.status === 'connecting'
         ? 'warning'
-        : adapterStatus === 'error'
+        : adapterState.status === 'error'
           ? 'danger'
           : 'neutral';
 
@@ -154,10 +181,11 @@ export function TopBar({ variant }: TopBarProps) {
 
         <div className="lm-topbar__mobile-project">
           <span className="lm-topbar__project-name">{project.name}</span>
-          <span className="lm-topbar__mobile-plc">
+          <span className="lm-topbar__mobile-plc" title={adapterFallback ? `已回退：${fallbackReason ?? ''}` : undefined}>
             <Badge tone={adapterTone} dot>
               {adapterLabel}
             </Badge>
+            {adapterFallback ? <span className="lm-status__fallback">已回退</span> : null}
           </span>
         </div>
         <RemoteRuntime />
@@ -201,13 +229,26 @@ export function TopBar({ variant }: TopBarProps) {
             onClick={() => setPlcMode('gateway')}
           >
             真实 PLC 网关
-            <span className="lm-plc-switch__hint">未连接</span>
+            <span className="lm-plc-switch__hint">{gatewayConnected ? '已连接' : '未连接'}</span>
           </button>
         </div>
         <StatusItem label="运行状态" value={SIM_STATUS_LABELS[simStatus]} tone={SIM_TONE[simStatus]} />
-        <StatusItem label="PLC 模式" value={adapterLabel} tone={adapterTone} />
-        <StatusItem label="连接状态" value={connectionLabel} tone={connectionTone} />
-        <Button size="sm" variant="ghost" onClick={openPairPanel} aria-label="打开手机远程配对面板">
+        <span className="lm-status" title={adapterFallback ? `已回退原因：${fallbackReason ?? '未知'}` : adapterState.message}>
+          <span className="lm-status__label">PLC 模式</span>
+          <Badge tone={adapterTone} dot>
+            {adapterLabel}
+          </Badge>
+          {adapterFallback ? <span className="lm-status__fallback">已回退</span> : null}
+        </span>
+        <button
+          type="button"
+          className="lm-remote-status"
+          onClick={openPairPanel}
+          aria-label="连接状态与配对入口（点击打开配对面板）"
+        >
+          <StatusItem label="连接状态" value={connectionLabel} tone={connectionTone} />
+        </button>
+        <Button className="lm-topbar__pair" size="sm" variant="ghost" onClick={openPairPanel}>
           配对
         </Button>
       </div>

@@ -41,7 +41,10 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
   const check = validateElementAddress(element.kind, address);
   const variable = project.variables.find((item) => item.address === element.address.toUpperCase());
   const elementIndex = rung.elements.findIndex((item) => item.id === element.id);
-  const canParallel = elementIndex > 0 && element.kind !== 'INTERLOCK' && !locked;
+  const isContact = element.kind === 'NO' || element.kind === 'NC';
+  const previous = rung.elements[elementIndex - 1];
+  const previousIsContact = previous?.kind === 'NO' || previous?.kind === 'NC';
+  const canParallel = elementIndex > 0 && isContact && previousIsContact && !locked;
 
   const dispatchUpdate = (patch: Partial<LadderElement>) =>
     projectStore.dispatch({ type: 'element/update', rungId: rung.id, elementId: element.id, patch });
@@ -256,7 +259,13 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
           type="button"
           className={`lm-chip${element.parallelGroup ? ' is-on' : ''}`}
           disabled={!canParallel}
-          title={canParallel ? '与前一个元件组成并联支路' : '第一个元件不能并联'}
+          title={
+            canParallel
+              ? '与前一个元件组成并联支路'
+              : isContact
+                ? '前一个元件必须是触点才能并联'
+                : '只有常开 / 常闭触点可以并联'
+          }
           onClick={() =>
             projectStore.dispatch({
               type: 'element/toggleParallel',

@@ -3,6 +3,7 @@ import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useSimLoop } from '../../hooks/useSimLoop';
 import { useStoreSelector } from '../../store/hooks';
 import { uiStore } from '../../store/uiStore';
+import SettingsLauncher from '../../features/settings/SettingsLauncher';
 import ToastViewport from '../common/ToastViewport';
 import DesktopGrid from './DesktopGrid';
 import MobileTabBar from './MobileTabBar';
@@ -37,6 +38,7 @@ export function AppShell() {
         <DesktopGrid />
       )}
       <ToastViewport />
+      <SettingsLauncher />
     </div>
   );
 }

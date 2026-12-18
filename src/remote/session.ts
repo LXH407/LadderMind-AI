@@ -10,6 +10,8 @@
  * 设计依据：docs/design.md §10.2 ~ §10.10。
  */
 import type {
+  ChatMessage,
+  DiagnosisCard,
   PairPayload,
   RemoteAck,
   RemoteAiPayload,
@@ -104,7 +106,6 @@ export class RemoteEngine {
   private stopped = false;
   private hostSessionId = '';
   private clientTimersStarted = false;
-  private missedJoins = 0;
   private sendingLogIds = new Set<string>();
   private lastLogSyncAt = 0;
 
@@ -194,7 +195,9 @@ export class RemoteEngine {
         statusDetail: '等待手机扫码',
       },
     });
-    appendLog('system', 'PAIRING_CODE', `生成配对码 ${this.code}（30 分钟有效）`);
+    if (!reusable) {
+      appendLog('system', 'PAIRING_CODE', `生成配对码 ${this.code}（30 分钟有效）`);
+    }
     saveLastSession({ code: this.code, permission: 'readonly', controlGranted: false });
     void this.openHostTransports();
 
@@ -228,7 +231,7 @@ export class RemoteEngine {
         if (!remoteStore.getState().session.peer) {
           remoteStore.dispatch({
             type: 'remote/patchSession',
-            patch: { statusDetail: '中继已就绪，等待手机扫码' },
+            patch: { statusDetail: '中继已就绪，等待手机扫码', transportId: 'mqtt' },
           });
         }
       } else {
@@ -420,13 +423,9 @@ export class RemoteEngine {
     });
   }
 
-  /** 首选通道：已激活通道 > 已就绪的 MQTT > 到达通道（design §10.2 优先级） */
+  /** 首选通道：已激活通道 > 到达通道（本地通道先到即用，保证同浏览器演示的可靠性） */
   private preferredChannel(arriving: Transport): Transport {
-    if (this.active) return this.active;
-    const readyMqtt = this.transports.find(
-      (transport) => transport.kind === 'mqtt' && transport.getStatus() === 'ready',
-    );
-    return readyMqtt ?? arriving;
+    return this.active ?? arriving;
   }
 
   // ---------------------------------------------------------------- pair
@@ -483,9 +482,8 @@ export class RemoteEngine {
       }
       case 'join': {
         const channel = this.preferredChannel(transport);
-        if (channel !== transport && this.missedJoins < 3) {
-          // 首选通道（如已就绪的 MQTT）与到达通道不一致：在首选通道回应，等待对端在首选通道 join
-          this.missedJoins += 1;
+        if (channel !== transport) {
+          // 已有活动会话：只在活动通道回应，不重复绑定第二个对端
           this.publishVia(channel, 'pair', {
             action: 'pong',
             sessionId: this.sessionId,
@@ -499,13 +497,6 @@ export class RemoteEngine {
           } satisfies PairPayload);
           break;
         }
-        if (channel !== transport) {
-          // 连续多次仍未在首选通道 join：回退到到达通道，保证本地演示可用
-          appendLog('system', 'TRANSPORT_FALLBACK', '首选通道未收到 join，已回退到本地通道承接会话', {
-            result: 'failed',
-          });
-        }
-        this.missedJoins = 0;
         this.activate(transport);
         this.peerLastSeen = Date.now();
         const session = remoteStore.getState().session;
@@ -1073,7 +1064,7 @@ export class RemoteEngine {
       type: 'remote/updateSent',
       id: ack.commandId,
       patch: {
-        delivery: ack.result === 'ok' ? 'acked' : 'failed',
+        delivery: ack.result === 'ok' ? 'acked' : ack.result === 'rejected' ? 'rejected' : 'failed',
         latencyMs: pending ? Date.now() - pending.sentAt : undefined,
         message: ack.message,
       },
@@ -1127,7 +1118,7 @@ export class RemoteEngine {
     if (estop.recordId) releaseEstopLog(estop.recordId, releasedBy);
     remoteStore.dispatch({ type: 'remote/setEstop', latched: false });
     const project = projectStore.getState().project;
-    simStore.dispatch({ type: 'sim/reset', project });
+    simStore.dispatch({ type: 'sim/releaseEstop', project });
     this.runDirty = true;
     if (this.role === 'host' && this.active) {
       this.send('run', buildRunPayload(projectStore.getState().project, simStore.getState()));
@@ -1179,12 +1170,13 @@ export class RemoteEngine {
     remoteStore.dispatch({ type: 'remote/setRun', run: payload });
     const { estop } = remoteStore.getState();
     if (payload.estopLatched && !estop.latched) {
+      const origin: 'local' | 'remote' = payload.lastEstopSource === 'remote' ? 'remote' : 'local';
       const record = recordEmergencyStop({
-        source: 'remote',
-        reason: '电脑端急停锁存（手机端同步）',
+        source: origin,
+        reason: origin === 'remote' ? '手机端触发急停（两端同步）' : '电脑端急停锁存（手机端同步）',
         commandId: payload.lastEstopId,
         pairingCode: this.code ?? undefined,
-        deviceLabel: '电脑端',
+        deviceLabel: origin === 'remote' ? '手机端' : '电脑端',
         scanCount: payload.scanCount,
         activeOutputs: [],
         activeRungIds: [],
@@ -1193,9 +1185,9 @@ export class RemoteEngine {
         type: 'remote/setEstop',
         latched: true,
         recordId: record.id,
-        source: 'remote',
+        source: origin,
         at: record.at,
-        reason: '电脑端急停',
+        reason: origin === 'remote' ? '手机端急停' : '电脑端急停',
       });
     } else if (!payload.estopLatched && estop.latched) {
       if (estop.recordId) releaseEstopLog(estop.recordId, 'remote');
@@ -1287,18 +1279,43 @@ export class RemoteEngine {
         if (Date.now() - this.lastAiAt < 1000) return;
         this.lastAiAt = Date.now();
         if (this.role !== 'host' || !remoteStore.getState().session.peer) return;
-        const payload: RemoteAiPayload = {
-          messageId: last.id,
-          level: /错误|冲突|短路|危险/.test(last.content) ? 'error' : 'warning',
-          title: 'AI 诊断提醒',
-          summary: last.content.slice(0, 120),
-          rungIndex: null,
-          addresses: [],
-          ts: nowIso(),
-        };
-        this.send('ai', payload);
+        this.pushAiDiagnostics(last);
       }),
     );
+  }
+
+  /**
+   * 把 Copilot 的结构化诊断卡同步到手机端（severity / 梯级 / 地址 / 建议）。
+   * 没有诊断卡时退化为「文本摘要」旧行为，保证向后兼容。
+   */
+  private pushAiDiagnostics(message: ChatMessage): void {
+    const cards = (message.cards ?? []).filter((card): card is DiagnosisCard => card.cardType === 'diagnosis');
+    if (cards.length === 0) {
+      this.send('ai', {
+        messageId: message.id,
+        level: /错误|冲突|短路|危险/.test(message.content) ? 'error' : 'warning',
+        title: 'AI 诊断提醒',
+        summary: message.content.slice(0, 120),
+        rungIndex: null,
+        addresses: [],
+        ts: nowIso(),
+      } satisfies RemoteAiPayload);
+      return;
+    }
+    cards.slice(0, 3).forEach((card) => {
+      this.send('ai', {
+        messageId: `${message.id}:${card.id}`,
+        level: card.level,
+        title: card.title || 'AI 诊断',
+        summary: card.reason.slice(0, 160),
+        rungIndex: card.rungIndex,
+        rungId: card.target?.rungId ?? null,
+        addresses: card.target?.addresses ?? [],
+        suggestion: card.suggestion,
+        ruleId: card.ruleId,
+        ts: nowIso(),
+      } satisfies RemoteAiPayload);
+    });
   }
 
   private addInterval(handler: () => void, ms: number): void {
@@ -1318,11 +1335,12 @@ export class RemoteEngine {
   private handleOffline = (): void => {
     if (this.stopped) return;
     appendLog('system', 'NETWORK_OFFLINE', '网络已断开，降级为本地通道（演示模式）', { result: 'failed' });
+    const activeKind = this.active?.kind ?? 'local-demo';
     remoteStore.dispatch({
       type: 'remote/patchSession',
       patch: {
         connection: 'demo',
-        transportId: 'local-demo',
+        transportId: activeKind,
         statusDetail: '网络已断开：演示模式（本地）',
         degradedReason: '网络已断开，MQTT 不可用',
       },
@@ -1331,7 +1349,7 @@ export class RemoteEngine {
     this.transports.forEach((transport) => {
       if (transport.kind === 'mqtt') transport.disconnect();
     });
-    this.active = null;
+    if (this.active?.kind === 'mqtt') this.active = null;
   };
 
   private addWindowListeners(): void {

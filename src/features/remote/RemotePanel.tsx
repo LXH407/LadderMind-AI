@@ -346,19 +346,27 @@ export function RemotePanel() {
           ) : (
             <ul className="lm-remote__sent">
               {[...sent].reverse().slice(0, 5).map((item) => (
-                <li key={item.id} className="lm-remote__sent-row">
+                <li key={item.id} className="lm-remote__sent-row" title={item.message}>
                   <span className="lm-mono">{formatClock(item.at)}</span>
                   <span className="lm-remote__sent-label">{item.label}</span>
                   <Badge
-                    tone={item.delivery === 'acked' ? 'success' : item.delivery === 'failed' ? 'danger' : 'neutral'}
+                    tone={
+                      item.delivery === 'acked'
+                        ? 'success'
+                        : item.delivery === 'rejected' || item.delivery === 'failed'
+                          ? 'danger'
+                          : 'neutral'
+                    }
                   >
                     {item.delivery === 'acked'
                       ? `已执行${item.latencyMs ? ` ${item.latencyMs}ms` : ''}`
-                      : item.delivery === 'failed'
-                        ? '未确认'
-                        : item.delivery === 'sent'
-                          ? '已送达'
-                          : '发送中'}
+                      : item.delivery === 'rejected'
+                        ? '已拒绝'
+                        : item.delivery === 'failed'
+                          ? '未确认'
+                          : item.delivery === 'sent'
+                            ? '已送达'
+                            : '发送中'}
                   </Badge>
                 </li>
               ))}
@@ -377,8 +385,22 @@ export function RemotePanel() {
             <ul className="lm-remote__ai">
               {[...aiFeed].reverse().map((item) => (
                 <li key={item.messageId} className={`lm-remote__ai-row is-${item.level}`}>
-                  <strong>{item.title}</strong>
+                  <div className="lm-remote__ai-head">
+                    <strong>{item.title}</strong>
+                    <span className={`lm-remote__ai-level is-${item.level}`}>
+                      {item.level === 'error' ? '严重' : item.level === 'warning' ? '警告' : '提示'}
+                    </span>
+                    {item.rungIndex !== null ? <span className="lm-remote__ai-rung">梯级 {item.rungIndex}</span> : null}
+                  </div>
                   <span>{item.summary}</span>
+                  {item.addresses.length > 0 ? (
+                    <span className="lm-remote__ai-addrs">
+                      {item.addresses.map((address) => (
+                        <code key={`${item.messageId}-${address}`}>{address}</code>
+                      ))}
+                    </span>
+                  ) : null}
+                  {item.suggestion ? <span className="lm-remote__ai-fix">建议：{item.suggestion}</span> : null}
                   <span className="lm-remote__ai-time">{formatClock(item.ts)}</span>
                 </li>
               ))}

@@ -24,15 +24,3 @@ export function buildWelcomeMessage(project: LadderProject): ChatMessage {
     demo: true,
   };
 }
-
-/**
- * 兼容导出：CopilotPanel 尚未迁移到 Provider 层时使用的占位应答。
- * 迁移完成后可删除（ai/index.ts 仍从本文件导出该符号）。
- */
-export function buildCopilotReply(question: string, project: LadderProject): string {
-  return [
-    `已读取《${project.name}》：${project.rungs.length} 个梯级、${project.variables.length} 个变量。`,
-    '',
-    `关于「${question}」：请在上方面板查看仿真结果；结构化诊断卡与 Diff 预览正在迁移中。`,
-  ].join('\n');
-}

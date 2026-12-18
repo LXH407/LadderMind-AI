@@ -20,9 +20,13 @@ export type SimAction =
   | { type: 'sim/run' }
   | { type: 'sim/pause' }
   | { type: 'sim/estop' }
+  /** 解除急停锁存：与复位解耦，单独清锁存并回到待机 */
+  | { type: 'sim/releaseEstop'; project: LadderProject }
   | { type: 'sim/reset'; project: LadderProject }
   | { type: 'sim/advance'; project: LadderProject; scans: number; inputs?: boolean[] }
   | { type: 'sim/step'; project: LadderProject; inputs?: boolean[] }
+  /** 显式写值：远程 / 本地都可用，origin 决定变量表来源列 */
+  | { type: 'sim/setInput'; address: string; value: boolean; origin: VariableOrigin }
   | { type: 'sim/toggleInput'; address: string; origin: VariableOrigin }
   | { type: 'sim/force'; address: string; value: boolean | null }
   | { type: 'sim/setSpeed'; speed: SimSpeed }
@@ -84,7 +88,8 @@ export function simReducer(state: SimSlice, action: SimAction): SimSlice {
         lastScanAt: nowIso(),
       };
     }
-    case 'sim/reset':
+    case 'sim/releaseEstop':
+      // 解除急停 = 清锁存并回到待机（复位语义），但只由显式的解除入口触发
       return {
         ...createInitialSimState(action.project, {
           adapterLabel: state.adapterLabel,
@@ -93,6 +98,18 @@ export function simReducer(state: SimSlice, action: SimAction): SimSlice {
         }),
         speed: state.speed,
       };
+    case 'sim/reset': {
+      const next = {
+        ...createInitialSimState(action.project, {
+          adapterLabel: state.adapterLabel,
+          adapterStatus: state.adapterStatus,
+          cycleMs: scanIntervalMs(state.speed),
+        }),
+        speed: state.speed,
+      };
+      // 复位不解除急停锁存（design §10.6）：急停态下复位只清运行数据，状态保持
+      return state.status === 'estopped' ? { ...next, status: 'estopped' } : next;
+    }
     case 'sim/advance': {
       if (state.status !== 'running' || action.scans <= 0) return state;
       const next = stepSimStateBatch(action.project, state, Math.min(action.scans, 200), {
@@ -105,6 +122,17 @@ export function simReducer(state: SimSlice, action: SimAction): SimSlice {
       if (state.status === 'estopped') return state;
       const next = stepSimState(action.project, { ...state, status: 'paused' }, { inputs: action.inputs, forced: state.forced });
       return next;
+    }
+    case 'sim/setInput': {
+      if (!isInputAddress(action.address)) return state;
+      const address = action.address.toUpperCase();
+      const value = Boolean(action.value);
+      if (Boolean(state.values[address]) === value && state.origins[address] === action.origin) return state;
+      return {
+        ...state,
+        values: { ...state.values, [address]: value },
+        origins: { ...state.origins, [address]: action.origin },
+      };
     }
     case 'sim/toggleInput': {
       if (!isInputAddress(action.address)) return state;
