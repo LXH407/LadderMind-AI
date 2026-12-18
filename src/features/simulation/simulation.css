@@ -1,0 +1,539 @@
+/* 右上窗口：PLC 实时仿真 */
+.lm-sim {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 10px var(--space-3) 12px;
+  overflow-y: auto;
+}
+
+.lm-sim__controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.lm-sim__controls .lm-btn {
+  padding: 0 9px;
+  font-size: var(--font-12);
+}
+
+.lm-sim__speed {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
+.lm-sim__label {
+  margin-right: var(--space-1);
+  font-size: var(--font-12);
+  color: var(--color-text-muted);
+}
+
+.lm-sim__speed-btn {
+  min-width: 44px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-12);
+}
+
+.lm-sim__speed-btn.is-active {
+  border-color: var(--color-primary);
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.lm-sim__scan {
+  margin-left: auto;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-12);
+  color: var(--color-text-muted);
+}
+
+.lm-sim__io {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.lm-sim__io-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: 6px;
+  font-size: var(--font-12);
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.lm-sim__io-hint {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--color-text-subtle);
+}
+
+.lm-sim__io-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.lm-io {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 26px;
+  padding: 1px var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  text-align: left;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.lm-io:hover:not(.lm-io--readonly) {
+  border-color: var(--color-primary);
+}
+
+.lm-io--readonly {
+  background: var(--color-surface);
+  cursor: default;
+}
+
+.lm-io__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-border-strong);
+  transition:
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.lm-io.is-on {
+  border-color: var(--color-success);
+}
+
+.lm-io.is-on .lm-io__dot {
+  background: var(--color-success);
+  box-shadow: 0 0 0 3px var(--color-success-soft);
+}
+
+.lm-io__addr {
+  flex: none;
+  width: 24px;
+  font-family: var(--font-mono);
+  font-size: var(--font-12);
+  font-weight: 600;
+}
+
+.lm-io__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-12);
+  color: var(--color-text-muted);
+}
+
+/* 定时器 */
+.lm-sim__timers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.lm-timer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-12);
+}
+
+.lm-timer__addr {
+  width: 28px;
+  font-family: var(--font-mono);
+  color: var(--color-text-muted);
+}
+
+.lm-timer__track {
+  flex: 1;
+  min-width: 40px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-2);
+  overflow: hidden;
+}
+
+.lm-timer__fill {
+  display: block;
+  height: 100%;
+  background: var(--color-warning);
+  transition: width 0.12s linear;
+}
+
+.lm-timer.is-done .lm-timer__fill {
+  background: var(--color-success);
+}
+
+.lm-timer__value {
+  min-width: 116px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+.lm-timer__flag {
+  min-width: 48px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--color-text-subtle);
+}
+
+.lm-timer__flag.is-timing {
+  color: var(--color-warning-text);
+}
+
+.lm-timer__flag.is-done {
+  color: var(--color-success);
+  font-weight: 600;
+}
+
+/* 被控对象 */
+.lm-sim__plant {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.lm-sim__plant-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.lm-sim__plant-title {
+  font-size: var(--font-12);
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.lm-sim__empty {
+  font-size: var(--font-12);
+  color: var(--color-text-subtle);
+}
+
+.lm-plant {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.lm-plant__info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lm-plant__state {
+  font-size: var(--font-13);
+  font-weight: 600;
+}
+
+.lm-plant__state--on {
+  color: var(--color-success);
+}
+
+.lm-plant__state--off {
+  color: var(--color-text-muted);
+}
+
+.lm-plant__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--color-text-subtle);
+}
+
+.lm-plant__bar {
+  display: inline-block;
+  width: 54px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-2);
+  overflow: hidden;
+}
+
+.lm-plant__bar > span {
+  display: block;
+  height: 100%;
+  background: var(--color-warning);
+}
+
+/* 电机 */
+.lm-motor {
+  position: relative;
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg);
+}
+
+.lm-motor__rotor {
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  background: repeating-conic-gradient(
+    var(--color-border-strong) 0deg 18deg,
+    var(--color-surface-2) 18deg 36deg
+  );
+}
+
+.lm-motor__hub {
+  position: absolute;
+  inset: 18px;
+  border-radius: 50%;
+  background: var(--color-text-subtle);
+}
+
+.lm-motor__arrow {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  color: var(--color-text-muted);
+  mix-blend-mode: normal;
+}
+
+.lm-motor--fwd .lm-motor__rotor {
+  background: repeating-conic-gradient(var(--color-success) 0deg 18deg, var(--color-success-soft) 18deg 36deg);
+}
+
+.lm-motor--rev .lm-motor__rotor {
+  background: repeating-conic-gradient(var(--color-primary) 0deg 18deg, var(--color-primary-soft) 18deg 36deg);
+}
+
+.lm-motor--fwd .lm-motor__arrow {
+  color: var(--color-success);
+}
+
+.lm-motor--rev .lm-motor__arrow {
+  color: var(--color-primary);
+}
+
+.lm-motor.is-spinning .lm-motor__rotor {
+  animation: lm-motor-spin 1.4s linear infinite;
+}
+
+.lm-motor--rev.is-spinning .lm-motor__rotor {
+  animation-direction: reverse;
+}
+
+@keyframes lm-motor-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 传送带 */
+.lm-plant--conveyor {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.lm-conveyor {
+  position: relative;
+  height: 58px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface-2);
+  background-image: repeating-linear-gradient(
+    90deg,
+    var(--color-border-strong) 0 6px,
+    transparent 6px 18px
+  );
+  background-repeat: repeat-x;
+  background-size: 18px 100%;
+  overflow: hidden;
+}
+
+.lm-conveyor.is-running {
+  border-color: var(--color-success);
+}
+
+.lm-conveyor__belt {
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  background: var(--color-border-strong);
+}
+
+.lm-conveyor.is-running .lm-conveyor__belt {
+  background: var(--color-success);
+}
+
+.lm-conveyor__items {
+  position: absolute;
+  inset: 0;
+}
+
+.lm-conveyor__item {
+  position: absolute;
+  top: 10px;
+  width: 26px;
+  height: 26px;
+  border-radius: 4px;
+  background: var(--color-primary);
+  box-shadow: inset 0 -4px 0 rgba(0, 0, 0, 0.12);
+}
+
+.lm-conveyor__item:nth-child(2) {
+  top: 16px;
+  background: var(--color-primary-hover);
+}
+
+.lm-conveyor__item:nth-child(3) {
+  top: 8px;
+  background: var(--color-primary);
+}
+
+/* 交通灯 */
+.lm-light {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg);
+}
+
+.lm-light__lamp {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--color-surface-2);
+}
+
+.lm-light__lamp--red.is-on {
+  background: var(--color-danger);
+  box-shadow: 0 0 0 3px var(--color-danger-soft);
+}
+
+.lm-light__lamp--yellow.is-on {
+  background: var(--color-warning);
+  box-shadow: 0 0 0 3px var(--color-warning-soft);
+}
+
+.lm-light__lamp--green.is-on {
+  background: var(--color-success);
+  box-shadow: 0 0 0 3px var(--color-success-soft);
+}
+
+/* 通用灯板 */
+.lm-plant--generic {
+  align-items: flex-start;
+}
+
+.lm-plant__board {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  flex: 1;
+}
+
+.lm-plant__lamp {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--color-surface-2);
+  color: var(--color-text-subtle);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.lm-plant__lamp.is-on {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+  font-weight: 600;
+}
+
+.lm-sim__status {
+  display: flex;
+  gap: var(--space-3);
+  width: 100%;
+  font-size: var(--font-12);
+  color: var(--color-text-muted);
+}
+
+.lm-sim__status-right {
+  margin-left: auto;
+  color: var(--color-text-subtle);
+}
+
+/* 矮屏压缩垂直间距，让输入 / 输出指示尽量露出 */
+@media (min-width: 900px) and (max-height: 820px) {
+  .lm-sim {
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3) 12px;
+  }
+}
+
+@media (max-width: 899px) {
+  .lm-sim__controls .lm-btn {
+    flex: 1 1 calc(50% - var(--space-2));
+  }
+
+  .lm-sim__speed-btn {
+    min-height: 44px;
+    padding: 0 var(--space-3);
+  }
+
+  .lm-sim__scan {
+    max-width: 100%;
+    margin-left: 0;
+    flex: 1 1 100%;
+  }
+
+  .lm-io {
+    min-height: 44px;
+    padding: var(--space-1) 12px;
+  }
+
+  .lm-sim__status-right {
+    display: none;
+  }
+
+  .lm-timer__value {
+    min-width: 104px;
+  }
+}

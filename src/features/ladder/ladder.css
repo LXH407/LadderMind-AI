@@ -1,0 +1,655 @@
+/* 左窗口：梯形图行式编辑器 */
+.lm-ladder {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.lm-ladder__toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px dashed var(--color-border);
+}
+
+.lm-ladder__toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.lm-ladder__toolbar-hint {
+  margin-left: auto;
+  font-size: var(--font-12);
+  color: var(--color-text-subtle);
+}
+
+/* 元件调色板 */
+.lm-palette {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
+.lm-palette__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-text-muted);
+  font-size: var(--font-12);
+  white-space: nowrap;
+}
+
+.lm-palette__item:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+  background: var(--color-primary-soft);
+}
+
+.lm-palette__item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lm-palette__glyph {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-subtle);
+}
+
+/* 梯级列表 */
+.lm-rung-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+}
+
+.lm-rung {
+  position: relative;
+  padding: var(--space-2) 12px 10px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.lm-rung::before {
+  content: '';
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 4px;
+  width: 3px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background-color 0.15s ease;
+}
+
+.lm-rung:hover {
+  border-color: var(--color-border-strong);
+}
+
+.lm-rung.is-active::before {
+  background: var(--color-primary);
+}
+
+.lm-rung.is-selected {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-soft);
+}
+
+.lm-rung.is-disabled {
+  opacity: 0.6;
+}
+
+.lm-rung__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: 6px;
+}
+
+.lm-rung__index {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--color-surface-2);
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  flex: none;
+}
+
+.lm-rung.is-selected .lm-rung__index {
+  background: var(--color-primary);
+  color: #ffffff;
+}
+
+.lm-rung.is-active .lm-rung__index {
+  background: var(--color-primary);
+  color: #ffffff;
+}
+
+.lm-rung__comment {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  font-size: var(--font-12);
+  color: var(--color-text-muted);
+}
+
+.lm-rung__comment:hover {
+  border-color: var(--color-border);
+}
+
+.lm-rung__comment:focus {
+  border-color: var(--color-primary);
+  background: var(--color-bg);
+  color: var(--color-text);
+  outline: none;
+}
+
+.lm-rung__tag {
+  flex: none;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+  font-size: 11px;
+}
+
+.lm-rung__tag--parallel {
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+
+.lm-rung__tag--on {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.lm-rung__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.lm-rung__action {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-bg);
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.lm-rung__action:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.lm-rung__action:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.lm-rung__action--danger:hover:not(:disabled) {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+
+/* 电路 */
+.lm-rung__circuit {
+  display: flex;
+  align-items: center;
+  min-height: 46px;
+  padding: var(--space-1) 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+
+.lm-rung__rail {
+  flex: none;
+  width: 2px;
+  height: 38px;
+  border-radius: 2px;
+  background: var(--color-border-strong);
+}
+
+.lm-rung__wire {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 2px;
+  background: var(--color-border-strong);
+}
+
+.lm-rung__wire.is-active {
+  background: var(--color-success);
+  box-shadow: 0 0 0 0.5px var(--color-success);
+}
+
+.lm-rung__empty {
+  padding-left: var(--space-2);
+  font-size: var(--font-12);
+  color: var(--color-text-subtle);
+}
+
+/* 并联组 */
+.lm-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: none;
+  padding: 4px 2px;
+  border-left: 2px solid var(--color-primary);
+  border-right: 2px solid var(--color-primary);
+  border-radius: 4px;
+  background: var(--color-primary-soft);
+}
+
+.lm-branch {
+  display: flex;
+  align-items: center;
+}
+
+/* 元件 */
+.lm-el {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  min-height: 34px;
+  padding: 2px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.lm-el:hover {
+  border-color: var(--color-primary);
+}
+
+.lm-el.is-selected {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 2px var(--color-primary-ring);
+}
+
+.lm-el__glyph {
+  font-family: var(--font-mono);
+  font-size: var(--font-12);
+  color: var(--color-text-subtle);
+}
+
+.lm-el__addr {
+  font-family: var(--font-mono);
+  font-size: var(--font-12);
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.lm-el--ton {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  border-style: dashed;
+}
+
+.lm-el--ton .lm-el__glyph {
+  color: var(--color-warning-text);
+}
+
+.lm-el--interlock {
+  border-style: dotted;
+  border-color: var(--color-border-strong);
+  background: var(--color-warning-soft);
+}
+
+.lm-el--interlock .lm-el__addr {
+  font-family: var(--font-sans);
+  color: var(--color-warning-text);
+}
+
+.lm-el__timer {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lm-el__timer-track {
+  display: block;
+  width: 42px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-2);
+  overflow: hidden;
+}
+
+.lm-el__timer-fill {
+  display: block;
+  height: 100%;
+  background: var(--color-warning);
+}
+
+.lm-el__timer-fill.is-done {
+  background: var(--color-success);
+}
+
+.lm-el__timer-text {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-text-subtle);
+}
+
+.lm-el.is-active {
+  border-color: var(--color-success);
+  background: var(--color-success-soft);
+}
+
+.lm-el.is-active .lm-el__glyph,
+.lm-el.is-active .lm-el__addr {
+  color: var(--color-success);
+}
+
+.lm-el--coil.is-active,
+.lm-el--set.is-active,
+.lm-el--reset.is-active {
+  background: var(--color-success);
+}
+
+.lm-el--coil.is-active .lm-el__glyph,
+.lm-el--coil.is-active .lm-el__addr,
+.lm-el--set.is-active .lm-el__glyph,
+.lm-el--set.is-active .lm-el__addr,
+.lm-el--reset.is-active .lm-el__glyph,
+.lm-el--reset.is-active .lm-el__addr {
+  color: #ffffff;
+}
+
+/* 元件检查器 */
+.lm-inspector {
+  flex: none;
+  max-height: 46%;
+  overflow-y: auto;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.lm-inspector__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.lm-inspector__title {
+  font-size: var(--font-13);
+  font-weight: 600;
+}
+
+.lm-inspector__name {
+  font-size: var(--font-12);
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lm-inspector__close {
+  margin-left: auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: var(--color-text-muted);
+  font-size: var(--font-16);
+  line-height: 1;
+}
+
+.lm-inspector__close:hover {
+  background: var(--color-surface-2);
+}
+
+.lm-inspector__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.lm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.lm-field--wide {
+  grid-column: 1 / -1;
+}
+
+.lm-field__label {
+  font-size: 11px;
+  color: var(--color-text-subtle);
+}
+
+.lm-field__control {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-bg);
+  font-size: var(--font-12);
+  color: var(--color-text);
+}
+
+.lm-field__control:focus {
+  border-color: var(--color-primary);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--color-primary-soft);
+}
+
+.lm-field__control--mono {
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.lm-field__control.is-invalid {
+  border-color: var(--color-danger);
+  background: var(--color-danger-soft);
+}
+
+.lm-field__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.lm-field__hint {
+  font-size: 11px;
+  color: var(--color-text-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lm-field__error {
+  font-size: 11px;
+  color: var(--color-danger);
+}
+
+.lm-field__chips {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.lm-chip--tiny {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.lm-inspector__foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px dashed var(--color-border);
+}
+
+.lm-chip.is-on {
+  border-color: var(--color-primary);
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+
+.lm-chip--danger {
+  color: var(--color-danger);
+}
+
+.lm-chip--danger:hover:not(:disabled) {
+  border-color: var(--color-danger);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.lm-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lm-ladder__hint {
+  flex: none;
+  padding: var(--space-2) var(--space-3) 12px;
+  border-top: 1px dashed var(--color-border);
+  font-size: var(--font-12);
+  color: var(--color-text-subtle);
+}
+
+.lm-ladder__status {
+  display: flex;
+  gap: var(--space-3);
+  width: 100%;
+  min-width: 0;
+  font-size: var(--font-12);
+}
+
+.lm-ladder__status > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lm-ladder__status-right {
+  margin-left: auto;
+  flex: none;
+  color: var(--color-text-subtle);
+}
+
+@media (max-width: 899px) {
+  .lm-ladder__toolbar {
+    padding: var(--space-2) 12px;
+  }
+
+  .lm-ladder__toolbar-hint,
+  .lm-ladder__status-right {
+    display: none;
+  }
+
+  .lm-ladder__toolbar-row .lm-btn {
+    flex: 1 1 calc(25% - var(--space-2));
+  }
+
+  .lm-palette {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+
+  .lm-palette__item {
+    min-height: 44px;
+    flex: none;
+    padding: 0 10px;
+  }
+
+  .lm-rung-list {
+    padding: var(--space-2) 12px var(--space-3);
+  }
+
+  .lm-rung {
+    padding: 10px 10px 10px 14px;
+  }
+
+  .lm-rung__comment {
+    height: 32px;
+  }
+
+  .lm-rung__action {
+    min-width: 44px;
+    height: 44px;
+    font-size: var(--font-12);
+  }
+
+  .lm-rung__circuit {
+    min-height: 56px;
+  }
+
+  .lm-el {
+    min-height: 44px;
+    padding: 4px 10px;
+  }
+
+  .lm-inspector {
+    max-height: 52%;
+  }
+
+  .lm-inspector__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lm-field__control {
+    height: 44px;
+  }
+
+  .lm-chip--tiny {
+    min-height: 44px;
+  }
+
+  .lm-inspector__close {
+    width: 44px;
+    height: 44px;
+  }
+}

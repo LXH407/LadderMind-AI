@@ -1,0 +1,132 @@
+/**
+ * 仿真引擎入口：纯 TS，不 import React / store / DOM。
+ * 输入 (project, prevSimState) → 输出 SimState，UI 与 store 只消费结果。
+ */
+import type { LadderProject, PLCConnectionState, SimState, SimTimerRuntime } from '../types';
+import { createPlantState, resolveScene } from './plantModels';
+import { scanOnce, scanIntervalMs, SIM_STEP_MS, type ScanOptions } from './scanCycle';
+
+export { evaluateRung, contactOn, isContactKind, isCoilKind } from './evaluate';
+export { derivePlant, createPlantState, resolveScene } from './plantModels';
+export { readBit, writeBit, padBits, INPUT_COUNT, OUTPUT_COUNT, INTERNAL_COUNT } from './memory';
+export { stepTon, createTimer } from './timers';
+export { scanOnce, scanIntervalMs, SIM_STEP_MS } from './scanCycle';
+export type { ScanOptions } from './scanCycle';
+export type { Memory } from './memory';
+export type { TimerMemory } from './timers';
+export type { RungEvaluation } from './evaluate';
+
+/** 扫描周期四阶段（UI 展示用） */
+export const SCAN_PHASES = ['读输入映像', '逐梯级求值', '扫描末刷新输出映像', '扫描计数递增'] as const;
+
+export interface InitialSimOptions {
+  cycleMs?: number;
+  adapterLabel?: string;
+  adapterStatus?: PLCConnectionState;
+}
+
+function areaIndex(address: string): { area: string; index: number } | null {
+  const match = /^([XYMT])(\d{1,3})$/i.exec(address.trim());
+  if (!match) return null;
+  return { area: match[1].toUpperCase(), index: Number(match[2]) };
+}
+
+function collectTimers(project: LadderProject): SimTimerRuntime[] {
+  const timers: SimTimerRuntime[] = [];
+  const seen = new Set<string>();
+  project.rungs.forEach((rung) => {
+    rung.elements.forEach((element) => {
+      if (element.kind !== 'TON' || !element.address || seen.has(element.address)) return;
+      seen.add(element.address);
+      const presetMs = element.presetMs ?? 0;
+      timers.push({
+        address: element.address,
+        elementId: element.id,
+        presetMs,
+        elapsedMs: 0,
+        remainMs: presetMs,
+        done: false,
+        timing: false,
+      });
+    });
+  });
+  return timers;
+}
+
+/**
+ * 复位态：X/Y/M 取变量初值，定时器清零，扫描计数 0，动画归位。
+ * status 固定 idle，由 store 决定后续状态迁移。
+ */
+export function createInitialSimState(project: LadderProject, options: InitialSimOptions = {}): SimState {
+  const inputs = new Array<boolean>(18).fill(false);
+  const outputs = new Array<boolean>(18).fill(false);
+  const internal = new Array<boolean>(32).fill(false);
+  const values: Record<string, boolean | number> = {};
+
+  project.variables.forEach((variable) => {
+    const parsed = areaIndex(variable.address);
+    // 复位语义：X 区全部 false（现场按钮未按下），其余区取变量初值
+    const initial = parsed?.area === 'X' ? false : variable.value;
+    values[variable.address] = initial;
+    if (!parsed) return;
+    const bit = Boolean(initial);
+    if (parsed.area === 'X' && parsed.index < inputs.length) inputs[parsed.index] = bit;
+    if (parsed.area === 'Y' && parsed.index < outputs.length) outputs[parsed.index] = bit;
+    if (parsed.area === 'M' && parsed.index < internal.length) internal[parsed.index] = bit;
+  });
+
+  return {
+    status: 'idle',
+    plcMode: 'mock',
+    adapterLabel: options.adapterLabel ?? '模拟 PLC',
+    adapterStatus: options.adapterStatus ?? 'connected',
+    scanCount: 0,
+    cycleMs: options.cycleMs ?? SIM_STEP_MS,
+    speed: 1,
+    values,
+    origins: {},
+    forced: {},
+    timers: collectTimers(project),
+    rungStates: {},
+    elementStates: {},
+    activeRungId: null,
+    io: { inputs, outputs, internal },
+    plant: createPlantState(resolveScene(project.meta.templateId)),
+    lastScanAt: null,
+    lastScanDurationMs: 0,
+  };
+}
+
+/** 执行一次扫描并合并成新的 SimState（合并逻辑在此，便于单测） */
+export function stepSimState(project: LadderProject, state: SimState, options: ScanOptions = {}): SimState {
+  const result = scanOnce(project, state, options);
+  return {
+    ...state,
+    scanCount: result.scanCount,
+    values: result.values,
+    timers: result.timers,
+    rungStates: result.rungStates,
+    elementStates: result.elementStates,
+    activeRungId: result.activeRungId,
+    io: result.io,
+    plant: result.plant,
+    lastScanAt: new Date().toISOString(),
+    lastScanDurationMs: result.durationMs,
+  };
+}
+
+/** 连续执行 count 次扫描（帧内批量推进，渲染仍按帧节流） */
+export function stepSimStateBatch(
+  project: LadderProject,
+  state: SimState,
+  count: number,
+  options: ScanOptions = {},
+): SimState {
+  let next = state;
+  for (let i = 0; i < count; i += 1) {
+    next = stepSimState(project, next, options);
+  }
+  return next;
+}
+
+export { scanIntervalMs as scanIntervalForSpeed };

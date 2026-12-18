@@ -1,0 +1,30 @@
+{
+  "name": "laddermind-ai",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "LadderMind AI —— 纯前端梯形图编辑 / 仿真 / AI Copilot / 手机远程演示",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "rules:check": "node scripts/rules-check.mjs",
+    "qa": "node scripts/qa/run-qa.mjs"
+  },
+  "dependencies": {
+    "mqtt": "^5.18.0",
+    "qrcode": "^1.5.4",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^18.3.10",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.2",
+    "puppeteer-core": "^23.11.1",
+    "typescript": "~5.6.2",
+    "vite": "^5.4.8"
+  }
+}

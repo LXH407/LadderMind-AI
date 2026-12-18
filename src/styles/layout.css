@@ -1,0 +1,440 @@
+/* ============ 应用骨架 ============ */
+.lm-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--color-bg);
+}
+
+/* ============ 顶部栏 ============ */
+.lm-topbar {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+  height: var(--topbar-height);
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-bg);
+}
+
+.lm-topbar__left,
+.lm-topbar__center,
+.lm-topbar__right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.lm-topbar__left {
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.lm-topbar__center {
+  flex: none;
+  gap: var(--space-3);
+}
+
+.lm-topbar__right {
+  flex: none;
+}
+
+.lm-topbar__brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+}
+
+.lm-topbar__name {
+  font-size: var(--font-16);
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+}
+
+.lm-topbar__divider {
+  width: 1px;
+  height: 20px;
+  background: var(--color-border);
+  flex: none;
+}
+
+.lm-topbar__project {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.lm-topbar__project-name {
+  flex: 0 1 auto;
+  min-width: 72px;
+  font-size: var(--font-13);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
+}
+
+.lm-topbar__saved {
+  font-size: var(--font-12);
+  color: var(--color-text-subtle);
+  white-space: nowrap;
+}
+
+.lm-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.lm-status__label {
+  font-size: var(--font-12);
+  color: var(--color-text-subtle);
+}
+
+/* PLC 模式切换 */
+.lm-plc-switch {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  flex: none;
+}
+
+.lm-plc-switch__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  color: var(--color-text-muted);
+  font-size: var(--font-12);
+  white-space: nowrap;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.lm-plc-switch__btn.is-active {
+  background: var(--color-bg);
+  color: var(--color-primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.lm-plc-switch__hint {
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+  font-size: 11px;
+}
+
+.lm-topbar__file {
+  display: none;
+}
+
+/* ============ 下拉菜单（示例场景） ============ */
+.lm-menu {
+  position: relative;
+  display: inline-flex;
+}
+
+.lm-menu__backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+
+.lm-menu__panel {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  right: 0;
+  z-index: 41;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 360px;
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-bg);
+  box-shadow: var(--shadow-md);
+}
+
+.lm-menu__header {
+  padding: var(--space-1) var(--space-2) var(--space-2);
+  font-size: var(--font-12);
+  color: var(--color-text-muted);
+  line-height: 1.5;
+}
+
+.lm-menu__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  text-align: left;
+}
+
+.lm-menu__item:hover {
+  background: var(--color-surface);
+}
+
+.lm-menu__item.is-active {
+  border-color: var(--color-primary);
+  background: var(--color-primary-soft);
+}
+
+.lm-menu__item-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.lm-menu__item-name {
+  font-size: var(--font-13);
+  font-weight: 600;
+}
+
+.lm-menu__item-desc {
+  font-size: var(--font-12);
+  color: var(--color-text-muted);
+  line-height: 1.5;
+}
+
+.lm-menu__item-meta {
+  font-size: 11px;
+  color: var(--color-text-subtle);
+}
+
+/* ============ 桌面四窗口 ============ */
+.lm-desktop-grid {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) 400px;
+  grid-template-rows: minmax(0, 1.3fr) minmax(0, 0.7fr) clamp(190px, 23vh, 290px);
+  grid-template-areas:
+    'ladder sim'
+    'ladder copilot'
+    'vars vars';
+  gap: var(--space-3);
+  min-height: 0;
+  padding: var(--space-3);
+  overflow: hidden;
+}
+
+.lm-desktop-grid__ladder {
+  grid-area: ladder;
+}
+
+.lm-desktop-grid__sim {
+  grid-area: sim;
+}
+
+.lm-desktop-grid__copilot {
+  grid-area: copilot;
+}
+
+.lm-desktop-grid__vars {
+  grid-area: vars;
+}
+
+.lm-desktop-grid > div {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.lm-desktop-grid > div > .lm-panel {
+  flex: 1;
+}
+
+/* 紧凑桌面：900~1365px 降级为两列，可纵向滚动 */
+@media (min-width: 900px) and (max-width: 1365px) {
+  .lm-desktop-grid {
+    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-rows: 320px 300px 260px;
+    grid-template-areas:
+      'ladder sim'
+      'copilot copilot'
+      'vars vars';
+    overflow-y: auto;
+  }
+
+  .lm-topbar__project-name {
+    max-width: 180px;
+  }
+
+  /* 紧凑桌面隐藏分类徽标，优先保证项目名完整 */
+  .lm-topbar__project .lm-badge {
+    display: none;
+  }
+
+  .lm-status__label {
+    display: none;
+  }
+}
+
+/* ============ 移动端 ============ */
+.lm-mobile-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-2);
+  overflow: hidden;
+}
+
+.lm-mobile-main > .lm-panel {
+  flex: 1;
+}
+
+.lm-tabbar {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding: var(--space-1) var(--space-1) max(var(--space-1), env(safe-area-inset-bottom));
+  border-top: 1px solid var(--color-border);
+  background: var(--color-bg);
+}
+
+.lm-tabbar__item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 52px;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.lm-tabbar__item.is-active {
+  color: var(--color-primary);
+  background: var(--color-primary-soft);
+}
+
+.lm-tabbar__icon {
+  display: inline-flex;
+}
+
+.lm-tabbar__label {
+  white-space: nowrap;
+}
+
+.lm-topbar--mobile {
+  height: auto;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-2);
+  padding: var(--space-2) 12px;
+}
+
+.lm-topbar__mobile-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.lm-topbar__mobile-actions {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  flex: none;
+}
+
+.lm-topbar__mobile-actions .lm-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+}
+
+.lm-mode-switch {
+  display: flex;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+  padding: 3px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+}
+
+.lm-mode-switch__btn {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  border-radius: var(--radius-pill);
+  color: var(--color-text-muted);
+  font-size: var(--font-13);
+  white-space: nowrap;
+}
+
+.lm-mode-switch__btn.is-active {
+  background: var(--color-bg);
+  color: var(--color-primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.lm-topbar__mobile-status {
+  display: flex;
+  gap: var(--space-1);
+  flex: none;
+}
+
+.lm-topbar__mobile-project {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--font-12);
+  color: var(--color-text-muted);
+}
+
+.lm-topbar__mobile-plc {
+  color: var(--color-text-subtle);
+}
+
+@media (max-width: 899px) {
+  .lm-shell {
+    height: 100dvh;
+  }
+
+  .lm-topbar__project-name {
+    max-width: 60vw;
+  }
+
+  .lm-menu__panel {
+    width: min(340px, calc(100vw - 24px));
+    max-height: 60vh;
+  }
+
+  .lm-panel__hint {
+    display: none;
+  }
+}

@@ -1,0 +1,122 @@
+import { useEffect, useRef, useState } from 'react';
+import type { VariableRowData } from '../../types';
+import { ORIGIN_LABELS, REMOTE_STATE_LABELS } from '../../constants/addresses';
+import { LIMITS } from '../../constants/limits';
+import { setForce, toggleInput } from '../../store/actions';
+import { projectStore } from '../../store/projectStore';
+import { formatValue } from '../../utils/format';
+
+interface VariableRowProps {
+  row: VariableRowData;
+}
+
+export function VariableRow({ row }: VariableRowProps) {
+  const { variable, value, origin, forced, monitored, remoteState, forceable } = row;
+  const [flash, setFlash] = useState(false);
+  const previousKey = useRef<number | null>(null);
+
+  // 只对「BOOL 值变化 / 定时器完成位变化」闪烁，TIMER 的毫秒递增不触发
+  const flashKey =
+    variable.type === 'BOOL'
+      ? Number(Boolean(value))
+      : variable.type === 'TIMER'
+        ? Number(Number(value) >= (variable.presetMs ?? Number.POSITIVE_INFINITY))
+        : Number(value);
+
+  useEffect(() => {
+    if (previousKey.current === null) {
+      previousKey.current = flashKey;
+      return;
+    }
+    if (previousKey.current === flashKey) return;
+    previousKey.current = flashKey;
+    setFlash(true);
+    const timer = window.setTimeout(() => setFlash(false), LIMITS.flashMs);
+    return () => window.clearTimeout(timer);
+  }, [flashKey]);
+
+  const isTrue = variable.type === 'BOOL' ? Boolean(value) : Number(value) !== 0;
+
+  return (
+    <tr className={`lm-var-row${flash ? ' is-flash' : ''}${forced ? ' is-forced' : ''}`}>
+      <td>
+        <span className={`lm-addr lm-addr--${variable.area.toLowerCase()}`}>{variable.address}</span>
+      </td>
+      <td className="lm-var-row__name" title={variable.comment ?? variable.name}>
+        {variable.name}
+      </td>
+      <td className="lm-var-row__type">{variable.type}</td>
+      <td>
+        {variable.area === 'X' && variable.type === 'BOOL' && !forced ? (
+          <button
+            type="button"
+            className={`lm-value lm-value--toggle${isTrue ? ' is-true' : ''}`}
+            aria-pressed={isTrue}
+            title={`切换 ${variable.address}（写入输入映像）`}
+            onClick={() => toggleInput(variable.address, 'local')}
+          >
+            {formatValue(value, variable.type)}
+          </button>
+        ) : (
+          <span className={`lm-value${isTrue ? ' is-true' : ''}${forced ? ' is-forced' : ''}`}>
+            {formatValue(value, variable.type)}
+            {variable.type === 'TIMER' ? <span className="lm-value__unit">ms</span> : null}
+          </span>
+        )}
+      </td>
+      <td>
+        <span className={`lm-origin${origin === 'mobile-remote' ? ' is-remote' : ''}${origin === 'forced' ? ' is-forced' : ''}`}>
+          {ORIGIN_LABELS[origin]}
+        </span>
+      </td>
+      <td>
+        <div className="lm-flags">
+          {forceable ? (
+            <>
+              <button
+                type="button"
+                className={`lm-flag lm-flag--force${forced ? ' is-on' : ''}`}
+                title={forced ? `解除 ${variable.address} 强制` : `强制 ${variable.address} 为 1（仅 X / M 可强制）`}
+                onClick={() => setForce(variable.address, forced ? null : true)}
+              >
+                {forced ? '解除' : '强制'}
+              </button>
+              {forced ? (
+                <button
+                  type="button"
+                  className="lm-flag lm-flag--toggle is-on"
+                  title={`${variable.address} 强制值取反`}
+                  onClick={() => setForce(variable.address, !value)}
+                >
+                  取反
+                </button>
+              ) : null}
+            </>
+          ) : (
+            <button type="button" className="lm-flag" disabled title="Y 输出 / T 定时器不可强制">
+              不可强制
+            </button>
+          )}
+          <button
+            type="button"
+            className={`lm-flag lm-flag--toggle${monitored ? ' is-on' : ''}`}
+            aria-pressed={monitored}
+            title="切换监控状态"
+            onClick={() =>
+              projectStore.dispatch({ type: 'variable/toggleMonitor', variableId: variable.id })
+            }
+          >
+            {monitored ? '监控中' : '未监控'}
+          </button>
+        </div>
+      </td>
+      <td>
+        <span className={`lm-remote-state lm-remote-state--${remoteState}`}>
+          {REMOTE_STATE_LABELS[remoteState]}
+        </span>
+      </td>
+    </tr>
+  );
+}
+
+export default VariableRow;
