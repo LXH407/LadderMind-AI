@@ -4,6 +4,8 @@
 
 LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登录。桌面端是四窗口工作台（梯形图编辑 / PLC 实时仿真 / AI Copilot / 变量表），手机端是同一个应用的移动布局（五 Tab，可编程 + 可远程操作）。两端共用同一份 `LadderProject` 数据模型与同一套 store。
 
+- 在线体验：**https://lxh407.github.io/LadderMind-AI/** （GitHub Pages，推 main 自动部署）
+- 代码仓库：**https://github.com/LXH407/LadderMind-AI**
 - 大赛赛道：**学习科研**
 - 设计文档：[docs/design.md](docs/design.md)
 - 大赛提交材料：[docs/submission.md](docs/submission.md)

@@ -14,8 +14,8 @@
 | 技术形态 | 纯前端单页应用，零后端、零数据库、零登录，`dist/` 静态托管 |
 | 运行时依赖 | 仅 4 个：`react`、`react-dom`、`mqtt`（远程同步）、`qrcode`（配对二维码） |
 | 当前版本 | `0.1.0`，已实现阶段 1–4（阶段 5 部分完成，阶段 6–7 为已设计未实现） |
-| 代码仓库 | `https://github.com/<user>/LadderMind-AI`（待认证后回填实际地址） |
-| 公开访问链接 | `https://<user>.github.io/LadderMind-AI/`（待 GitHub Pages 部署成功后回填实测地址与状态码） |
+| 代码仓库 | https://github.com/LXH407/LadderMind-AI （公开） |
+| 公开访问链接 | **https://lxh407.github.io/LadderMind-AI/** （GitHub Pages，`main` 分支推送自动部署；实测首页与 JS/CSS/favicon 均 200） |
 
 ## 2. 一句话主张展开（评委 15 秒版）
 
@@ -124,7 +124,7 @@ AI 在无 Key / 请求失败 / 超时 / 离线时自动降级为内置演示 Pro
 
 | # | 材料 | 说明 | 阻塞方 |
 | --- | --- | --- | --- |
-| 1 | 真实仓库地址与线上访问链接 | 仓库创建并完成 Pages 部署后回填第 1 节两行 | 需要 GitHub 账号授权 |
+| 1 | ~~真实仓库地址与线上访问链接~~ | **已完成**：https://github.com/LXH407/LadderMind-AI ｜ https://lxh407.github.io/LadderMind-AI/ | — |
 | 2 | 各阶段 Session ID 与验收结论 | 第 7 节表格留空待填 | 需要历史阶段记录 |
 | 3 | 阶段 2–7 的功能截图 | 第 6 节待补清单 | 需要对应阶段实现完成 |
 | 4 | 3 分钟演示录屏 | 建议 1080p、含手机同框、旁白按第 3 节脚本 | 需要功能就绪后录制 |
