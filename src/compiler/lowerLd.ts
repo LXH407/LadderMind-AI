@@ -31,10 +31,11 @@ import type {
   VarDecl,
 } from '../ir/types';
 import { TYPE_BOOL, TYPE_TIME, TYPE_VOID } from '../ir/types';
-import { getPous } from '../project/pous';
+import { getPous, pouBodyKind } from '../project/pous';
 import type { AllocationResult } from './allocate';
 import type { TypecheckResult } from './typecheck';
 import type { LocalBinding, PouScope } from './pouScope';
+import { lowerStPou } from '../st/lower';
 
 export interface LowerOptions {
   convention?: AddressConvention;
@@ -119,14 +120,14 @@ function writeVisibility(area: MemSymbol['area']): MemoryVisibility {
   return area === 'Q' ? 'SCAN_END_COMMIT' : 'IMMEDIATE';
 }
 
-interface XrefAccumulator {
+export interface XrefAccumulator {
   reads: CrossRefRef[];
   writes: CrossRefRef[];
   annotations: CrossRefRef[];
 }
 
 /** 局部符号在交叉引用里的展示信息 */
-interface LocalSymbolInfo {
+export interface LocalSymbolInfo {
   displayName: string;
   area: 'FB' | 'L';
   offset: number;
@@ -1353,7 +1354,25 @@ export function lowerProject(
     let nextLabel = 0;
     const blocks: IRBlock[] = [];
     let tempSlots = 0;
-    for (const rung of pou.rungs) {
+    if (pouBodyKind(pou) === 'st') {
+      const built = lowerStPou({
+        project,
+        pou,
+        scope,
+        scopes: allocation.scopes,
+        symbols: allocation.symbols,
+        variableByAddress: typecheck.variableByAddress,
+        xref,
+        localSymbols,
+        userFbs,
+        pinTable,
+        errors,
+      });
+      blocks.push(built.block);
+      instrCount += built.block.instrs.length;
+      tempSlots = Math.max(tempSlots, built.tempSlots);
+    }
+    for (const rung of pouBodyKind(pou) === 'st' ? [] : pou.rungs) {
       const ctx: BlockContext = {
         project,
         pou,

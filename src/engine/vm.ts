@@ -680,6 +680,11 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
 
   const writeWordOperand = (operand: Operand | undefined, value: number): void => {
     if (!operand) return;
+    if (operand.k === 'temp') {
+      // ST 表达式的结果先落到临时槽；LD 现有指令不写 temp，补上不改变既有程序语义
+      writeTemp(operand, value);
+      return;
+    }
     if (operand.k === 'local' || operand.k === 'frame') {
       writeLocal(operand, value);
       return;
@@ -803,28 +808,13 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
       return index === undefined ? undefined : pins[index];
     };
     const type = target.builtin ?? 'TON';
+    const stateOperand: Operand = instr.dst ?? { k: 'temp', index: 0 };
     if (type === 'TON' || type === 'TOF' || type === 'TP' || type === 'TONR') {
-      if (base + 2 >= fields.length) return;
-      const flags = fields[base + 2] ?? 0;
-      const memory: TimerMemory = {
-        presetMs: fields[base + 1] ?? 0,
-        elapsedMs: fields[base] ?? 0,
-        done: (flags & T_DONE) !== 0,
-        lastInput: (flags & T_LAST) !== 0,
-        active: (flags & T_ACTIVE) !== 0,
-        reset: (flags & T_RESET) !== 0,
-        kind: type,
-      };
+      const memory = timerAt(stateOperand, type);
       const preset = readNumeric(pin('PT'));
       const reset = type === 'TONR' ? readOperand(pin('R')) !== 0 : false;
       const next = stepTimer(type, memory, readOperand(pin('IN')) !== 0, reset, input.stepMs, preset);
-      fields[base] = next.elapsedMs;
-      fields[base + 1] = next.presetMs;
-      fields[base + 2] =
-        (next.done ? T_DONE : 0) |
-        (next.lastInput ? T_LAST : 0) |
-        (next.active ? T_ACTIVE : 0) |
-        (next.reset ? T_RESET : 0);
+      storeTimer(stateOperand, next);
       const q = pin('Q');
       if (q) writeBitOperand(q, next.done ? 1 : 0);
       const et = pin('ET');
@@ -832,14 +822,7 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
       return;
     }
     if (type === 'CTU' || type === 'CTD' || type === 'CTUD') {
-      if (base + 4 >= fields.length) return;
-      const memory: CounterMemory = {
-        preset: fields[base] ?? 0,
-        current: fields[base + 1] ?? 0,
-        done: (fields[base + 2] ?? 0) !== 0,
-        lastCU: (fields[base + 3] ?? 0) !== 0,
-        lastCD: (fields[base + 4] ?? 0) !== 0,
-      };
+      const memory = counterAt(stateOperand);
       const rawPreset = readNumeric(pin('PV'));
       const clamped = clampPreset(rawPreset);
       if (clamped.invalid) {
@@ -852,11 +835,7 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
       if (type === 'CTU') next = stepCtu(memory, readOperand(pin('CU')) !== 0, readOperand(pin('R')) !== 0, clamped.value);
       else if (type === 'CTD') next = stepCtd(memory, readOperand(pin('CD')) !== 0, readOperand(pin('LD')) !== 0, clamped.value);
       else next = stepCtud(memory, readOperand(pin('CU')) !== 0, readOperand(pin('CD')) !== 0, readOperand(pin('R')) !== 0, clamped.value);
-      fields[base] = next.preset;
-      fields[base + 1] = next.current;
-      fields[base + 2] = next.done ? 1 : 0;
-      fields[base + 3] = next.lastCU ? 1 : 0;
-      fields[base + 4] = next.lastCD ? 1 : 0;
+      storeCounter(stateOperand, next);
       const q = pin('Q');
       if (q) writeBitOperand(q, next.done ? 1 : 0);
       const cv = pin('CV');
@@ -864,17 +843,7 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
       return;
     }
     // PID
-    if (base + 6 >= fields.length) return;
-    const memory: PidMemory = {
-      ...createPidMemory(),
-      integral: fields[base] ?? 0,
-      lastError: fields[base + 1] ?? 0,
-      lastMv: fields[base + 2] ?? 0,
-      initialized: (fields[base + 3] ?? 0) !== 0,
-      sampleAccMs: fields[base + 4] ?? 0,
-      lastAuto: (fields[base + 5] ?? 0) !== 0,
-      autoSeen: (fields[base + 6] ?? 0) !== 0,
-    };
+    const memory = pidAt(stateOperand);
     const config: PidInstanceConfig = instr.params
       ? {
           kp: Number(instr.params.kp ?? 1),
@@ -893,17 +862,10 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
       manual: readNumeric(pin('MANUAL')),
       dtMs: input.stepMs,
     });
-    fields[base] = result.memory.integral;
-    fields[base + 1] = result.memory.lastError;
-    fields[base + 2] = result.memory.lastMv;
-    fields[base + 3] = result.memory.initialized ? 1 : 0;
-    fields[base + 4] = result.memory.sampleAccMs;
-    fields[base + 5] = result.memory.lastAuto ? 1 : 0;
-    fields[base + 6] = result.memory.autoSeen ? 1 : 0;
+    storePid(stateOperand, result.memory);
     const mv = pin('MV');
     if (mv) writeWordOperand(mv, result.mv);
   };
-
   const runPou = (pouIndex: number, depth: number): void => {
     const pou = program.pous[pouIndex];
     if (depth > depthPeak) depthPeak = depth;
@@ -1261,7 +1223,10 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
           case OP.CALL: {
             const calleeName = instr.b && instr.b.k === 'pou' ? instr.b.name.toUpperCase() : '';
             const target = program.targets.get(calleeName);
-            const base = frameOf().instanceBase + (instr.dst?.k === 'local' ? instr.dst.index : 0);
+            const base =
+              instr.dst?.k === 'slot'
+                ? instr.dst.slot
+                : frameOf().instanceBase + (instr.dst?.k === 'local' ? instr.dst.index : 0);
             if (!target) {
               reportDiagnostic('R2002', `CALL 目标「${instr.b?.k === 'pou' ? instr.b.name : '?'}」不在可执行模块里，已跳过该次调用。`);
               note(instr, 0);

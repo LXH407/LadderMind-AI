@@ -7,6 +7,7 @@ import type { Variable } from './variable';
  * 项目模型版本号（用于持久化与导入迁移）。
  * v2：新增并联支路内串联（parallelBranch）与地址显示约定元信息。
  * v3：多 POU（PROGRAM / FUNCTION_BLOCK / FUNCTION）+ 局部变量 + 功能块调用元件。
+ * v3.x：POU 体语言（梯形图 / ST 子集），新增可选字段 `bodyKind` / `stCode`（旧数据缺省为 LD，行为不变）。
  */
 export const PROJECT_SCHEMA_VERSION = 3;
 
@@ -170,8 +171,11 @@ export interface CallSpec {
   outputs: Record<string, string>;
 }
 
-/** POU 种类：PROGRAM 周期执行；FUNCTION_BLOCK 有实例数据；FUNCTION 无状态（本阶段仅登记） */
+/** POU 种类：PROGRAM 周期执行；FUNCTION_BLOCK 有实例数据；FUNCTION 无状态（ST 体内联求值） */
 export type PouKind = 'PROGRAM' | 'FUNCTION_BLOCK' | 'FUNCTION';
+
+/** POU 体语言：梯形图或结构化文本（v4 ST 前端） */
+export type PouBodyKind = 'ld' | 'st';
 
 /** 局部变量区段（IEC 61131-3 习惯；局部变量只有符号，不占 I/Q/M 地址） */
 export type LocalVarSection = 'VAR_INPUT' | 'VAR_OUTPUT' | 'VAR_IN_OUT' | 'VAR' | 'VAR_TEMP';
@@ -197,12 +201,20 @@ export interface Pou {
   id: string;
   name: string;
   kind: PouKind;
-  /** FUNCTION 的返回类型（本阶段仅登记，不求值） */
+  /** FUNCTION 的返回类型（ST 函数必须填写；LD 函数暂不支持） */
   returnType?: ElementaryTypeName;
   /** 局部变量（VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT / VAR / VAR_TEMP） */
   variables: LocalVariable[];
-  /** 本 POU 的梯形图体 */
+  /** 本 POU 的梯形图体（bodyKind 为 st 时保留，便于切回与 LD→ST 对拍） */
   rungs: Rung[];
+  /**
+   * 体语言，默认 `ld`。同一 POU 的两种体可以同时保存：
+   * - `ld` 编译 `rungs`；
+   * - `st` 编译 `stCode`（`rungs` 仍保留，用于切回梯形图 / 生成 Diff）。
+   */
+  bodyKind?: PouBodyKind;
+  /** ST 体源码（bodyKind 为 st 时参与编译） */
+  stCode?: string;
   comment?: string;
 }
 

@@ -29,7 +29,12 @@ export function createMainPou(rungs: Rung[]): Pou {
 
 /** 新建空 POU（id / 名称由调用方决定；名称在本项目内唯一） */
 export function createPou(kind: PouKind, name: string): Pou {
-  return { id: createId('pou'), name, kind, variables: [], rungs: [] };
+  return { id: createId('pou'), name, kind, variables: [], rungs: [], bodyKind: 'ld' };
+}
+
+/** POU 体语言（旧数据没有该字段时按梯形图处理） */
+export function pouBodyKind(pou: Pou): 'ld' | 'st' {
+  return pou.bodyKind === 'st' ? 'st' : 'ld';
 }
 
 /**

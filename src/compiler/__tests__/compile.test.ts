@@ -23,6 +23,7 @@ import type { CompileResult, IRBlock, Instr, Operand } from '../../ir/types';
 import { compileProject } from '..';
 import { buildCrossRefTable } from '../emitListing';
 import { runPouChecks } from './pou.test';
+import { runStChecks } from './st.test';
 
 export interface CompileCheckResult {
   ok: boolean;
@@ -754,6 +755,10 @@ export function runCompileChecks(): CompileCheckResult {
   const pouAssertions = runPouChecks();
   for (const assertion of pouAssertions) check(assertion.name, assertion.passed, assertion.detail);
 
+  /* ---- ST 前端（v3.x） ---- */
+  const stAssertions = runStChecks();
+  for (const assertion of stAssertions) check(assertion.name, assertion.passed, assertion.detail);
+
   /* ---- 输出 ---- */
   const failures = assertions.filter((assertion) => !assertion.passed);
   log.push('LadderMind AI · 编译前端检查（IR + LD lowering）');
@@ -795,7 +800,12 @@ export function runCompileChecks(): CompileCheckResult {
     log.push(`${assertion.passed ? 'PASS' : 'FAIL'}  ${assertion.name}  —  ${assertion.detail}`);
   }
   log.push('');
-  log.push('六、性能');
+  log.push('六、ST 前端（v3.x）');
+  for (const assertion of stAssertions) {
+    log.push(`${assertion.passed ? 'PASS' : 'FAIL'}  ${assertion.name}  —  ${assertion.detail}`);
+  }
+  log.push('');
+  log.push('七、性能');
   log.push(
     `64 梯级 × ${PERF_ELEMENTS} 元件：avg ${avg.toFixed(2)}ms / p95 ${p95.toFixed(2)}ms / max ${sorted[sorted.length - 1].toFixed(2)}ms / min ${sorted[0].toFixed(2)}ms`,
   );

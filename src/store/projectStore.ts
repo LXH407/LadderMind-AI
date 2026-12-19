@@ -6,6 +6,7 @@ import type {
   LocalVarSection,
   LocalVariable,
   Pou,
+  PouBodyKind,
   PouKind,
   Rung,
   Variable,
@@ -54,6 +55,9 @@ export type ProjectAction =
   | { type: 'pou/create'; kind: PouKind }
   | { type: 'pou/rename'; pouId: string; name: string }
   | { type: 'pou/delete'; pouId: string }
+  | { type: 'pou/setBodyKind'; pouId: string; bodyKind: PouBodyKind; stCode?: string }
+  | { type: 'pou/setStCode'; pouId: string; stCode: string }
+  | { type: 'pou/setReturnType'; pouId: string; returnType: NonNullable<Pou['returnType']> }
   | { type: 'var/addLocal'; pouId: string; section: LocalVarSection; varType?: string }
   | { type: 'var/updateLocal'; pouId: string; variableId: string; patch: Partial<LocalVariable> }
   | { type: 'var/deleteLocal'; pouId: string; variableId: string }
@@ -342,6 +346,11 @@ export function projectReducer(state: ProjectState, action: ProjectAction): Proj
           { id: createId('var'), name: 'enable', section: 'VAR_INPUT', type: 'BOOL' },
           { id: createId('var'), name: 'done', section: 'VAR_OUTPUT', type: 'BOOL' },
         ];
+      } else if (action.kind === 'FUNCTION') {
+        pou.returnType = 'INT';
+        pou.variables = [{ id: createId('var'), name: 'x', section: 'VAR_INPUT', type: 'INT' }];
+        pou.bodyKind = 'st';
+        pou.stCode = `(* ${name}：FUNCTION 无状态；用函数名或 RETURN 赋值 *)\n${name} := x;\n`;
       }
       const next = withPous(state.project, [...pous, pou]);
       return {
@@ -383,6 +392,48 @@ export function projectReducer(state: ProjectState, action: ProjectAction): Proj
         selectedRungId: getPou(next, nextActive).rungs[0]?.id ?? null,
         project: { ...next, updatedAt: nowIso() },
       };
+    }
+    case 'pou/setBodyKind': {
+      const pous = getPous(state.project);
+      const pou = pous.find((item) => item.id === action.pouId);
+      if (!pou) return state;
+      if (action.bodyKind === 'ld' && pou.rungs.length === 0) return state;
+      const stCode = action.stCode ?? pou.stCode ?? '';
+      const next = withPous(
+        state.project,
+        pous.map((item) =>
+          item.id === pou.id ? { ...item, bodyKind: action.bodyKind, stCode: action.bodyKind === 'st' ? stCode : item.stCode } : item,
+        ),
+      );
+      return {
+        ...state,
+        dirty: true,
+        selectedRungId:
+          action.bodyKind === 'ld' ? (pou.rungs[0]?.id ?? state.selectedRungId) : state.selectedRungId,
+        project: { ...next, updatedAt: nowIso() },
+      };
+    }
+    case 'pou/setStCode': {
+      const pous = getPous(state.project);
+      const pou = pous.find((item) => item.id === action.pouId);
+      if (!pou) return state;
+      const next = withPous(
+        state.project,
+        pous.map((item) => (item.id === pou.id ? { ...item, stCode: action.stCode, bodyKind: 'st' } : item)),
+      );
+      return {
+        ...state,
+        dirty: true,
+        project: { ...next, updatedAt: nowIso() },
+      };
+    }
+    case 'pou/setReturnType': {
+      const pous = getPous(state.project);
+      const next = withPous(
+        state.project,
+        pous.map((item) => (item.id === action.pouId ? { ...item, returnType: action.returnType } : item)),
+      );
+      return { ...state, dirty: true, project: { ...next, updatedAt: nowIso() } };
     }
     case 'var/addLocal': {
       const pous = getPous(state.project);

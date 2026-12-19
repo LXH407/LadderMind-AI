@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ElementKind, MathOperator, Pou } from '../../types';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
@@ -26,6 +26,7 @@ import ElementPalette from './ElementPalette';
 import RungList from './RungList';
 import PouBar from '../pou/PouBar';
 import LocalVariableTable from '../pou/LocalVariableTable';
+import StEditor from '../st/StEditor';
 
 /** 左窗口：梯形图行式编辑器（桌面与移动端共用同一套数据与 store） */
 export function LadderEditorPanel() {
@@ -37,7 +38,7 @@ export function LadderEditorPanel() {
   const simPouName = useStoreSelector(simStore, (state) => state.activePouName);
   const callTrace = useStoreSelector(simStore, (state) => state.callTrace);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
-  const [tab, setTab] = useState<'ladder' | 'vars'>('ladder');
+  const [tab, setTab] = useState<'ladder' | 'st' | 'vars'>('ladder');
   const format = useFormatAddress();
   // 编辑期规则检查：300ms 防抖，只做计数提示，不阻塞输入也不写项目
   const ruleSummary = useRuleSummary(project);
@@ -50,6 +51,11 @@ export function LadderEditorPanel() {
   const locked = status === 'running';
   const pou: Pou = getPou(project, activePouId);
   const rungs = pou.rungs;
+  // 切换 POU / 切换体语言时，页签跟随体语言；手动切「局部变量」不受影响
+  useEffect(() => {
+    setTab(pou.bodyKind === 'st' ? 'st' : 'ladder');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pou.id, pou.bodyKind, project.id]);
   const rung = rungs.find((item) => item.id === selectedRungId) ?? rungs[0] ?? null;
   const element = rung?.elements.find((item) => item.id === selectedElementId) ?? null;
   const activeIndex = rungs.findIndex((item) => item.id === activeRungId);
@@ -144,6 +150,16 @@ export function LadderEditorPanel() {
           <button
             type="button"
             role="tab"
+            aria-selected={tab === 'st'}
+            className={`lm-ladder__tab${tab === 'st' ? ' is-active' : ''}`}
+            onClick={() => setTab('st')}
+            data-tab="st"
+          >
+            ST {pou.bodyKind === 'st' ? '●' : ''}
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === 'vars'}
             className={`lm-ladder__tab${tab === 'vars' ? ' is-active' : ''}`}
             onClick={() => setTab('vars')}
@@ -155,6 +171,32 @@ export function LadderEditorPanel() {
 
         {tab === 'vars' ? (
           <LocalVariableTable pou={pou} locked={locked} />
+        ) : tab === 'st' ? (
+          <StEditor pou={pou} locked={locked} onBodyKindChange={(kind) => setTab(kind === 'st' ? 'st' : 'ladder')} />
+        ) : pou.bodyKind === 'st' ? (
+          <div className="lm-st-notice" data-st-notice>
+            <h3 className="lm-st-notice__title">当前 POU 体是 ST</h3>
+            <p className="lm-st-notice__text">
+              {pou.name} 由 ST 源码编译；梯形图视图仅保留转换前的梯级（{pou.rungs.length} 个），不参与编译。
+              切回梯形图体不会删除 ST 代码。
+            </p>
+            <div className="lm-st-notice__actions">
+              <Button size="sm" variant="primary" onClick={() => setTab('st')}>
+                打开 ST 编辑器
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => {
+                  projectStore.dispatch({ type: 'pou/setBodyKind', pouId: pou.id, bodyKind: 'ld' });
+                  toast('success', '已切回梯形图体（ST 代码保留）');
+                }}
+                disabled={locked || pou.rungs.length === 0}
+                title={pou.rungs.length === 0 ? '没有保留的梯级，无法切回梯形图' : '切回梯形图体'}
+              >
+                切回梯形图体
+              </Button>
+            </div>
+          </div>
         ) : (
           <>
             <div className="lm-ladder__toolbar">

@@ -164,6 +164,10 @@ export interface SourceLoc {
   rungOrder?: number;
   elementId?: string;
   instrIndex?: number;
+  /** ST 语句定位（行 / 列，1 起始） */
+  statementId?: string;
+  line?: number;
+  column?: number;
 }
 
 export interface Instr {
@@ -391,6 +395,10 @@ export interface CompileError {
   rungOrder?: number;
   elementId?: string;
   address?: string;
+  /** ST 语句定位：行 / 列（1 起始），UI 用它们做错误行高亮与跳转 */
+  line?: number;
+  column?: number;
+  statementId?: string;
 }
 
 /* ---------------- 指令表 ---------------- */

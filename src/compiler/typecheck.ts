@@ -34,8 +34,9 @@ import {
 import { resolveAddress } from '../ir/addressSpace';
 import type { CompileError, PidInstanceConfig, Severity, TypeRef } from '../ir/types';
 import { builtinFbType, isBuiltinFbType } from '../fblib';
-import { getPous, normalizeProjectPous } from '../project/pous';
+import { getPous, normalizeProjectPous, pouBodyKind } from '../project/pous';
 import { buildProjectLayout } from './pouScope';
+import { analyzeStPou } from '../st/analyze';
 
 const CONTACT_KINDS: ReadonlyArray<LadderElement['kind']> = ['NO', 'NC'];
 const WRITE_KINDS: ReadonlyArray<LadderElement['kind']> = ['COIL', 'SET', 'RESET'];
@@ -1365,6 +1366,10 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
   const layout = buildProjectLayout(norm);
   // 布局阶段诊断（E6003 实例嵌套环 / E6005 未定义类型 / E6006 重名 / E6011 重复 / E6012 名称像地址）
   result.errors.push(...layout.errors);
+  // ST 分析与 LD 分析共用全局变量地址表
+  for (const variable of norm.variables) {
+    if (!result.variableByAddress.has(variable.address)) result.variableByAddress.set(variable.address, variable);
+  }
 
   const localsOf = (pouId: string): Set<string> => {
     const scope = layout.scopes.get(pouId);
@@ -1383,6 +1388,33 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
   }
 
   for (const pou of pous) {
+    const scope = layout.scopes.get(pou.id) ?? null;
+    if (pouBodyKind(pou) === 'st') {
+      // ST 体：语法 / 语义 / 类型检查走 st/analyze；不再扫描保留的梯级
+      if (pou.kind === 'FUNCTION' && !pou.returnType) {
+        add(result.errors, 'E7009', 'error', `函数「${pou.name}」缺少返回类型。请在 POU 上设置 returnType（BOOL / INT / DINT / REAL / TIME / WORD）。`, { pouId: pou.id, pouName: pou.name });
+      }
+      if (pou.kind === 'FUNCTION' && scope === null) {
+        // FUNCTION 不分配实例区，analyze 用变量表构造临时符号视图
+      }
+      const analysis = analyzeStPou(norm, pou, scope, result.variableByAddress);
+      result.errors.push(...analysis.errors);
+      for (const [key, value] of analysis.referenced) {
+        if (!result.referenced.has(key)) result.referenced.set(key, value);
+      }
+      for (const [key, value] of analysis.wordReferences) {
+        const existing = result.wordReferences.get(key);
+        if (!existing) {
+          result.wordReferences.set(key, value);
+        } else {
+          if (value.access === 'write') existing.access = 'write';
+          for (const id of value.elementIds) {
+            if (!existing.elementIds.includes(id)) existing.elementIds.push(id);
+          }
+        }
+      }
+      continue;
+    }
     if (pou.kind === 'PROGRAM') {
       const sub = typecheckProgramBody(norm, pou, localsOf(pou.id));
       for (const error of sub.errors) {
@@ -1397,7 +1429,7 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
         result.errors,
         'W6001',
         'warning',
-        `函数「${pou.name}」本阶段只登记但不编译（FUNCTION 体留给下一阶段）。如果它被 CALL 调用会报 E6019；请先改用 FUNCTION_BLOCK。`,
+        `函数「${pou.name}」的体是梯形图，本阶段只登记但不编译。ST 调用会报 E7010；请把函数切换为 ST 体并给返回值赋值。`,
         { pouId: pou.id, pouName: pou.name },
       );
     }
@@ -1568,6 +1600,7 @@ function validateCalls(project: LadderProject, result: TypecheckResult): void {
   const edges = new Map<string, Set<string>>();
 
   for (const pou of pous) {
+    if (pouBodyKind(pou) === 'st') continue;
     const scope = layout.scopes.get(pou.id);
     const bindings = scope?.bindings;
     for (const rung of pou.rungs) {

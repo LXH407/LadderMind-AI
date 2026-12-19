@@ -121,6 +121,16 @@ export function PouBar({ locked }: { locked: boolean }) {
               type="button"
               className="lm-poubar__btn"
               disabled={locked}
+              onClick={() => projectStore.dispatch({ type: 'pou/create', kind: 'FUNCTION' })}
+              title="新建函数（无状态，可在 ST 表达式里调用并取返回值）"
+              data-action="pou-create-function"
+            >
+              ＋ 函数
+            </button>
+            <button
+              type="button"
+              className="lm-poubar__btn"
+              disabled={locked}
               onClick={() => projectStore.dispatch({ type: 'pou/create', kind: 'PROGRAM' })}
               title="新建程序（按项目顺序周期执行）"
               data-action="pou-create-program"
@@ -148,7 +158,7 @@ export function PouBar({ locked }: { locked: boolean }) {
         <Badge tone="primary">{active.name}</Badge>
         <span className="lm-poubar__hint">
           {POU_KIND_LABELS[active.kind]} · {active.rungs.length} 梯级 · {active.variables.length} 局部变量
-          {active.kind === 'PROGRAM' ? ' · 周期执行（按 POU 顺序）' : active.kind === 'FUNCTION_BLOCK' ? ' · 有实例数据，可多次调用' : ' · 无状态（下一阶段支持 ST 体）'}
+          {active.kind === 'PROGRAM' ? ' · 周期执行（按 POU 顺序）' : active.kind === 'FUNCTION_BLOCK' ? ' · 有实例数据，可多次调用' : ` · 无状态 · 返回 ${active.returnType ?? 'BOOL'}（ST 调用内联求值）`}
         </span>
       </div>
     </div>

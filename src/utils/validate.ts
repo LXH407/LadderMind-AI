@@ -251,6 +251,8 @@ function normalizePou(raw: unknown, index: number): Pou | null {
     returnType: str(raw.returnType) ? (str(raw.returnType).toUpperCase() as Pou['returnType']) : undefined,
     variables,
     rungs,
+    bodyKind: raw.bodyKind === 'st' ? 'st' : 'ld',
+    stCode: typeof raw.stCode === 'string' ? raw.stCode : undefined,
     comment: typeof raw.comment === 'string' ? raw.comment : undefined,
   };
 }
@@ -275,7 +277,9 @@ export function validateProject(raw: unknown): ValidationResult {
     .map((variable) => normalizeVariable(variable))
     .filter((variable): variable is Variable => variable !== null);
 
-  if (rungs.length === 0) {
+  const declaredStMain =
+    Array.isArray(raw.pous) && raw.pous.length > 0 && isRecord(raw.pous[0]) && raw.pous[0].bodyKind === 'st';
+  if (rungs.length === 0 && !declaredStMain) {
     return { ok: false, error: '项目中没有任何有效梯级' };
   }
   if (variables.length === 0) {

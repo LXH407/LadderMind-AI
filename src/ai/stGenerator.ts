@@ -5,7 +5,7 @@
  * 地址统一输出 IEC 习惯的 I/Q/M/T/MW（X0 → I0.0、Y0 → Q0.0、M0 → M0.0、T0 → T0、MW0 → MW0），
  * 与界面默认显示一致；内部项目数据仍是规范 X/Y/M/T 地址。
  */
-import type { LadderElement, LadderProject, Rung } from '../types';
+import type { LadderElement, LadderProject, Pou, Rung } from '../types';
 import { formatAddress, parseAddress } from '../utils/address';
 
 const WRITE_KINDS: ReadonlyArray<LadderElement['kind']> = [
@@ -21,11 +21,24 @@ const WRITE_KINDS: ReadonlyArray<LadderElement['kind']> = [
   'CTUD',
   'MATH',
   'PID',
+  'CALL',
 ];
 
-/** ST 中的地址写法（IEC） */
+/** 当前转换的 POU 局部变量名（大写 → 原始写法），让生成结果保留 camelCase */
+let activeLocals = new Map<string, string>();
+
+/** ST 中的地址写法（IEC）；局部变量优先保留原始名称 */
 function stAddress(address: string): string {
+  const local = activeLocals.get(address.trim().toUpperCase());
+  if (local) return local;
   return formatAddress(address, 'iec');
+}
+
+function stOperand(raw: string): string {
+  const text = raw.trim();
+  if (!text) return text;
+  const local = activeLocals.get(text.toUpperCase());
+  return local ?? text.toUpperCase();
 }
 
 function isWrite(element: LadderElement): boolean {
@@ -47,7 +60,7 @@ function compareExpression(element: LadderElement): string {
   const operand = (raw: string): string => {
     const parsed = parseAddress(raw);
     if (parsed?.member === 'CV') return stAddress(raw);
-    return raw.trim().toUpperCase();
+    return stOperand(raw);
   };
   return `(${operand(spec.left)} ${spec.op} ${operand(spec.right)})`;
 }
@@ -115,9 +128,9 @@ function counterCall(element: LadderElement, expression: string): string {
 
 function mathStatement(element: LadderElement): string {
   const spec = element.math ?? { op: 'MOV', dst: 'MW0', a: '0', b: '' };
-  const dst = spec.dst.trim().toUpperCase();
-  const a = spec.a.trim().toUpperCase();
-  const b = spec.b.trim().toUpperCase();
+  const dst = stOperand(spec.dst);
+  const a = stOperand(spec.a);
+  const b = stOperand(spec.b);
   switch (spec.op) {
     case 'MOV':
       return `${dst} := ${a};`;
@@ -171,6 +184,23 @@ function pidCall(element: LadderElement, expression: string): string {
   return `PID(${address}, PV := ${spec.pv.toUpperCase()}, SP := ${spec.sp.toUpperCase()}, MV := ${spec.mv.toUpperCase()}, Kp := ${spec.kp}, Ki := ${spec.ki}, Kd := ${spec.kd}, Ts := T#${spec.sampleMs}ms, OUT_MIN := ${spec.outMin}, OUT_MAX := ${spec.outMax}, AUTO := ${auto}, MANUAL := ${manual});`;
 }
 
+function callStatement(element: LadderElement, expression: string): string {
+  const spec = element.call;
+  if (!spec || !spec.instance.trim() || !spec.fbType.trim()) return '(* 调用元件缺少实例/类型，未生成语句 *)';
+  const inputs: Record<string, string> = { ...spec.inputs };
+  if (!(inputs.IN ?? '').trim() && expression !== 'TRUE') inputs.IN = expression;
+  const parts: string[] = [];
+  for (const [name, raw] of Object.entries(inputs)) {
+    if (!raw.trim()) continue;
+    parts.push(`${name} := ${stAddress(raw)}`);
+  }
+  for (const [name, raw] of Object.entries(spec.outputs ?? {})) {
+    if (!raw.trim()) continue;
+    parts.push(`${name} := ${stAddress(raw)}`);
+  }
+  return `${stAddress(spec.instance)}(${parts.join(', ')});`;
+}
+
 function writeStatement(write: LadderElement, expression: string): string {
   const address = stAddress(write.address);
   switch (write.kind) {
@@ -193,6 +223,8 @@ function writeStatement(write: LadderElement, expression: string): string {
       return mathStatement(write);
     case 'PID':
       return pidCall(write, expression);
+    case 'CALL':
+      return callStatement(write, expression);
     default:
       return '';
   }
@@ -214,6 +246,7 @@ function rungLines(rung: Rung, index: number): string[] {
     write.kind !== 'TP' &&
     write.kind !== 'TONR' &&
     write.kind !== 'PID' &&
+    write.kind !== 'CALL' &&
     (hasCompare || write.kind === 'SET' || write.kind === 'RESET' || write.kind === 'MATH');
   if (needsIf) {
     const condition = expression.startsWith('(') && expression.endsWith(')') ? expression.slice(1, -1) : expression;
@@ -276,4 +309,27 @@ export function generateSt(project: LadderProject): string {
 export function generateStForRungs(rungs: Rung[], startIndex: number, _timerAddresses?: Set<string>): string {
   const blocks = rungs.map((rung, index) => rungLines(rung, startIndex + index).join('\n'));
   return blocks.join('\n\n');
+}
+
+/**
+ * 把某个 POU 的梯形图体转换为 ST 体（不含变量声明：局部变量仍在 POU 变量表里）。
+ * 用于编辑器「转为 ST 体」Diff 预览；转换是结构等价的尽力而为，复杂梯级需人工复核。
+ */
+export function generateStForPou(pou: Pou): string {
+  const previous = activeLocals;
+  activeLocals = new Map(pou.variables.map((variable) => [variable.name.trim().toUpperCase(), variable.name]));
+  try {
+    const lines: string[] = [
+      `(* 由 ${pou.name} 的梯形图体自动转换：请核对后保存 *)`,
+      `(* 变量声明保留在 POU 变量表（${pou.variables.length} 个）；请核对复杂梯级后再保存。 *)`,
+      '',
+    ];
+    pou.rungs.forEach((rung, index) => {
+      lines.push(...rungLines(rung, index), '');
+    });
+    if (pou.rungs.length === 0) lines.push('(* 当前 POU 没有梯级；转换结果为空体。 *)');
+    return lines.join('\n');
+  } finally {
+    activeLocals = previous;
+  }
 }
