@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import SearchInput from '../../components/common/SearchInput';
@@ -7,6 +7,7 @@ import type { VariableArea } from '../../types';
 import { useAddressConvention } from '../../hooks/useAddressDisplay';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { blindBoxStore, noteArea, noteObserve } from '../../store/blindBoxStore';
+import { engineeringStore } from '../../store/engineeringStore';
 import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
 import { selectVariableRows } from '../../store/selectors';
@@ -38,6 +39,27 @@ export function VariableTablePanel() {
   const [query, setQuery] = useState('');
   const [area, setArea] = useState<AreaFilter>('all');
   const [onlyForced, setOnlyForced] = useState(false);
+  const [highlightAddress, setHighlightAddress] = useState<string | null>(null);
+  const variableFocus = useStoreSelector(engineeringStore, (state) => state.variableFocus);
+
+  // 工程视图「交叉引用」点地址：筛选到该地址、滚动到对应行并短暂高亮
+  useEffect(() => {
+    if (!variableFocus) return;
+    setQuery(formatAddress(variableFocus.address, convention));
+    setArea('all');
+    setOnlyForced(false);
+    const reveal = window.setTimeout(() => {
+      setHighlightAddress(variableFocus.address);
+      const row = document.querySelector(`.lm-var-row[data-address="${variableFocus.address}"]`);
+      row?.scrollIntoView({ block: 'center' });
+    }, 80);
+    const clear = window.setTimeout(() => setHighlightAddress(null), 2200);
+    return () => {
+      window.clearTimeout(reveal);
+      window.clearTimeout(clear);
+    };
+    // 只按 nonce 触发：同一地址再次点击也要重新定位
+  }, [variableFocus?.nonce]);
 
   const rows = useMemo(() => selectVariableRows(project, sim), [project, sim]);
 
@@ -127,7 +149,7 @@ export function VariableTablePanel() {
           </Button>
         </div>
 
-        <VariableTable rows={filtered} />
+        <VariableTable rows={filtered} highlightAddress={highlightAddress} />
       </div>
     </Panel>
   );

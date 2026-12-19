@@ -116,6 +116,11 @@
   background: var(--color-surface);
 }
 
+/* 工程视图「交叉引用」定位到变量表：整行短暂高亮 */
+.lm-var-row.is-focus td {
+  background: var(--color-primary-soft);
+}
+
 /* 首列固定，移动端横向滚动时仍能看到地址 */
 .lm-var-table thead th:first-child,
 .lm-var-row td:first-child {

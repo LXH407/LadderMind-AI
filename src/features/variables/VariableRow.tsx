@@ -9,9 +9,10 @@ import { formatValue } from '../../utils/format';
 
 interface VariableRowProps {
   row: VariableRowData;
+  highlight?: boolean;
 }
 
-export function VariableRow({ row }: VariableRowProps) {
+export function VariableRow({ row, highlight = false }: VariableRowProps) {
   const { variable, value, origin, forced, monitored, remoteState, forceable } = row;
   const format = useFormatAddress();
   const displayAddress = format(variable.address);
@@ -41,7 +42,10 @@ export function VariableRow({ row }: VariableRowProps) {
   const isTrue = variable.type === 'BOOL' ? Boolean(value) : Number(value) !== 0;
 
   return (
-    <tr className={`lm-var-row${flash ? ' is-flash' : ''}${forced ? ' is-forced' : ''}`}>
+    <tr
+      className={`lm-var-row${flash ? ' is-flash' : ''}${forced ? ' is-forced' : ''}${highlight ? ' is-focus' : ''}`}
+      data-address={variable.address}
+    >
       <td>
         <span className={`lm-addr lm-addr--${variable.area.toLowerCase()}`} data-address={variable.address}>
           {displayAddress}

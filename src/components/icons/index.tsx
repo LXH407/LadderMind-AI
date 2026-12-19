@@ -173,3 +173,13 @@ export function IconChevronDown(props: IconProps) {
     </svg>
   );
 }
+
+/** 工程视图：编译产物 / 版本比较 */
+export function IconCode(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <path d="M8 9l-2 3 2 3M16 9l2 3-2 3M13 7l-2 10" />
+    </svg>
+  );
+}

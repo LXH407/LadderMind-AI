@@ -4,10 +4,12 @@ import VariableRow from './VariableRow';
 
 interface VariableTableProps {
   rows: VariableRowData[];
+  /** 工程视图定位过来的地址：短暂高亮该行 */
+  highlightAddress?: string | null;
 }
 
 /** 表头吸顶，宽度不足时在表格容器内部横向滚动（页面不出现横向溢出） */
-export function VariableTable({ rows }: VariableTableProps) {
+export function VariableTable({ rows, highlightAddress = null }: VariableTableProps) {
   const convention = useAddressConvention();
   return (
     <div className="lm-var-table__scroll">
@@ -40,7 +42,13 @@ export function VariableTable({ rows }: VariableTableProps) {
               </td>
             </tr>
           ) : (
-            rows.map((row) => <VariableRow key={row.variable.id} row={row} />)
+            rows.map((row) => (
+              <VariableRow
+                key={row.variable.id}
+                row={row}
+                highlight={Boolean(highlightAddress && highlightAddress === row.variable.address)}
+              />
+            ))
           )}
         </tbody>
       </table>

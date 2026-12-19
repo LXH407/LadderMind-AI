@@ -5,7 +5,7 @@ import { remoteStore } from './remoteStore';
 import { simStore } from './simStore';
 import { uiStore } from './uiStore';
 import { initSimRuntime, toast } from './actions';
-import { getCompileResult, setEngineNoticeHandler } from '../engine';
+import { getCompileArtifact, getCompileResult, setEngineNoticeHandler } from '../engine';
 import { nowIso } from '../utils/time';
 
 /**
@@ -47,6 +47,46 @@ export function bootstrapStore(): void {
     toast(notice.kind === 'vm-error' ? 'danger' : 'warning', notice.message);
   });
   void initSimRuntime();
+}
+
+/**
+ * 只读诊断挂点：自动验收读取工程视图的数据源（编译摘要 / 交叉引用 / 内存布局）。
+ * 与 `__laddermindEngine()` 一样只返回副本，不写项目、不影响扫描。
+ */
+if (typeof window !== 'undefined') {
+  (window as unknown as Record<string, unknown>).__laddermindCompile = () => {
+    const { project } = projectStore.getState();
+    const { result, compileMs } = getCompileArtifact(project);
+    const rungOrders = (refs: Array<{ rungOrder?: number }>) =>
+      refs.map((ref) => ref.rungOrder ?? null).filter((order): order is number => order !== null);
+    return {
+      fingerprint: result.fingerprint,
+      instrCount: result.stats.instrCount,
+      rungCount: result.stats.rungCount,
+      compileMs: Number(compileMs.toFixed(2)),
+      errorCount: result.errors.filter((error) => error.severity === 'error').length,
+      crossRef: result.crossRef.map((entry) => ({
+        address: entry.symbolId,
+        displayName: entry.displayName,
+        area: entry.area,
+        reads: rungOrders(entry.reads),
+        writes: rungOrders(entry.writes),
+        annotations: rungOrders(entry.annotations),
+      })),
+      sections: result.memoryMap.sections.map((section) => ({
+        area: section.area,
+        width: section.width,
+        count: section.count,
+        used: section.used,
+        byteLength: section.byteLength,
+      })),
+      timerInstances: result.stats.timerInstances,
+      counterInstances: result.stats.counterInstances,
+      totalBytes: result.memoryMap.totalBytes,
+      tempSlots: result.memoryMap.tempSlots,
+      tempBytes: result.memoryMap.tempBytes,
+    };
+  };
 }
 
 export { aiStore, projectStore, remoteStore, simStore, uiStore };

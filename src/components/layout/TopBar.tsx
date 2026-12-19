@@ -4,7 +4,7 @@ import type { FallbackRecord } from '../../store/adapterStore';
 import type { BadgeTone } from '../common/Badge';
 import Badge from '../common/Badge';
 import Button from '../common/Button';
-import { IconDownload, IconLogo, IconTheme, IconUpload } from '../icons';
+import { IconCode, IconDownload, IconLogo, IconTheme, IconUpload } from '../icons';
 import { CONNECTION_LABELS, SIM_STATUS_LABELS } from '../../constants/addresses';
 import {
   exportCurrentProject,
@@ -21,6 +21,7 @@ import { projectStore } from '../../store/projectStore';
 import { remoteStore } from '../../store/remoteStore';
 import { simStore } from '../../store/simStore';
 import { uiStore } from '../../store/uiStore';
+import { openEngineering } from '../../store/engineeringStore';
 import { getTemplate } from '../../templates';
 import TemplateMenu from '../../features/project/TemplateMenu';
 import { RemoteRuntime } from '../remote/RemoteRuntime';
@@ -222,6 +223,16 @@ export function TopBar({ variant }: TopBarProps) {
             {lastSavedAt ? `已保存 ${formatClock(lastSavedAt)}` : '自动保存已开启'}
           </span>
         </div>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="lm-topbar__engineering"
+          icon={<IconCode size={14} />}
+          title="工程视图：指令表 / 交叉引用 / 内存映射 / 版本比较（只读）"
+          onClick={() => openEngineering()}
+        >
+          工程
+        </Button>
       </div>
 
       <div className="lm-topbar__center">

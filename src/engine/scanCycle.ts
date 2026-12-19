@@ -151,6 +151,21 @@ export function getCompileResult(project: LadderProject): CompileResult {
   return compiledFor(project).compile;
 }
 
+/** 编译产物 + 首次编译耗时（工程视图的编译摘要用） */
+export interface CompileArtifact {
+  result: CompileResult;
+  compileMs: number;
+}
+
+/**
+ * 工程视图读取编译产物：与扫描共用同一份按项目引用的缓存，
+ * 已编译的项目不会再编译一次（只取缓存里的耗时与产物）。
+ */
+export function getCompileArtifact(project: LadderProject): CompileArtifact {
+  const entry = compiledFor(project);
+  return { result: entry.compile, compileMs: entry.compileMs };
+}
+
 export function getEngineDiagnostics(): EngineDiagnostics {
   const entry = cache;
   return {

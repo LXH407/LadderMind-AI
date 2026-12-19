@@ -1715,6 +1715,699 @@ async function main() {
     );
   }
 
+  /* ---------- 工程视图与版本比较 ---------- */
+  console.log(`\n${ANSI.bold}[5b/6] 工程视图${ANSI.reset}`);
+  if (mounted) {
+    await page.setViewport({ width: 1366, height: 768, deviceScaleFactor: 1 });
+    const templateReady = await selectTemplate(page, '电机正反转互锁');
+    await sleep(600);
+    const readCompile = () => page.evaluate(() => window.__laddermindCompile?.() ?? null);
+    const openEngineering = async (tabLabel) => {
+      await page.evaluate((label) => {
+        const button = [...document.querySelectorAll('.lm-topbar__left button')].find((item) => item.textContent.includes('工程'));
+        button?.click();
+        if (label) {
+          window.setTimeout(() => {
+            [...document.querySelectorAll('.lm-eng__tab')].find((item) => item.textContent.includes(label))?.click();
+          }, 40);
+        }
+      }, tabLabel ?? null);
+      await sleep(320);
+    };
+    const closeEngineering = async () => {
+      await page.evaluate(() => document.querySelector('.lm-eng__close')?.click());
+      await sleep(220);
+    };
+    const readScanCount = () =>
+      page.evaluate(() => {
+        const span = document.querySelector('.lm-panel--sim .lm-panel__footer .lm-sim__status > span:first-child');
+        return Number((span?.textContent ?? '').match(/(\d+)/)?.[1] ?? -1);
+      });
+
+    // E1：打开耗时 + 编译摘要
+    const compile = await readCompile();
+    const summaryMatches = (state, compiled) => {
+      if (!compiled) return false;
+      const fingerprint = String(compiled.fingerprint ?? '').split(':').pop().slice(0, 8);
+      return (
+        state.status === '成功' &&
+        state.instrCount === `${compiled.instrCount} 条` &&
+        state.fingerprint === fingerprint &&
+        state.rungs === `${compiled.rungCount} 个` &&
+        /^\d+(\.\d+)?ms$/.test(String(state.compileMs ?? ''))
+      );
+    };
+    const openPerf = await page.evaluate(async () => {
+      const button = [...document.querySelectorAll('.lm-topbar__left button')].find((item) => item.textContent.includes('工程'));
+      if (!button) return null;
+      const started = performance.now();
+      button.click();
+      const deadline = performance.now() + 1500;
+      while (performance.now() < deadline) {
+        if (document.querySelectorAll('.lm-eng__table--listing tbody tr[data-kind="instr"]').length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const value = (stat) => document.querySelector(`.lm-eng__head-stat-value[data-stat="${stat}"]`)?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
+      return {
+        ms: performance.now() - started,
+        compileMs: value('compile-ms'),
+        instrCount: value('instr-count'),
+        status: value('status'),
+        fingerprint: value('fingerprint'),
+        rungs: value('rung-count'),
+      };
+    });
+    const summaryOk =
+      Boolean(openPerf) &&
+      summaryMatches(openPerf, compile) &&
+      openPerf.ms <= 300;
+    record({
+      id: 'QA-E1',
+      group: '工程视图',
+      title: '工程面板打开到渲染完成 ≤300ms，摘要与编译结果一致',
+      status: templateReady && summaryOk ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: !openPerf
+        ? '未找到顶栏「工程」入口'
+        : `打开 ${openPerf.ms.toFixed(0)}ms；编译耗时 ${openPerf.compileMs}；指令 ${openPerf.instrCount}；结果 ${openPerf.status}；指纹 ${openPerf.fingerprint}；编译输出 ${compile?.instrCount} 条 / ${compile?.fingerprint?.slice(-8)}`,
+      evidence: { openPerf, compile: compile ? { instrCount: compile.instrCount, fingerprint: compile.fingerprint, compileMs: compile.compileMs, errorCount: compile.errorCount } : null },
+    });
+    await shot('engineering-listing-1366x768.png');
+
+    // E2：指令表条数与编译器输出一致
+    const listingState = await page.evaluate(() => ({
+      instrRows: document.querySelectorAll('.lm-eng__table--listing tbody tr[data-kind="instr"]').length,
+      labelRows: document.querySelectorAll('.lm-eng__table--listing tbody tr[data-kind="label"]').length,
+      withRung: document.querySelectorAll('.lm-eng__table--listing tbody tr[data-kind="instr"][data-rung-order]:not([data-rung-order=""])').length,
+      qRows: document.querySelectorAll('.lm-eng__table--listing tbody tr[data-area="Q"]').length,
+    }));
+    const listingOk =
+      listingState.instrRows === compile?.instrCount &&
+      listingState.instrRows === listingState.withRung &&
+      listingState.labelRows > 0 &&
+      listingState.qRows > 0;
+    record({
+      id: 'QA-E2',
+      group: '工程视图',
+      title: '指令表条数与编译器输出一致',
+      status: listingOk ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: `指令行 ${listingState.instrRows} 条（编译器 ${compile?.instrCount}）、标签行 ${listingState.labelRows}、有来源梯级 ${listingState.withRung}、Q 区 ${listingState.qRows}`,
+      evidence: listingState,
+    });
+
+    // E3：搜索 / 区筛选 / 点行跳转
+    const searchInput = await page.$('.lm-eng__listing .lm-search__input');
+    let searchRows = [];
+    if (searchInput) {
+      await searchInput.click();
+      await page.keyboard.type('LOAD_BIT');
+      await sleep(300);
+      searchRows = await page.$$eval('.lm-eng__table--listing tbody tr[data-kind="instr"]', (nodes) =>
+        nodes.map((node) => ({
+          mnemonic: node.querySelector('.lm-eng__mnemonic')?.textContent?.trim() ?? '',
+          area: node.getAttribute('data-area') ?? '',
+        })),
+      );
+    }
+    const searchOk = searchRows.length > 0 && searchRows.every((row) => row.mnemonic.toLowerCase().includes('load_bit'));
+    await page.evaluate(() => {
+      const input = document.querySelector('.lm-eng__listing .lm-search__input');
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(input, '');
+      input?.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await sleep(200);
+    const areaClicked = await clickByText(page, '.lm-eng__chips button', 'Q', 'exact');
+    await sleep(250);
+    const areaRows = await page.$$eval('.lm-eng__table--listing tbody tr[data-kind="instr"]', (nodes) =>
+      nodes.map((node) => node.getAttribute('data-area') ?? ''),
+    );
+    const areaOk = areaClicked && areaRows.length > 0 && areaRows.every((area) => area === 'Q');
+    await clickByText(page, '.lm-eng__chips button', '全部区', 'exact');
+    await sleep(200);
+    const jumpTarget = await page.$eval(
+      '.lm-eng__table--listing tbody tr[data-kind="instr"][data-rung-order="5"]',
+      (node) => node.getAttribute('data-rung-order'),
+    ).catch(() => null);
+    const jumpClicked = await page.evaluate(() => {
+      const row = document.querySelector('.lm-eng__table--listing tbody tr[data-kind="instr"][data-rung-order="5"]');
+      row?.click();
+      return Boolean(row);
+    });
+    await sleep(350);
+    const jumpState = await page.evaluate(() => ({
+      panelOpen: Boolean(document.querySelector('.lm-eng')),
+      selected: document.querySelector('.lm-rung.is-selected')?.getAttribute('data-rung-order') ?? null,
+      selectedClass: document.querySelector('.lm-rung.is-selected')?.className ?? '',
+    }));
+    const jumpOk =
+      searchOk &&
+      areaOk &&
+      jumpClicked &&
+      !jumpState.panelOpen &&
+      jumpState.selected === jumpTarget &&
+      jumpState.selectedClass.includes('is-selected');
+    record({
+      id: 'QA-E3',
+      group: '工程视图',
+      title: '指令表支持搜索操作码 / 区筛选，点击行跳转并高亮梯级',
+      status: jumpOk ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: `搜索 LOAD_BIT 命中 ${searchRows.length} 行（全部匹配=${searchOk}）；区筛选 Q 命中 ${areaRows.length} 行（全部 Q=${areaOk}）；点击第 ${jumpTarget} 梯级行 → 面板关闭=${!jumpState.panelOpen}，选中梯级=${jumpState.selected}`,
+      evidence: { searchRows: searchRows.slice(0, 5), areaRows: areaRows.slice(0, 20), jumpState },
+    });
+
+    // E4：交叉引用 Q0.0 与编译结果一致 + 点地址定位变量表
+    await openEngineering('交叉引用');
+    const qEntry = compile?.crossRef?.find((entry) => entry.address === 'Y0') ?? null;
+    const xrefState = await page.evaluate(() => {
+      const row = document.querySelector('.lm-eng__table--xref tbody tr[data-address="Y0"]');
+      const chips = (index) =>
+        [...(row?.querySelectorAll(`td:nth-child(${index}) .lm-eng__ref`) ?? [])].map((node) => node.textContent.trim());
+      return {
+        found: Boolean(row),
+        address: row?.querySelector('.lm-eng__addr')?.textContent?.trim() ?? null,
+        reads: chips(3),
+        writes: chips(4),
+        annotations: chips(5),
+        rungs: row?.querySelector('td:nth-child(6)')?.textContent?.replace(/\s+/g, ' ').trim() ?? null,
+        totalRows: document.querySelectorAll('.lm-eng__table--xref tbody tr').length,
+      };
+    });
+    const chipRungs = (chips) => chips.map((chip) => Number(chip.split('#')[0]));
+    const expectedRungs = qEntry ? [...new Set([...qEntry.reads, ...qEntry.writes, ...qEntry.annotations])].sort((a, b) => a - b).join(', ') : '';
+    const xrefOk =
+      Boolean(qEntry) &&
+      xrefState.found &&
+      xrefState.address === 'Q0.0' &&
+      xrefState.reads.length === qEntry.reads.length &&
+      xrefState.writes.length === qEntry.writes.length &&
+      chipRungs(xrefState.reads).join(',') === qEntry.reads.join(',') &&
+      chipRungs(xrefState.writes).join(',') === qEntry.writes.join(',') &&
+      xrefState.rungs === expectedRungs;
+    await shot('engineering-xref-1366x768.png');
+    const xrefRungJump = await page.evaluate(() => {
+      document.querySelector('.lm-eng__table--xref tbody tr[data-address="Y0"] td:nth-child(3) .lm-eng__ref')?.click();
+      return true;
+    });
+    await sleep(400);
+    const xrefRungState = await page.evaluate(() => ({
+      panelOpen: Boolean(document.querySelector('.lm-eng')),
+      selected: document.querySelector('.lm-rung.is-selected')?.getAttribute('data-rung-order') ?? null,
+    }));
+    await openEngineering('交叉引用');
+    await page.evaluate(() => document.querySelector('.lm-eng__table--xref tbody tr[data-address="Y0"] .lm-eng__addr')?.click());
+    await sleep(400);
+    const xrefJump = await page.evaluate(() => ({
+      panelOpen: Boolean(document.querySelector('.lm-eng')),
+      focus: document.querySelector('.lm-var-row.is-focus')?.getAttribute('data-address') ?? null,
+      addressText: document.querySelector('.lm-var-row.is-focus .lm-addr')?.textContent?.trim() ?? null,
+      visibleRows: document.querySelectorAll('.lm-var-row').length,
+    }));
+    const xrefJumpOk =
+      !xrefJump.panelOpen &&
+      xrefJump.focus === 'Y0' &&
+      xrefJump.addressText === 'Q0.0' &&
+      xrefRungJump &&
+      !xrefRungState.panelOpen &&
+      xrefRungState.selected === String(qEntry?.reads?.[0] ?? '');
+    record({
+      id: 'QA-E4',
+      group: '工程视图',
+      title: '交叉引用 Q0.0 读写 / 引用梯级与编译结果一致，点地址定位变量表、点梯级定位编辑器',
+      status: xrefOk && xrefJumpOk ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: xrefOk && xrefJumpOk
+        ? `Q0.0 读 ${xrefState.reads.length} 处（${xrefState.reads.join(' ')}）、写 ${xrefState.writes.length} 处（${xrefState.writes.join(' ')}）、引用梯级 ${xrefState.rungs}；点地址定位 ${xrefJump.addressText}，点读指令跳到第 ${xrefRungState.selected} 梯级`
+        : `UI=${JSON.stringify(xrefState)}；编译=${JSON.stringify(qEntry)}；跳转=${JSON.stringify(xrefJump)}；梯级跳转=${JSON.stringify(xrefRungState)}`,
+      evidence: { xrefState, qEntry, xrefJump, xrefRungState },
+    });
+    await page.evaluate(() => {
+      const input = document.querySelector('.lm-panel--vars .lm-search__input');
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(input, '');
+      input?.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await clickByText(page, '.lm-vars__filters button', '全部', 'exact');
+    await sleep(250);
+
+    // E5：内存映射与内存布局一致
+    await openEngineering('内存映射');
+    const memState = await page.evaluate(() => {
+      const card = (stat) => document.querySelector(`.lm-eng__mem-card-value[data-stat="${stat}"]`)?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
+      const rows = [...document.querySelectorAll('.lm-eng__table--mem tbody tr')].map((row) => ({
+        area: row.getAttribute('data-area'),
+        used: Number(row.querySelector('[data-cell="used"]')?.textContent?.trim() ?? 'NaN'),
+        percent: row.querySelector('.lm-eng__bar')?.getAttribute('aria-valuenow') ?? null,
+      }));
+      return {
+        totalBytes: card('total-bytes'),
+        temp: card('temp'),
+        timers: card('timers'),
+        counters: card('counters'),
+        bits: card('bits'),
+        words: card('words'),
+        rows,
+      };
+    });
+    const sumOf = (width, key) => (compile?.sections ?? []).filter((section) => section.width === width).reduce((total, section) => total + section[key], 0);
+    const tSection = compile?.sections?.find((section) => section.area === 'T');
+    const cSection = compile?.sections?.find((section) => section.area === 'C');
+    const memOk =
+      memState.totalBytes === `${compile?.totalBytes} B` &&
+      memState.temp === `${compile?.tempSlots} 槽` &&
+      memState.timers === `${compile?.timerInstances} / ${tSection?.count}` &&
+      memState.counters === `${compile?.counterInstances} / ${cSection?.count}` &&
+      memState.bits === `${sumOf('BIT', 'used')} / ${sumOf('BIT', 'count')}` &&
+      memState.words === `${sumOf('WORD', 'used')} / ${sumOf('WORD', 'count')}` &&
+      memState.rows.length === (compile?.sections?.length ?? -1) &&
+      memState.rows.every((row, index) => row.area === compile.sections[index].area && row.used === compile.sections[index].used);
+    record({
+      id: 'QA-E5',
+      group: '工程视图',
+      title: '内存映射数字与内存布局一致（区容量 / 已用 / 实例 / 临时槽 / 总字节）',
+      status: memOk ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: memOk
+        ? `总字节 ${memState.totalBytes}；T ${memState.timers}；C ${memState.counters}；位区 ${memState.bits}；字区 ${memState.words}；${memState.rows.length} 个分区与编译布局逐项一致`
+        : `UI=${JSON.stringify(memState)}；编译 totalBytes=${compile?.totalBytes} tempSlots=${compile?.tempSlots} T=${compile?.timerInstances}/${tSection?.count} C=${compile?.counterInstances}/${cSection?.count}`,
+      evidence: memState,
+    });
+    await shot('engineering-memory-1366x768.png');
+
+    // E6：保存两个版本 → 比较差异 → 恢复需确认
+    await page.evaluate(() => [...document.querySelectorAll('.lm-eng__tab')].find((item) => item.textContent.includes('版本比较'))?.click());
+    await sleep(300);
+    const saveVersion = async (note) => {
+      await page.evaluate((text) => {
+        const input = document.querySelector('.lm-eng__input');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+        setter?.call(input, text);
+        input?.dispatchEvent(new Event('input', { bubbles: true }));
+      }, note);
+      await sleep(100);
+      await page.evaluate(() => [...document.querySelectorAll('.lm-eng__btn')].find((item) => item.textContent.trim() === '保存版本')?.click());
+      await sleep(350);
+    };
+    await saveVersion('QA 基线');
+    await closeEngineering();
+    const beforeEditRows = await page.$$eval('.lm-var-row', (nodes) => nodes.length);
+    await page.evaluate(() => document.querySelector('.lm-rung[data-rung-order="3"] .lm-el')?.click());
+    await sleep(300);
+    await page.evaluate(() => {
+      const fields = [...document.querySelectorAll('.lm-inspector .lm-field')];
+      const input = fields.find((field) => field.querySelector('.lm-field__label')?.textContent?.trim() === '地址')?.querySelector('input');
+      if (!input) return;
+      input.focus();
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(input, 'I0.5');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await sleep(250);
+    await page.evaluate(() => {
+      const fields = [...document.querySelectorAll('.lm-inspector .lm-field')];
+      fields.find((field) => field.querySelector('.lm-field__label')?.textContent?.trim() === '地址')?.querySelector('input')?.blur();
+    });
+    await sleep(500);
+    const editedState = await page.evaluate(() => ({
+      element: document.querySelector('.lm-rung[data-rung-order="3"] .lm-el')?.textContent?.replace(/\s+/g, ' ').trim() ?? null,
+      rows: document.querySelectorAll('.lm-var-row').length,
+      hasNewVariable: [...document.querySelectorAll('.lm-var-row .lm-addr')].some((node) => node.textContent.trim() === 'I0.5'),
+    }));
+    await openEngineering('版本比较');
+    const statsOf = () =>
+      page.evaluate(() => {
+        const value = (stat) => document.querySelector(`[data-stat="${stat}"]`)?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
+        return {
+          ready: Boolean(document.querySelector('[data-compare-result="ready"]')),
+          rungAdd: value('rung-add'),
+          rungRemove: value('rung-remove'),
+          rungChange: value('rung-change'),
+          varAdd: value('variable-add'),
+          varRemove: value('variable-remove'),
+          varChange: value('variable-change'),
+          instr: value('instr-compare'),
+          fingerprint: value('fingerprint-compare'),
+          badges: [...document.querySelectorAll('.lm-eng__cmp-summary .lm-badge')].map((node) => node.textContent.trim()),
+          changes: document.querySelectorAll('.lm-eng__change').length,
+        };
+      });
+    const compareCurrent = await statsOf();
+    await saveVersion('QA 改后');
+    await page.evaluate(() => {
+      const selects = [...document.querySelectorAll('.lm-eng__select')];
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')?.set;
+      const pick = (select, keyword) => {
+        const option = [...select.options].find((item) => item.textContent.includes(keyword));
+        if (!option) return;
+        setter?.call(select, option.value);
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      if (selects[0]) pick(selects[0], 'QA 基线');
+      if (selects[1]) pick(selects[1], 'QA 改后');
+    });
+    await sleep(400);
+    const compareTwoVersions = await statsOf();
+    const exportEnabled = await page.evaluate(() => {
+      const button = [...document.querySelectorAll('.lm-eng__btn')].find((item) => item.textContent.includes('导出比较结果'));
+      return Boolean(button) && !button.disabled;
+    });
+    const versionItems = await page.$$eval('.lm-eng__ver-item', (nodes) => nodes.length);
+    const storageState = await page.evaluate(() => {
+      const versions = JSON.parse(localStorage.getItem('laddermind:versions:v1') || 'null');
+      const project = JSON.parse(localStorage.getItem('laddermind:project:v1') || 'null');
+      return {
+        versionCount: Array.isArray(versions) ? versions.length : -1,
+        versionKeys: versions?.[0] ? Object.keys(versions[0]) : [],
+        hasRungs: Array.isArray(versions?.[0]?.project?.rungs),
+        projectKeys: project ? Object.keys(project) : [],
+        capacityOk: Array.isArray(versions) && versions.length <= 10,
+      };
+    });
+    const clickRestore = (keyword) =>
+      page.evaluate((text) => {
+        const item = [...document.querySelectorAll('.lm-eng__ver-item')].find((node) => node.textContent.includes(text));
+        [...(item?.querySelectorAll('.lm-eng__btn') ?? [])].find((button) => button.textContent.trim() === '恢复此版本')?.click();
+      }, keyword);
+    await clickRestore('QA 基线');
+    await sleep(260);
+    const confirmShown = await page.evaluate(() => Boolean(document.querySelector('.lm-eng__confirm[role="alertdialog"]')));
+    await page.evaluate(() => [...document.querySelectorAll('.lm-eng__confirm .lm-eng__btn')].find((button) => button.textContent.trim() === '取消')?.click());
+    await sleep(260);
+    const afterCancel = await page.evaluate(() => ({
+      confirm: Boolean(document.querySelector('.lm-eng__confirm')),
+      element: document.querySelector('.lm-rung[data-rung-order="3"] .lm-el')?.textContent?.replace(/\s+/g, ' ').trim() ?? null,
+      hasNewVariable: [...document.querySelectorAll('.lm-var-row .lm-addr')].some((node) => node.textContent.trim() === 'I0.5'),
+    }));
+    await clickRestore('QA 基线');
+    await sleep(220);
+    await shot('engineering-versions-1366x768.png');
+    await page.evaluate(() => [...document.querySelectorAll('.lm-eng__confirm .lm-eng__btn')].find((button) => button.textContent.trim() === '确认恢复')?.click());
+    await sleep(600);
+    const afterRestore = await page.evaluate(() => ({
+      element: document.querySelector('.lm-rung[data-rung-order="3"] .lm-el')?.textContent?.replace(/\s+/g, ' ').trim() ?? null,
+      rows: document.querySelectorAll('.lm-var-row').length,
+      hasNewVariable: [...document.querySelectorAll('.lm-var-row .lm-addr')].some((node) => node.textContent.trim() === 'I0.5'),
+    }));
+    const diffCount = (value) => Number(String(value ?? '0').replace(/[^0-9]/g, '')) || 0;
+    const versionCompareOk =
+      editedState.hasNewVariable &&
+      editedState.rows === beforeEditRows + 1 &&
+      compareCurrent.ready &&
+      diffCount(compareCurrent.rungChange) >= 1 &&
+      diffCount(compareCurrent.varAdd) >= 1 &&
+      compareCurrent.changes >= 2 &&
+      compareTwoVersions.ready &&
+      diffCount(compareTwoVersions.rungChange) + diffCount(compareTwoVersions.rungAdd) + diffCount(compareTwoVersions.rungRemove) >= 1 &&
+      diffCount(compareTwoVersions.varAdd) + diffCount(compareTwoVersions.varChange) + diffCount(compareTwoVersions.varRemove) >= 1 &&
+      compareTwoVersions.badges.includes('指纹不同') &&
+      versionItems === 2 &&
+      storageState.versionCount === 2 &&
+      storageState.hasRungs &&
+      storageState.capacityOk &&
+      !storageState.projectKeys.includes('versions') &&
+      exportEnabled &&
+      confirmShown &&
+      !afterCancel.confirm &&
+      afterCancel.element?.includes('I0.5') &&
+      afterCancel.hasNewVariable &&
+      afterRestore.element?.includes('Q0.0') &&
+      !afterRestore.hasNewVariable &&
+      afterRestore.rows === beforeEditRows;
+    record({
+      id: 'QA-E6',
+      group: '工程视图',
+      title: '保存两个版本后比较显示梯级 / 变量差异，恢复需确认且不污染项目结构',
+      status: versionCompareOk ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: versionCompareOk
+        ? `版本 ${versionItems} 个（localStorage ${storageState.versionCount}）；当前 vs 基线：梯级 ${compareCurrent.rungChange}、变量 ${compareCurrent.varAdd}；基线 vs 改后：${compareTwoVersions.badges.join('/')}；恢复前出现确认框，取消不改，确认后元件回到 ${afterRestore.element}`
+        : `current=${JSON.stringify(compareCurrent)}；twoVersions=${JSON.stringify(compareTwoVersions)}；storage=${JSON.stringify(storageState)}；confirm=${confirmShown}；cancel=${JSON.stringify(afterCancel)}；restore=${JSON.stringify(afterRestore)}`,
+      evidence: { editedState, compareCurrent, compareTwoVersions, storageState, confirmShown, afterCancel, afterRestore, exportEnabled, versionItems },
+    });
+    await closeEngineering();
+
+    // E7：运行中打开面板不打断扫描，打开耗时仍 ≤300ms
+    const resetReady = await selectTemplate(page, '电机正反转互锁');
+    await sleep(600);
+    await clickByText(page, '.lm-sim__controls button', '运行', 'contains');
+    await sleep(450);
+    const scanBefore = await readScanCount();
+    const runningOpen = await page.evaluate(async () => {
+      const button = [...document.querySelectorAll('.lm-topbar__left button')].find((item) => item.textContent.includes('工程'));
+      const started = performance.now();
+      button?.click();
+      const deadline = performance.now() + 1500;
+      while (performance.now() < deadline) {
+        if (document.querySelector('.lm-eng__card')) break;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      [...document.querySelectorAll('.lm-eng__tab')].find((item) => item.textContent.includes('指令表'))?.click();
+      const deadline2 = performance.now() + 1500;
+      while (performance.now() < deadline2) {
+        if (document.querySelectorAll('.lm-eng__table--listing tbody tr[data-kind="instr"]').length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      return performance.now() - started;
+    });
+    await sleep(500);
+    const scanAfter = await readScanCount();
+    await clickByText(page, '.lm-sim__controls button', '暂停', 'contains');
+    await closeEngineering();
+    const scanOk = resetReady && scanBefore >= 0 && scanAfter > scanBefore && runningOpen <= 300;
+    record({
+      id: 'QA-E7',
+      group: '工程视图',
+      title: '打开工程面板 ≤300ms 且不打断扫描（扫描计数连续）',
+      status: scanOk ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: scanOk
+        ? `运行中打开 ${runningOpen.toFixed(0)}ms；扫描 ${scanBefore} → ${scanAfter}（持续递增，面板不引起重编译抖动）`
+        : `打开 ${runningOpen?.toFixed?.(0)}ms；扫描 ${scanBefore} → ${scanAfter}；模板=${resetReady}`,
+      evidence: { runningOpen, scanBefore, scanAfter },
+    });
+
+    // E8：移动端工程面板可用、44px、无横向溢出
+    await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1 });
+    await sleep(400);
+    const mobileOpen = await page.evaluate(async () => {
+      const button = document.querySelector('.lm-tabbar__item--engineering');
+      if (!button) return { ms: -1, found: false };
+      const started = performance.now();
+      button.click();
+      const deadline = performance.now() + 1500;
+      while (performance.now() < deadline) {
+        if (document.querySelector('.lm-eng__card')) break;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      [...document.querySelectorAll('.lm-eng__tab')].find((item) => item.textContent.includes('指令表'))?.click();
+      const deadline2 = performance.now() + 1500;
+      while (performance.now() < deadline2) {
+        if (document.querySelectorAll('.lm-eng__table--listing tbody tr').length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      return {
+        found: true,
+        ms: performance.now() - started,
+        pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        cardWidth: Math.round(document.querySelector('.lm-eng__card')?.getBoundingClientRect().width ?? 0),
+        rows: document.querySelectorAll('.lm-eng__table--listing tbody tr').length,
+      };
+    });
+    const mobileTabs = [];
+    for (const [label, id] of [['交叉引用', 'xref'], ['内存映射', 'memory'], ['版本比较', 'versions'], ['指令表', 'listing']]) {
+      const clicked = await clickByText(page, '.lm-eng__tab', label, 'contains');
+      await sleep(220);
+      const tabState = await page.evaluate(() => ({
+        tab: document.querySelector('.lm-eng__card')?.getAttribute('data-eng-tab') ?? null,
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      }));
+      mobileTabs.push({ label, expected: id, clicked, ...tabState });
+    }
+    // 只检查工程面板内部（背景里的梯形图注释输入框是既有设计，不随面板变化）
+    const mobileSmall = await page.evaluate(() => {
+      const selector = 'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="tab"], [role="menuitem"]';
+      const root = document.querySelector('.lm-eng');
+      const small = [];
+      if (!root) return small;
+      root.querySelectorAll(selector).forEach((element) => {
+        if (element.disabled) return;
+        const style = getComputedStyle(element);
+        if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return;
+        const rect = element.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) return;
+        if (rect.width >= 44 && rect.height >= 44) return;
+        small.push({
+          tag: element.tagName.toLowerCase(),
+          className: typeof element.className === 'string' ? element.className.split(' ').slice(0, 2).join('.') : '',
+          name: (element.getAttribute('aria-label') || element.textContent || element.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 24),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        });
+      });
+      return small;
+    });
+    await shot('engineering-mobile-390x844.png');
+    // 手机端：交叉引用点地址 → 关闭面板并切到变量表定位
+    await clickByText(page, '.lm-eng__tab', '交叉引用', 'contains');
+    await sleep(260);
+    await page.evaluate(() => document.querySelector('.lm-eng__table--xref tbody tr .lm-eng__addr')?.click());
+    await sleep(600);
+    const mobileJump = await page.evaluate(() => ({
+      panelOpen: Boolean(document.querySelector('.lm-eng')),
+      tab: document.querySelector('.lm-tabbar__item.is-active .lm-tabbar__label')?.textContent?.trim() ?? null,
+      focus: document.querySelector('.lm-var-row.is-focus')?.getAttribute('data-address') ?? null,
+      search: document.querySelector('.lm-panel--vars .lm-search__input')?.value ?? null,
+    }));
+    await closeEngineering();
+    const mobileTabsOk = mobileTabs.every((item) => item.clicked && item.tab === item.expected && item.overflow === 0);
+    const mobileOk =
+      mobileOpen.found &&
+      mobileOpen.ms <= 300 &&
+      mobileOpen.pageOverflow === 0 &&
+      mobileOpen.cardWidth === 390 &&
+      mobileOpen.rows > 0 &&
+      mobileTabsOk &&
+      mobileSmall.length === 0 &&
+      !mobileJump.panelOpen &&
+      mobileJump.tab === '变量表' &&
+      Boolean(mobileJump.focus);
+    record({
+      id: 'QA-E8',
+      group: '工程视图',
+      title: '手机端工程面板：入口可用、44px 命中区、无横向溢出',
+      status: mobileOk ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: mobileOk
+        ? `底部「工程」入口打开 ${mobileOpen.ms.toFixed(0)}ms，卡片宽 ${mobileOpen.cardWidth}px，页面溢出 0；四个页签切换正常；面板内无可点击元素 <44×44；交叉引用点地址切到「${mobileJump.tab}」并定位 ${mobileJump.focus}`
+        : `open=${JSON.stringify(mobileOpen)}；tabs=${JSON.stringify(mobileTabs)}；small=${JSON.stringify(mobileSmall.slice(0, 8))}；jump=${JSON.stringify(mobileJump)}`,
+      evidence: { mobileOpen, mobileTabs, mobileJump, mobileSmall: mobileSmall.slice(0, 12) },
+    });
+
+    // E9：64 梯级用例打开耗时（先写入一个合法的 64 梯级工程，再用一次编辑让编译缓存失效）
+    await page.setViewport({ width: 1366, height: 768, deviceScaleFactor: 1 });
+    await sleep(500);
+    await page.evaluate(() => {
+      const raw = localStorage.getItem('laddermind:project:v1');
+      if (!raw) return;
+      const project = JSON.parse(raw);
+      const rungs = [];
+      let index = 0;
+      const push = (elements) => {
+        index += 1;
+        rungs.push({
+          id: `perf-r${index}`,
+          order: index,
+          comment: `性能用例 ${index}`,
+          elements: elements.map((element, elementIndex) => ({ id: `perf-r${index}-e${elementIndex}`, ...element })),
+        });
+      };
+      for (let i = 0; i < 18; i += 1) push([{ kind: 'NO', address: 'X0' }, { kind: 'COIL', address: `Y${i}` }]);
+      for (let i = 0; i < 32; i += 1) push([{ kind: 'NO', address: 'X0' }, { kind: 'COIL', address: `M${Math.floor(i / 8)}.${i % 8}` }]);
+      for (let i = 0; i < 14; i += 1) push([{ kind: 'NO', address: 'X0' }, { kind: 'TON', address: `T${i}`, presetMs: 1000 }]);
+      project.rungs = rungs;
+      // 变量表只保留一个 X0 声明：避免旧项目里「正转 / 反转」变量名触发互锁规则
+      const base = project.variables.find((variable) => variable.address === 'X0') ?? project.variables[0];
+      project.variables = base
+        ? [{ ...base, id: 'perf-x0', address: 'X0', name: '性能用例按钮', type: 'BOOL', value: false, forced: false }]
+        : [];
+      project.updatedAt = new Date().toISOString();
+      localStorage.setItem('laddermind:project:v1', JSON.stringify(project));
+    });
+    await page.reload({ waitUntil: 'networkidle2' });
+    await page.waitForFunction(() => Boolean(document.querySelector('.lm-shell')), { timeout: 10000 }).catch(() => {});
+    // 之前的远程端用例会把站点持久化为「移动远程端」，这里切回本地工作台再测工程视图
+    await page.evaluate(() => {
+      const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim().includes('本地工作台'));
+      button?.click();
+    });
+    await page.waitForFunction(() => document.querySelectorAll('.lm-rung').length > 0, { timeout: 10000 }).catch(() => {});
+    await sleep(350);
+    const perfRungs = await page.$$eval('.lm-rung', (nodes) => nodes.length);
+    const perfDiag = await page.evaluate(() => {
+      const compiled = window.__laddermindCompile?.() ?? null;
+      return {
+        shell: Boolean(document.querySelector('.lm-shell')),
+        hook: typeof window.__laddermindCompile,
+        rungs: document.querySelectorAll('.lm-rung').length,
+        stored: (() => {
+          try {
+            return JSON.parse(localStorage.getItem('laddermind:project:v1')).rungs.length;
+          } catch {
+            return -1;
+          }
+        })(),
+        compileRungs: compiled?.rungCount ?? null,
+        compileInstr: compiled?.instrCount ?? null,
+        errors: compiled?.errorCount ?? null,
+        errorSample: (window.__laddermindEngine?.().errors ?? [])
+          .filter((error) => error.severity === 'error')
+          .slice(0, 3)
+          .map((error) => `${error.code}:${error.message}`),
+        bodyText: document.body.innerText.replace(/\s+/g, ' ').slice(0, 120),
+      };
+    });
+    // 一次元件插入让项目对象变化 → 编译缓存失效，面板打开时走「冷编译」路径
+    const perfEdit = await page.evaluate(() => {
+      const item = document.querySelector('.lm-palette__item');
+      if (item) item.click();
+      return Boolean(item);
+    });
+    const perfOpen = await page.evaluate(async () => {
+      const button = [...document.querySelectorAll('.lm-topbar__left button')].find((element) => element.textContent.includes('工程'));
+      const started = performance.now();
+      button?.click();
+      const deadline = performance.now() + 2000;
+      while (performance.now() < deadline) {
+        if (document.querySelector('.lm-eng__card')) break;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      [...document.querySelectorAll('.lm-eng__tab')].find((element) => element.textContent.includes('指令表'))?.click();
+      const deadline2 = performance.now() + 2000;
+      while (performance.now() < deadline2) {
+        if (document.querySelectorAll('.lm-eng__table--listing tbody tr[data-kind="instr"]').length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      return {
+        ms: performance.now() - started,
+        rows: document.querySelectorAll('.lm-eng__table--listing tbody tr[data-kind="instr"]').length,
+        instr: document.querySelector('.lm-eng__head-stat-value[data-stat="instr-count"]')?.textContent?.replace(/\s+/g, ' ').trim() ?? null,
+        tab: document.querySelector('.lm-eng__card')?.getAttribute('data-eng-tab') ?? null,
+        anyRow: document.querySelectorAll('.lm-eng__table--listing tbody tr').length,
+        countText: document.querySelector('.lm-eng__count')?.textContent?.replace(/\s+/g, ' ').trim() ?? null,
+        bodyText: document.querySelector('.lm-eng__body')?.textContent?.replace(/\s+/g, ' ').slice(0, 100) ?? null,
+      };
+    });
+    const perfCompile = await readCompile();
+    await closeEngineering();
+    const perfOk =
+      perfRungs === 64 &&
+      perfOpen.rows === perfCompile?.instrCount &&
+      perfOpen.rows > 0 &&
+      perfOpen.ms <= 300;
+    record({
+      id: 'QA-E9',
+      group: '工程视图',
+      title: '64 梯级用例：打开工程面板到渲染完成 ≤300ms',
+      status: perfOk ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: perfOk
+        ? `${perfRungs} 梯级 / ${perfOpen.instr}，编辑后立即打开（冷编译）到指令表渲染完成 ${perfOpen.ms.toFixed(0)}ms`
+        : `梯级 ${perfRungs}；打开 ${perfOpen?.ms?.toFixed?.(0)}ms；行数 ${perfOpen?.rows}；编译指令 ${perfCompile?.instrCount}；插入=${perfEdit}；面板=${JSON.stringify(perfOpen)}；诊断=${JSON.stringify(perfDiag)}；异常=${JSON.stringify(logs.pageErrors.slice(-2))}`,
+      evidence: { perfRungs, perfEdit, perfOpen, perfDiag, pageErrors: logs.pageErrors.slice(-3), compile: perfCompile ? { instrCount: perfCompile.instrCount, compileMs: perfCompile.compileMs } : null },
+    });
+    await selectTemplate(page, '电机正反转互锁');
+    await sleep(350);
+
+    await page.setViewport({ width: 1366, height: 768, deviceScaleFactor: 1 });
+    await sleep(250);
+  } else {
+    ['QA-E1', 'QA-E2', 'QA-E3', 'QA-E4', 'QA-E5', 'QA-E6', 'QA-E7', 'QA-E8', 'QA-E9'].forEach((id) =>
+      skip(id, '工程视图', '工程视图检查', '页面未挂载'),
+    );
+  }
+
   /* ---------- 可访问性 ---------- */
   if (mounted) {
     await page.setViewport({ width: 1366, height: 768, deviceScaleFactor: 1 });

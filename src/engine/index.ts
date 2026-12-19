@@ -20,10 +20,11 @@ export {
   scanIntervalMs,
   SIM_STEP_MS,
   getCompileResult,
+  getCompileArtifact,
   getEngineDiagnostics,
   setEngineNoticeHandler,
 } from './scanCycle';
-export type { ScanOptions, EngineNotice, EngineDiagnostics } from './scanCycle';
+export type { ScanOptions, EngineNotice, EngineDiagnostics, CompileArtifact } from './scanCycle';
 export { getEngineMode, setEngineMode, isEngineMode, DEFAULT_ENGINE_MODE, ENGINE_MODE_STORAGE_KEY } from './engineMode';
 export type { EngineMode } from './engineMode';
 export { prepareProgram, runVm } from './vm';

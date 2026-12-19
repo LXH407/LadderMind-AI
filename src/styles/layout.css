@@ -322,8 +322,8 @@
 .lm-tabbar {
   display: grid;
   flex: none;
-  /* 5 个视图 Tab + 末尾「设置」入口（移动端不再使用浮动设置页签） */
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  /* 5 个视图 Tab + 工程视图 + 设置入口（移动端不再使用浮动设置页签） */
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   padding: var(--space-1) var(--space-1) max(var(--space-1), env(safe-area-inset-bottom));
   border-top: 1px solid var(--color-border);
   background: var(--color-bg);
