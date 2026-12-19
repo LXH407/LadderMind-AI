@@ -1,10 +1,13 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useSimLoop } from '../../hooks/useSimLoop';
 import { useStoreSelector } from '../../store/hooks';
 import { uiStore } from '../../store/uiStore';
 import SettingsLauncher from '../../features/settings/SettingsLauncher';
 import { EngineeringDialog } from '../../features/engineering';
+
+// 库管理面板按需加载：只有点「库」时才下载这段代码
+const LibraryDialog = lazy(() => import('../../features/library/LibraryDialog').then((mod) => ({ default: mod.LibraryDialog })));
 import ToastViewport from '../common/ToastViewport';
 import DesktopGrid from './DesktopGrid';
 import MobileTabBar from './MobileTabBar';
@@ -41,6 +44,9 @@ export function AppShell() {
       <ToastViewport />
       <SettingsLauncher />
       <EngineeringDialog />
+      <Suspense fallback={null}>
+        <LibraryDialog />
+      </Suspense>
     </div>
   );
 }

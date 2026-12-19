@@ -28,6 +28,7 @@ import { buildListing, fingerprintOfErrors, fingerprintOfModule, type EmitContex
 import { buildGlobals, lowerProject } from './lowerLd';
 import { hasErrors, typecheckProject } from './typecheck';
 import { getPous, normalizeProjectPous } from '../project/pous';
+import { libraryDiagnostics } from '../library/diagnostics';
 
 /** 单程序指令数上限（文档 §11.1） */
 export const MAX_INSTRUCTIONS = 50000;
@@ -107,22 +108,29 @@ export function compileProject(project: LadderProject, options: CompileOptions =
   const normalized = normalizeProjectPous(project);
   const counts = countElements(normalized);
 
+  // ⓪ 库引用（v5）：定义缺失是 error，指纹 / 版本漂移是 warning，绝不静默降级
+  const libraryIssues = libraryDiagnostics(normalized);
+  const withLibrary = (errors: CompileError[]): CompileError[] => [...libraryIssues, ...errors];
+  if (hasErrors(libraryIssues)) {
+    return failed(libraryIssues, counts);
+  }
+
   // ②③ 语义 + 类型（含跨 POU：调用、递归、深度）
   const typecheck = typecheckProject(normalized);
   if (hasErrors(typecheck.errors)) {
-    return failed(typecheck.errors, counts);
+    return failed(withLibrary(typecheck.errors), counts);
   }
 
   // ④ 内存布局（全局区 + 实例区 + FB 实例区）
   const allocation = allocate(normalized, typecheck, { convention });
   if (hasErrors(allocation.errors)) {
-    return failed([...typecheck.errors, ...allocation.errors], counts);
+    return failed(withLibrary([...typecheck.errors, ...allocation.errors]), counts);
   }
 
   // ⑤ 降级到 IR（每个 POU 一个 IRPou）
   const lowered = lowerProject(normalized, allocation, typecheck, { convention });
   if (hasErrors(lowered.errors)) {
-    return failed([...typecheck.errors, ...allocation.errors, ...lowered.errors], counts);
+    return failed(withLibrary([...typecheck.errors, ...allocation.errors, ...lowered.errors]), counts);
   }
 
   if (lowered.instrCount > MAX_INSTRUCTIONS) {
@@ -131,7 +139,7 @@ export function compileProject(project: LadderProject, options: CompileOptions =
       severity: 'error',
       message: `指令数 ${lowered.instrCount} 超过上限 ${MAX_INSTRUCTIONS}。请拆分程序。`,
     };
-    return failed([...typecheck.errors, ...allocation.errors, error], counts);
+    return failed(withLibrary([...typecheck.errors, ...allocation.errors, error]), counts);
   }
 
   const frameSlots = lowered.pous.reduce((max, pou) => Math.max(max, pou.frameSize), 0);
@@ -141,7 +149,7 @@ export function compileProject(project: LadderProject, options: CompileOptions =
       severity: 'error',
       message: `调用帧需要 ${frameSlots} 个槽位（临时值 + VAR_TEMP），超过上限 ${MAX_TEMP_SLOTS}。请减少嵌套调用或拆分梯级。`,
     };
-    return failed([...typecheck.errors, ...allocation.errors, error], counts);
+    return failed(withLibrary([...typecheck.errors, ...allocation.errors, error]), counts);
   }
 
   // ⑧ 发射
@@ -171,7 +179,7 @@ export function compileProject(project: LadderProject, options: CompileOptions =
     listing,
     memoryMap,
     crossRef: lowered.xref,
-    errors: [...typecheck.errors, ...allocation.errors, ...lowered.errors],
+    errors: [...libraryIssues, ...typecheck.errors, ...allocation.errors, ...lowered.errors],
     fingerprint,
     ir,
     stats: {

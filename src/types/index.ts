@@ -1,4 +1,5 @@
 export * from './project';
+export * from './library';
 export * from './variable';
 export * from './sim';
 export * from './ai';

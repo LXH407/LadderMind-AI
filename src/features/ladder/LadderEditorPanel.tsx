@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import type { ElementKind, MathOperator, Pou } from '../../types';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
@@ -28,6 +28,12 @@ import PouBar from '../pou/PouBar';
 import LocalVariableTable from '../pou/LocalVariableTable';
 import StEditor from '../st/StEditor';
 
+// FBD / IL 是次要视图：按需加载，不占首屏预算
+const FbdView = lazy(() => import('../fbd/FbdView'));
+const IlView = lazy(() => import('../il/IlView'));
+
+type EditorTab = 'ladder' | 'st' | 'fbd' | 'il' | 'vars';
+
 /** 左窗口：梯形图行式编辑器（桌面与移动端共用同一套数据与 store） */
 export function LadderEditorPanel() {
   const project = useStoreSelector(projectStore, (state) => state.project);
@@ -38,7 +44,7 @@ export function LadderEditorPanel() {
   const simPouName = useStoreSelector(simStore, (state) => state.activePouName);
   const callTrace = useStoreSelector(simStore, (state) => state.callTrace);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
-  const [tab, setTab] = useState<'ladder' | 'st' | 'vars'>('ladder');
+  const [tab, setTab] = useState<EditorTab>('ladder');
   const format = useFormatAddress();
   // 编辑期规则检查：300ms 防抖，只做计数提示，不阻塞输入也不写项目
   const ruleSummary = useRuleSummary(project);
@@ -104,6 +110,44 @@ export function LadderEditorPanel() {
   /** 梯级级操作都在当前 POU 内生效：切 POU 后按钮作用对象随之切换 */
   const currentRungId = rung?.id ?? null;
 
+  /** FBD 点击块：选中元件 + 同步梯级（LD / FBD 共用同一份选中态） */
+  const selectFromFbd = (rungId: string, elementId: string) => {
+    if (rungId !== selectedRungId) projectStore.dispatch({ type: 'project/selectRung', rungId });
+    setSelectedElementId(elementId);
+  };
+
+  /** FBD 「在梯形图中定位」：切回梯形图页签并滚动到对应梯级 */
+  const locateInLadder = (rungId: string, elementId: string) => {
+    projectStore.dispatch({ type: 'project/selectRung', rungId });
+    setSelectedElementId(elementId);
+    setTab('ladder');
+    window.setTimeout(() => {
+      document.querySelector(`[data-rung-id="${rungId}"]`)?.scrollIntoView({ block: 'nearest' });
+    }, 0);
+  };
+
+  const stBodyNotice = (title: string, description: string, openSt: () => void) => (
+    <div className="lm-st-notice" data-st-notice>
+      <h3 className="lm-st-notice__title">{title}</h3>
+      <p className="lm-st-notice__text">{description}</p>
+      <div className="lm-st-notice__actions">
+        <Button size="sm" variant="primary" onClick={openSt}>
+          打开 ST 编辑器
+        </Button>
+        <Button
+          size="sm"
+          onClick={() => {
+            projectStore.dispatch({ type: 'pou/setBodyKind', pouId: pou.id, bodyKind: 'ld' });
+            toast('success', '已切回梯形图体（ST 代码保留）');
+          }}
+          disabled={locked || pou.rungs.length === 0}
+          title={pou.rungs.length === 0 ? '没有保留的梯级，无法切回梯形图' : '切回梯形图体'}
+        >
+          切回梯形图体
+        </Button>
+      </div>
+    </div>
+  );
   return (
     <Panel
       className="lm-panel--ladder"
@@ -128,7 +172,15 @@ export function LadderEditorPanel() {
               : ''}
           </span>
           <span className="lm-ladder__status-right">
-            {locked ? '运行中禁止结构编辑，请先暂停或复位' : '点击元件可改地址 / 类型 / 并联 / 互锁'}
+            {locked
+              ? '运行中禁止结构编辑，请先暂停或复位'
+              : tab === 'fbd'
+                ? 'FBD：点击块定位梯级；可改 FB 引脚 / 删除块，自由布线未实现'
+                : tab === 'il'
+                  ? 'IL 只读：编辑请用 LD 或 ST'
+                  : tab === 'st'
+                    ? 'ST 编辑器：改完自动保存，编译错误在下方列表'
+                    : '点击元件可改地址 / 类型 / 并联 / 互锁'}
           </span>
         </div>
       }
@@ -160,6 +212,41 @@ export function LadderEditorPanel() {
           <button
             type="button"
             role="tab"
+            aria-selected={tab === 'fbd'}
+            className={`lm-ladder__tab${tab === 'fbd' ? ' is-active' : ''}`}
+            onClick={() => setTab('fbd')}
+            data-tab="fbd"
+            title="功能块图：同一项目模型的自动布局视图（只读渲染 + 有限编辑）"
+          >
+            FBD
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'il'}
+            className={`lm-ladder__tab${tab === 'il' ? ' is-active' : ''}`}
+            onClick={() => setTab('il')}
+            data-tab="il"
+            title="指令表语言（IL）：只读，编辑请用 LD 或 ST"
+          >
+            IL
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={false}
+            className="lm-ladder__tab lm-ladder__tab--disabled"
+            data-tab="sfc"
+            disabled
+            aria-disabled="true"
+            aria-label="SFC 未实现，不做占位图"
+            title="SFC 未实现，不做占位图（本版本不提供顺序功能图）"
+          >
+            SFC（未实现）
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === 'vars'}
             className={`lm-ladder__tab${tab === 'vars' ? ' is-active' : ''}`}
             onClick={() => setTab('vars')}
@@ -173,30 +260,35 @@ export function LadderEditorPanel() {
           <LocalVariableTable pou={pou} locked={locked} />
         ) : tab === 'st' ? (
           <StEditor pou={pou} locked={locked} onBodyKindChange={(kind) => setTab(kind === 'st' ? 'st' : 'ladder')} />
+        ) : tab === 'il' ? (
+          <Suspense fallback={<p className="lm-ladder__hint">正在加载 IL 视图…</p>}>
+            <IlView pou={pou} project={project} />
+          </Suspense>
+        ) : tab === 'fbd' ? (
+          pou.bodyKind === 'st'
+            ? stBodyNotice(
+                '当前 POU 体是 ST，FBD 显示的是保留的梯形图体',
+                `${pou.name} 由 ST 源码编译；FBD 是梯形图体的图形化渲染（${pou.rungs.length} 个梯级），不参与编译。` +
+                  '切回梯形图体后 FBD 与 LD 会同步更新，ST 代码不会被删除。',
+                () => setTab('st'),
+              )
+            : (
+              <Suspense fallback={<p className="lm-ladder__hint">正在加载 FBD 视图…</p>}>
+                <FbdView
+                  pou={pou}
+                  locked={locked}
+                  selectedElementId={selectedElementId}
+                  onSelectElement={selectFromFbd}
+                  onLocate={locateInLadder}
+                />
+              </Suspense>
+            )
         ) : pou.bodyKind === 'st' ? (
-          <div className="lm-st-notice" data-st-notice>
-            <h3 className="lm-st-notice__title">当前 POU 体是 ST</h3>
-            <p className="lm-st-notice__text">
-              {pou.name} 由 ST 源码编译；梯形图视图仅保留转换前的梯级（{pou.rungs.length} 个），不参与编译。
-              切回梯形图体不会删除 ST 代码。
-            </p>
-            <div className="lm-st-notice__actions">
-              <Button size="sm" variant="primary" onClick={() => setTab('st')}>
-                打开 ST 编辑器
-              </Button>
-              <Button
-                size="sm"
-                onClick={() => {
-                  projectStore.dispatch({ type: 'pou/setBodyKind', pouId: pou.id, bodyKind: 'ld' });
-                  toast('success', '已切回梯形图体（ST 代码保留）');
-                }}
-                disabled={locked || pou.rungs.length === 0}
-                title={pou.rungs.length === 0 ? '没有保留的梯级，无法切回梯形图' : '切回梯形图体'}
-              >
-                切回梯形图体
-              </Button>
-            </div>
-          </div>
+          stBodyNotice(
+            '当前 POU 体是 ST',
+            `${pou.name} 由 ST 源码编译；梯形图视图仅保留转换前的梯级（${pou.rungs.length} 个），不参与编译。切回梯形图体不会删除 ST 代码。`,
+            () => setTab('st'),
+          )
         ) : (
           <>
             <div className="lm-ladder__toolbar">

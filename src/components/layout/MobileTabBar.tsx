@@ -5,6 +5,7 @@ import { useStoreSelector } from '../../store/hooks';
 import { uiStore } from '../../store/uiStore';
 import { toggleSettings } from '../../store/adapterStore';
 import { openEngineering } from '../../store/engineeringStore';
+import { openLibrary } from '../../library/catalog';
 import { GearIcon } from '../../features/settings/SettingsLauncher';
 import { IconCode, IconCopilot, IconLadder, IconRemote, IconSim, IconTable } from '../icons';
 
@@ -48,6 +49,18 @@ export function MobileTabBar() {
           <IconCode size={20} />
         </span>
         <span className="lm-tabbar__label">工程</span>
+      </button>
+      <button
+        type="button"
+        className="lm-tabbar__item lm-tabbar__item--library"
+        aria-label="打开功能块库：导出、导入与版本管理"
+        title="功能块库：导出 / 导入 / 版本与冲突"
+        onClick={() => openLibrary()}
+      >
+        <span className="lm-tabbar__icon" aria-hidden="true">
+          <IconTable size={20} />
+        </span>
+        <span className="lm-tabbar__label">库</span>
       </button>
       <button
         type="button"

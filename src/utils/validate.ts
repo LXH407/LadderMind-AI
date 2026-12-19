@@ -4,12 +4,14 @@ import type {
   CounterSpec,
   LadderElement,
   LadderProject,
+  LibraryDependency,
   LocalVariable,
   LocalVarSection,
   MathSpec,
   PidSpec,
   Pou,
   PouKind,
+  ProjectLibraryRef,
   Rung,
   UdtDef,
   UdtFieldDef,
@@ -167,7 +169,7 @@ function normalizeElement(raw: unknown, rungId: string, index: number): LadderEl
   };
 }
 
-function normalizeRung(raw: unknown, index: number): Rung | null {
+export function normalizeRung(raw: unknown, index: number): Rung | null {
   if (!isRecord(raw)) return null;
   const id = typeof raw.id === 'string' && raw.id ? raw.id : `rung-${index + 1}`;
   const elements = Array.isArray(raw.elements)
@@ -230,7 +232,7 @@ function normalizeVariable(raw: unknown): Variable | null {
   };
 }
 
-function normalizeLocalVariable(raw: unknown, index: number): LocalVariable | null {
+export function normalizeLocalVariable(raw: unknown, index: number): LocalVariable | null {
   if (!isRecord(raw)) return null;
   const name = str(raw.name).trim();
   if (!name) return null;
@@ -246,7 +248,7 @@ function normalizeLocalVariable(raw: unknown, index: number): LocalVariable | nu
   };
 }
 
-function normalizeUdtDefs(raw: unknown): UdtDef[] {
+export function normalizeUdtDefs(raw: unknown): UdtDef[] {
   if (!Array.isArray(raw)) return [];
   const defs: UdtDef[] = [];
   raw.forEach((entry, index) => {
@@ -277,6 +279,51 @@ function normalizeUdtDefs(raw: unknown): UdtDef[] {
     });
   });
   return defs;
+}
+
+/** 库依赖：只保留 {name, version} 字符串对 */
+function normalizeDependencies(raw: unknown): LibraryDependency[] {
+  if (!Array.isArray(raw)) return [];
+  const out: LibraryDependency[] = [];
+  raw.forEach((entry) => {
+    if (!isRecord(entry)) return;
+    const name = str(entry.name).trim();
+    if (!name) return;
+    if (out.some((item) => item.name.toUpperCase() === name.toUpperCase())) return;
+    out.push({ name, version: str(entry.version, '0.0.0').trim() || '0.0.0' });
+  });
+  return out;
+}
+
+/**
+ * 项目引用的库列表（v3.x 增量字段）。
+ * 未知字段忽略、缺失字段补默认；`resolved` 缺失时按 true 处理（旧文件没有这个概念）。
+ */
+function normalizeLibraries(raw: unknown): ProjectLibraryRef[] {
+  if (!Array.isArray(raw)) return [];
+  const refs: ProjectLibraryRef[] = [];
+  raw.forEach((entry) => {
+    if (!isRecord(entry)) return;
+    const name = str(entry.name).trim();
+    if (!name) return;
+    if (refs.some((item) => item.name.toUpperCase() === name.toUpperCase())) return;
+    const strings = (value: unknown): string[] =>
+      Array.isArray(value) ? value.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean) : [];
+    refs.push({
+      name,
+      version: str(entry.version, '0.0.0').trim() || '0.0.0',
+      hash: str(entry.hash, '').trim(),
+      fbTypes: strings(entry.fbTypes),
+      udts: strings(entry.udts),
+      dependencies: normalizeDependencies(entry.dependencies),
+      resolved: entry.resolved !== false,
+      source:
+        entry.source === 'import' || entry.source === 'builtin-sample' || entry.source === 'project-export'
+          ? entry.source
+          : undefined,
+    });
+  });
+  return refs;
 }
 
 function normalizePou(raw: unknown, index: number): Pou | null {
@@ -356,6 +403,7 @@ export function validateProject(raw: unknown): ValidationResult {
     meta: isRecord(raw.meta) ? (raw.meta as LadderProject['meta']) : {},
     pous,
     types: normalizeUdtDefs(raw.types),
+    libraries: normalizeLibraries(raw.libraries),
   };
 
   return { ok: true, project };

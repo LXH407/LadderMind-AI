@@ -108,6 +108,17 @@ export function buildProjectFile(project: LadderProject): ProjectFileDocument {
         }
       : {}),
     ...(pous.length > 0 ? { pous } : {}),
+    // 库引用随项目落盘：项目自带 FB / UDT 定义，libraries 只记录来源版本与指纹
+    ...(project.libraries && project.libraries.length > 0
+      ? {
+          libraries: project.libraries.map((ref) => ({
+            ...ref,
+            fbTypes: [...ref.fbTypes],
+            udts: [...ref.udts],
+            dependencies: ref.dependencies.map((dep) => ({ ...dep })),
+          })),
+        }
+      : {}),
   };
   return {
     kind: PROJECT_FILE_KIND,

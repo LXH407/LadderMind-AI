@@ -11,6 +11,7 @@ export const STORAGE_KEYS = {
   logs: 'laddermind:logs:v1',
   settings: 'laddermind:settings:v1',
   session: 'laddermind:session:v1',
+  libraries: 'laddermind:libraries:v1',
 } as const;
 
 /** 项目 key（阶段 1 唯一落盘内容） */

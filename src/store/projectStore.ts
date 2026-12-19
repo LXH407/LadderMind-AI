@@ -49,6 +49,7 @@ export interface ProjectState {
 
 export type ProjectAction =
   | { type: 'project/load'; project: LadderProject; source: ProjectSource }
+  | { type: 'project/applyLibrary'; project: LadderProject; activePouId?: string }
   | { type: 'project/selectRung'; rungId: string | null }
   | { type: 'project/markSaved'; at: string }
   | { type: 'project/rename'; name: string }
@@ -313,6 +314,23 @@ export function projectReducer(state: ProjectState, action: ProjectAction): Proj
         dirty: false,
         source: action.source,
       };
+    }
+    case 'project/applyLibrary': {
+      // 安装库只改项目内容（pous / types / libraries），不重建仿真运行时：
+      // 仿真循环按项目引用检测变化，下一扫描自然使用新定义。
+      const project = normalizeProjectAddresses(action.project);
+      const pous = getPous(project);
+      const activePouId =
+        action.activePouId && pous.some((pou) => pou.id === action.activePouId)
+          ? action.activePouId
+          : state.activePouId && pous.some((pou) => pou.id === state.activePouId)
+            ? state.activePouId
+            : pous[0].id;
+      const selectedRungId =
+        getPou(project, activePouId).rungs.some((rung) => rung.id === state.selectedRungId)
+          ? state.selectedRungId
+          : getPou(project, activePouId).rungs[0]?.id ?? null;
+      return { ...state, project, activePouId, selectedRungId, dirty: true };
     }
     case 'project/selectRung':
       return action.rungId === state.selectedRungId ? state : { ...state, selectedRungId: action.rungId };

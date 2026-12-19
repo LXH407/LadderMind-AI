@@ -1,0 +1,410 @@
+/* FBD 视图（v5）：自动布局画布 + 块检查器 */
+.lm-fbd {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+}
+
+.lm-fbd__head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lm-fbd__head-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lm-fbd__stat {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: var(--font-12);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.lm-fbd__notice {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: var(--font-12);
+  line-height: 1.6;
+}
+
+.lm-fbd__notice strong {
+  color: var(--color-warning-text);
+}
+
+.lm-fbd__warnings {
+  margin: 0;
+  padding: 8px 10px 8px 26px;
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+  font-size: var(--font-12);
+  line-height: 1.6;
+}
+
+/* ---------- 画布 ---------- */
+.lm-fbd__canvas-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lm-fbd__canvas-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.lm-fbd__canvas-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.lm-fbd__zoom-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-size: var(--font-13);
+  cursor: pointer;
+}
+
+.lm-fbd__zoom-btn:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.lm-fbd__zoom-btn--wide {
+  min-width: 64px;
+  font-size: var(--font-12);
+}
+
+.lm-fbd__canvas-hint {
+  font-size: var(--font-12);
+  color: var(--color-text-subtle);
+}
+
+.lm-fbd__canvas {
+  position: relative;
+  /* 画布自身绝不产生页面滚动：平移 / 缩放都在内部完成 */
+  overflow: hidden;
+  width: 100%;
+  height: min(58vh, 520px);
+  min-height: 320px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background:
+    linear-gradient(90deg, var(--color-surface-2) 1px, transparent 1px) 0 0 / 24px 24px,
+    linear-gradient(0deg, var(--color-surface-2) 1px, transparent 1px) 0 0 / 24px 24px,
+    var(--color-bg);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.lm-fbd__canvas.is-dragging {
+  cursor: grabbing;
+}
+
+.lm-fbd__svg {
+  display: block;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+/* ---------- 梯级带 ---------- */
+.lm-fbd__rung-band {
+  fill: var(--color-surface);
+  stroke: var(--color-border);
+  stroke-width: 1;
+}
+
+.lm-fbd__rung.is-disabled .lm-fbd__rung-band {
+  opacity: 0.5;
+}
+
+.lm-fbd__rung-title {
+  fill: var(--color-text-muted);
+  font-size: 11px;
+  font-family: var(--font-sans);
+}
+
+.lm-fbd__rung-rule {
+  stroke: var(--color-border);
+  stroke-dasharray: 4 4;
+  stroke-width: 1;
+}
+
+/* ---------- 导线与端口 ---------- */
+.lm-fbd__wire {
+  stroke: var(--color-border-strong);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lm-fbd__port {
+  fill: var(--color-bg);
+  stroke: var(--color-border-strong);
+  stroke-width: 1.2;
+}
+
+/* ---------- 块 ---------- */
+.lm-fbd__block {
+  cursor: pointer;
+}
+
+.lm-fbd__block-bg {
+  fill: var(--color-bg);
+  stroke: var(--color-border-strong);
+  stroke-width: 1.4;
+}
+
+.lm-fbd__block-tag {
+  fill: var(--color-surface-2);
+  stroke: var(--color-border);
+  stroke-width: 1;
+}
+
+.lm-fbd__block-operator {
+  fill: var(--color-text-muted);
+  font-size: 9px;
+  font-family: var(--font-mono);
+  letter-spacing: 0.04em;
+}
+
+.lm-fbd__block-title {
+  fill: var(--color-text);
+  font-size: 12px;
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.lm-fbd__block-sub {
+  fill: var(--color-text-subtle);
+  font-size: 10px;
+  font-family: var(--font-sans);
+}
+
+.lm-fbd__pin {
+  fill: var(--color-text-muted);
+  font-size: 10px;
+  font-family: var(--font-mono);
+}
+
+.lm-fbd__pin--out {
+  fill: var(--color-primary);
+}
+
+.lm-fbd__pin--en {
+  fill: var(--color-text-subtle);
+  font-weight: 700;
+}
+
+.lm-fbd__block--contact .lm-fbd__block-tag {
+  fill: var(--color-primary-soft);
+}
+
+.lm-fbd__block--or .lm-fbd__block-bg {
+  fill: var(--color-primary-soft);
+  stroke: var(--color-primary);
+}
+
+.lm-fbd__block--or .lm-fbd__block-operator {
+  fill: var(--color-primary);
+  font-weight: 700;
+}
+
+.lm-fbd__block--call .lm-fbd__block-bg {
+  fill: var(--color-surface);
+  stroke: var(--color-primary);
+}
+
+.lm-fbd__block--output .lm-fbd__block-bg {
+  stroke: var(--color-success);
+}
+
+.lm-fbd__block.is-muted .lm-fbd__block-bg {
+  stroke-dasharray: 4 3;
+  opacity: 0.75;
+}
+
+.lm-fbd__block.is-negated .lm-fbd__block-tag {
+  fill: var(--color-warning-soft);
+}
+
+.lm-fbd__block.is-negated .lm-fbd__block-operator {
+  fill: var(--color-warning-text);
+}
+
+.lm-fbd__block:hover .lm-fbd__block-bg {
+  stroke: var(--color-primary);
+}
+
+.lm-fbd__block.is-selected .lm-fbd__block-bg {
+  stroke: var(--color-primary);
+  stroke-width: 2.6;
+  filter: drop-shadow(0 0 4px var(--color-primary-ring));
+}
+
+.lm-fbd__block:focus-visible .lm-fbd__block-bg {
+  stroke: var(--color-primary);
+  stroke-width: 2.6;
+}
+
+/* ---------- 检查器 ---------- */
+.lm-fbd__inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.lm-fbd__inspector-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.lm-fbd__inspector-title {
+  font-family: var(--font-mono);
+  font-size: var(--font-13);
+  font-weight: 600;
+}
+
+.lm-fbd__inspector-sub {
+  font-size: var(--font-12);
+  color: var(--color-text-muted);
+}
+
+.lm-fbd__inspector-meta {
+  font-size: var(--font-12);
+  color: var(--color-text-subtle);
+}
+
+.lm-fbd__inspector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.lm-fbd__inspector-hint {
+  margin: 0;
+  font-size: var(--font-12);
+  color: var(--color-text-subtle);
+  line-height: 1.6;
+}
+
+.lm-fbd__pins-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lm-fbd__pins-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  font-size: var(--font-12);
+  font-weight: 600;
+}
+
+.lm-fbd__pins-hint {
+  font-weight: 400;
+  color: var(--color-text-subtle);
+}
+
+.lm-fbd__pins-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 6px 10px;
+}
+
+.lm-fbd__pin-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lm-fbd__pin-name {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  font-size: var(--font-12);
+  font-family: var(--font-mono);
+  color: var(--color-text-muted);
+}
+
+.lm-fbd__pin-name em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--color-text-subtle);
+}
+
+.lm-fbd__pin-input {
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--font-12);
+}
+
+.lm-fbd__pins-foot {
+  margin: 0;
+  font-size: var(--font-12);
+  color: var(--color-text-subtle);
+}
+
+@media (max-width: 899px) {
+  .lm-fbd {
+    padding: var(--space-2);
+  }
+
+  .lm-fbd__canvas {
+    height: 56vh;
+  }
+
+  .lm-fbd__zoom-btn {
+    min-width: 48px;
+    min-height: 48px;
+  }
+
+  .lm-fbd__pin-input {
+    height: 44px;
+  }
+
+  .lm-fbd__pins-grid {
+    grid-template-columns: 1fr;
+  }
+}

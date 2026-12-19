@@ -1,0 +1,293 @@
+/* ============ 功能块库管理（v5） ============ */
+.lm-lib {
+  position: fixed;
+  inset: 0;
+  z-index: 76;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-3);
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.lm-lib__card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: min(980px, 100%);
+  max-height: min(90vh, 900px);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-bg);
+  box-shadow: var(--shadow-md);
+  overflow: auto;
+}
+
+.lm-lib__card--mobile {
+  width: 100%;
+  max-height: 94vh;
+}
+
+.lm-lib__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.lm-lib__eyebrow {
+  font-size: 11px;
+  color: var(--color-text-subtle);
+}
+
+.lm-lib__title {
+  margin: 2px 0 0;
+  font-size: var(--font-16);
+  font-weight: 600;
+}
+
+.lm-lib__summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.lm-lib__close {
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.lm-lib__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lm-lib__file {
+  display: none;
+}
+
+/* ---------- 导出表单 ---------- */
+.lm-lib__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 10px;
+  border: 1px dashed var(--color-primary);
+  border-radius: var(--radius-sm);
+  background: var(--color-primary-soft);
+}
+
+.lm-lib__form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.lm-lib__field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  font-size: var(--font-12);
+  color: var(--color-text-muted);
+}
+
+.lm-lib__field--wide {
+  grid-column: 1 / -1;
+}
+
+.lm-lib__field input {
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-size: var(--font-12);
+}
+
+.lm-lib__fb-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  font-size: var(--font-12);
+}
+
+.lm-lib__fb-picker-title {
+  color: var(--color-text-muted);
+}
+
+.lm-lib__fb-picker-empty {
+  color: var(--color-text-subtle);
+}
+
+.lm-lib__fb-option {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  font-family: var(--font-mono);
+}
+
+.lm-lib__fb-option input {
+  width: 16px;
+  height: 16px;
+}
+
+.lm-lib__form-actions {
+  display: flex;
+  gap: 6px;
+}
+
+/* ---------- 库列表 ---------- */
+.lm-lib__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 120px;
+}
+
+.lm-lib__empty {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-subtle);
+  font-size: var(--font-12);
+  line-height: 1.7;
+}
+
+.lm-lib__item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.lm-lib__item-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.lm-lib__item-name {
+  font-family: var(--font-mono);
+  font-size: var(--font-13);
+  font-weight: 600;
+}
+
+.lm-lib__item-meta,
+.lm-lib__item-deps {
+  margin: 0;
+  font-size: var(--font-12);
+  color: var(--color-text-muted);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.lm-lib__item-deps {
+  color: var(--color-text-subtle);
+}
+
+.lm-lib__item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.lm-lib__foot {
+  font-size: 11px;
+  color: var(--color-text-subtle);
+  line-height: 1.7;
+}
+
+/* ---------- 冲突对话框 ---------- */
+.lm-lib__conflict {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-3);
+  background: rgba(15, 23, 42, 0.55);
+}
+
+.lm-lib__conflict-card {
+  width: min(460px, 100%);
+  padding: var(--space-3);
+  border: 1px solid var(--color-warning);
+  border-radius: var(--radius);
+  background: var(--color-bg);
+  box-shadow: var(--shadow-md);
+}
+
+.lm-lib__conflict-title {
+  margin: 0 0 6px;
+  font-size: var(--font-14);
+}
+
+.lm-lib__conflict-text {
+  margin: 0 0 8px;
+  font-size: var(--font-12);
+  color: var(--color-text-muted);
+  line-height: 1.7;
+}
+
+.lm-lib__conflict-list {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  font-size: var(--font-12);
+  color: var(--color-text-subtle);
+  line-height: 1.7;
+}
+
+.lm-lib__conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+@media (max-width: 899px) {
+  .lm-lib {
+    padding: 0;
+  }
+
+  .lm-lib__card {
+    width: 100%;
+    height: 100%;
+    max-height: 100%;
+    border-radius: 0;
+    padding: var(--space-2);
+  }
+
+  .lm-lib__field input {
+    height: 44px;
+  }
+
+  .lm-lib__item-actions .lm-btn,
+  .lm-lib__toolbar .lm-btn,
+  .lm-lib__conflict-actions .lm-btn {
+    min-height: 44px;
+  }
+}

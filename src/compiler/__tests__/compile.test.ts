@@ -24,6 +24,8 @@ import { compileProject } from '..';
 import { buildCrossRefTable } from '../emitListing';
 import { runPouChecks } from './pou.test';
 import { runStChecks } from './st.test';
+import { runLibraryChecks } from '../../library/__tests__/libraryCheck';
+import { runViewChecks } from '../../features/__tests__/viewCheck';
 
 export interface CompileCheckResult {
   ok: boolean;
@@ -759,6 +761,14 @@ export function runCompileChecks(): CompileCheckResult {
   const stAssertions = runStChecks();
   for (const assertion of stAssertions) check(assertion.name, assertion.passed, assertion.detail);
 
+  /* ---- 功能块库（v5） ---- */
+  const libraryAssertions = runLibraryChecks();
+  for (const assertion of libraryAssertions) check(assertion.name, assertion.passed, assertion.detail);
+
+  /* ---- 语言视图：FBD / IL（v5） ---- */
+  const viewAssertions = runViewChecks();
+  for (const assertion of viewAssertions) check(assertion.name, assertion.passed, assertion.detail);
+
   /* ---- 输出 ---- */
   const failures = assertions.filter((assertion) => !assertion.passed);
   log.push('LadderMind AI · 编译前端检查（IR + LD lowering）');
@@ -805,7 +815,17 @@ export function runCompileChecks(): CompileCheckResult {
     log.push(`${assertion.passed ? 'PASS' : 'FAIL'}  ${assertion.name}  —  ${assertion.detail}`);
   }
   log.push('');
-  log.push('七、性能');
+  log.push('七、功能块库（v5）');
+  for (const assertion of libraryAssertions) {
+    log.push(`${assertion.passed ? 'PASS' : 'FAIL'}  ${assertion.name}  —  ${assertion.detail}`);
+  }
+  log.push('');
+  log.push('八、语言视图 FBD / IL（v5）');
+  for (const assertion of viewAssertions) {
+    log.push(`${assertion.passed ? 'PASS' : 'FAIL'}  ${assertion.name}  —  ${assertion.detail}`);
+  }
+  log.push('');
+  log.push('九、性能');
   log.push(
     `64 梯级 × ${PERF_ELEMENTS} 元件：avg ${avg.toFixed(2)}ms / p95 ${p95.toFixed(2)}ms / max ${sorted[sorted.length - 1].toFixed(2)}ms / min ${sorted[0].toFixed(2)}ms`,
   );

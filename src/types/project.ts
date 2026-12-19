@@ -2,6 +2,7 @@
  * 梯形图项目相关类型（阶段 1 冻结契约，阶段 2 增量扩展）
  */
 import type { Variable } from './variable';
+import type { ProjectLibraryRef } from './library';
 
 /**
  * 项目模型版本号（用于持久化与导入迁移）。
@@ -290,4 +291,11 @@ export interface LadderProject {
   pous?: Pou[];
   /** 项目级 TYPE（UDT）定义列表（可缺省；旧项目视为空） */
   types?: UdtDef[];
+  /**
+   * 引用的功能块库（v5）。
+   * 库内容（FB / UDT）在安装时**复制进项目**，项目始终自带完整定义，
+   * 因此库列表缺失不会让项目变成不可编译；`libraries` 只记录"来自哪个库、哪个版本、哪个指纹"，
+   * 供编译诊断判断定义是否被删除 / 版本是否漂移（不静默降级）。
+   */
+  libraries?: ProjectLibraryRef[];
 }

@@ -22,6 +22,7 @@ import { remoteStore } from '../../store/remoteStore';
 import { simStore } from '../../store/simStore';
 import { uiStore } from '../../store/uiStore';
 import { openEngineering } from '../../store/engineeringStore';
+import { openLibrary } from '../../library/catalog';
 import { getTemplate } from '../../templates';
 import { getPou } from '../../project/pous';
 import TemplateMenu from '../../features/project/TemplateMenu';
@@ -245,6 +246,16 @@ export function TopBar({ variant }: TopBarProps) {
           onClick={() => openEngineering()}
         >
           工程
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="lm-topbar__library"
+          icon={<IconDownload size={14} />}
+          title="功能块库：导出 / 导入 / 版本与冲突管理（FB + UDT 打包成 JSON）"
+          onClick={() => openLibrary()}
+        >
+          库
         </Button>
       </div>
 
