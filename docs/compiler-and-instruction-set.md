@@ -3,7 +3,7 @@
 > 文档类型：技术方案（非 README、非提交材料）
 > 适用代码基线：`0817dd4` + 当前未提交的「地址 I/Q/M + 容量扩展」改造
 > 关联文档：[design.md](design.md)（阶段 0 架构）、[rules-report.md](rules-report.md)（规则）、[feature-fault-blind-box.md](feature-fault-blind-box.md)（故障注入）
-> **P1 已落地**：`src/ir/**`、`src/compiler/**`、`src/engine/vm.ts`、`scripts/shadow-compare.mjs` 与 `docs/vm-shadow-report.md` 已实现并对拍通过（2026-12-19）。**v1 工业指令层已落地**：计数器 CTU/CTD/CTUD、比较触点、ADD/SUB/MUL/DIV/MOV、字区 MW/IW/QW、三条新规则与「装箱计数与满箱报警」模板。本文其余阶段（P2 及以后）仍是设计，标注「计划 / 未实现」的内容没有在仓库里假装支持。
+> **P1 已落地**：`src/ir/**`、`src/compiler/**`、`src/engine/vm.ts`、`scripts/shadow-compare.mjs` 与 `docs/vm-shadow-report.md` 已实现并对拍通过（2026-12-19）。**v1 工业指令层已落地**：计数器 CTU/CTD/CTUD、比较触点、ADD/SUB/MUL/DIV/MOV、字区 MW/IW/QW、三条新规则与「装箱计数与满箱报警」模板。**v2 指令集已落地（2026-12-19）**：TOF/TP/TONR、MOD/NEG/ABS/CONV、SHL/SHR/ROL/ROR、PID 功能块（含 `PID0–PID7` 实例区、条件积分抗饱和、手动/自动无扰切换）、两条新规则与三个新模板；字级位测试/置位因与现有元件模型冲突未做（见 §5.7）。本文其余阶段（P2 及以后）仍是设计，标注「计划 / 未实现」的内容没有在仓库里假装支持。
 
 ---
 
@@ -40,16 +40,16 @@
 | 能力 | 实现位置 | 事实边界 |
 | --- | --- | --- |
 | 项目模型 | `src/types/project.ts` | 单体 `LadderProject`：`rungs[] + variables[]`，**没有 POU 概念**；`PROJECT_SCHEMA_VERSION = 2` |
-| 元件种类 | `ElementKind` | 仅 7 种：`NO / NC / COIL / SET / RESET / TON / INTERLOCK` |
-| 地址区 | `src/utils/address.ts` | 规范地址 X/Y/M/T/C + 十进制序号；容量 X18 / Y18 / M32 / T16 / C16；I/Q 只是显示层别名 |
+| 元件种类 | `ElementKind` | `NO / NC / COIL / SET / RESET / TON / TOF / TP / TONR / CTU / CTD / CTUD / CMP / MATH / INTERLOCK / PID`（v2 补齐定时器族、数学与 PID） |
+| 地址区 | `src/utils/address.ts` | 规范地址 X/Y/M/T/C/PID + 十进制序号；容量 X18 / Y18 / M32 / T16 / C16 / PID8；I/Q 只是显示层别名 |
 | 扫描引擎 | `src/engine/scanCycle.ts` | 四阶段固定：读输入 → 逐梯级求值 → 刷输出映像 → 计数；`SIM_STEP_MS = 100` |
-| 存储区 | `src/engine/memory.ts` | 只有位区 X/Y/M + `timers`；`words: Record<string, number>` 是**空占位，从未写入** |
-| 求值语义 | `src/engine/evaluate.ts` | 串联 AND、并联组 OR、不支持嵌套；TON + CTU/CTD/CTUD + 比较 + 算术/MOV + 字区（旧引擎为对拍基线） |
-| 定时器 | `src/engine/timers.ts` | TON 累计 `stepMs`；预设变化即复位；**实例按 T 地址存放在 `memory.timers`** |
+| 存储区 | `src/engine/memory.ts` | 位区 X/Y/M + `timers` / `counters` / `pids` 实例状态 + `words`（MW/IW/QW） |
+| 求值语义 | `src/engine/evaluate.ts` | 串联 AND、并联组 OR、不支持嵌套；TON/TOF/TP/TONR + CTU/CTD/CTUD + 比较 + 数学/转换/移位 + PID + 字区（旧引擎为对拍基线） |
+| 定时器 | `src/engine/timers.ts` | TON / TOF / TP / TONR 四种语义；实例按编译期分配的槽存放，`T0–T15` 复用同一实例槽机制 |
 | 地址容量约束 | `src/constants/limits.ts` | 64 梯级 × 24 元件、12 个并联组、200 变量 |
 | ST 生成 | `src/ai/stGenerator.ts` | 单向**文本生成**，供 AI 代码卡展示；无解析、无类型检查、无目标指令 |
 | 适配器 | `src/adapters/**` | `mock` 可用；`modbus-gateway` 对接用户自备网关的 REST/WS（不做 Modbus 帧编解码、不下载程序）；`webserial` 只验证串口可达（不解析任何协议） |
-| 规则引擎 | `src/rules/**` | 7 条教学规则（重复线圈、缺互锁、未定义地址、重复地址、定时器未复位、类型不匹配、死逻辑） |
+| 规则引擎 | `src/rules/**` | 12 条教学规则（重复线圈、缺互锁、未定义地址、重复地址、定时器未复位、类型不匹配、死逻辑、计数器未复位、比较类型、字地址未声明、PID 输出未映射、定时器类型误用） |
 | 故障注入 | `src/faults/**` | 4 类基线故障：传感器抖动、定时器误复位、互锁短接、线圈篡改；seed 可复现 |
 | 工程文件 | `src/project/schema.ts` | 文件信封 v3（封装 + 变量 + 元数据 + 地址约定）；迁移链 v1→v3 |
 
@@ -771,6 +771,25 @@ CompileArtifact（可哈希、可缓存、可 diff）
 | `W2xxx` | 警告 | `W2001` 局部变量遮蔽全局；`W3001` 常量比较恒真/恒假；`W4001` 临时变量未初始化即读 |
 | `R1xxx` | 运行期故障（非编译错误） | `R1001` 除零；`R1002` 整数溢出（v1 饱和）；`R1003` 数组越界；`R1004` 看门狗超时；`R1005` 无效定时器 / 计数器预设 |
 
+**v2 新增诊断码**（2026-12-19）：
+
+| 码 | 级别 | 含义 |
+| --- | --- | --- |
+| `E2011` | error | 同一 `PID` 地址被多处 PID 实例绑定 |
+| `E3017` / `E3018` / `E3019` | error | TOF / TP / TONR 预设时间越界 |
+| `E3023` | error | TONR 复位输入非法（非 I/Q/M 位地址） |
+| `E3024` | error | MOD 操作数含 REAL |
+| `E3025` | error | 移位操作数含 REAL |
+| `E3026` | error | 移位位数为非常量整数或不在 0–15 |
+| `E3027` | error | CONV 目标类型不是 INT / DINT / REAL / WORD |
+| `E3028` | error | PID 整定参数 / 采样时间 / 输出限幅非法 |
+| `E3029` | error | PID 的 MV 不可写（如 IW）或自动位非法 |
+| `W3013` | warning | REAL 与 INT 混用，运行期按 REAL 隐式提升 |
+| `W3014` | warning | TONR 没有复位输入 |
+| `W3016` | warning | REAL 结果写入整数目标（隐式截断） |
+| `W3017` | warning | CONV 源与目标同族（等价 MOV） |
+| `R1006` | run | CONV 越界，已钳制到目标类型边界 |
+
 #### 3.3.3 中文提示规范
 
 每条消息必须包含四要素：**位置 + 期望 + 实际 + 动作**。
@@ -852,7 +871,7 @@ export function compileProject(project: LadderProject, options: CompileOptions):
 | `Q` | **上一扫描末**的输出映像 | 本扫描写映像 | 扫描末提交后才可见 | 已实现（Y 区双缓冲） |
 | `M` | **本扫描当前值**（立即） | 立即生效 | 下一条指令即可见 | **已实现**（VM 单映像；旧解释路径的双缓冲仅保留作对拍基线） |
 | `MW/IW/QW` | MW 单映像；QW 上一扫描末映像；IW 扫描头锁存 | MW / QW 可写；IW 写报 `E3014` | 下一条指令即可见 / QW 扫描末提交 | **已实现**（v1 独立字区，MW 32 / IW 8 / QW 8） |
-| `T/C` | 实例字段，由指令更新 | `TON/CTU/CTD/CTUD` 等指令 | 调用之后立即可见 | **已实现**（VM 实例槽 + E2007 / E2010 拦截重复绑定） |
+| `T/C/PID` | 实例字段，由指令更新 | `TON/TOF/TP/TONR`、`CTU/CTD/CTUD`、`PID` | 调用之后立即可见 | **已实现**（VM 实例槽 + E2007 / E2010 / E2011 拦截重复绑定） |
 | `R` | 当前值 | 立即 | 立即 | 未实现 |
 | `L` | 每次 POU 调用清零 | 立即 | 仅本帧 | 帧临时槽已分配（`tempSlots`），跨 POU 清零待 P3 |
 
@@ -871,8 +890,10 @@ export function compileProject(project: LadderProject, options: CompileOptions):
 | 墙钟关系 | 速度档位只改变扫描**间隔**，不改变 `Ts`；因此 1× 与 10× 的逻辑结果必须完全一致 |
 | 定时器分辨率 | `Ts`；`PT` 不是 `Ts` 整数倍时向上取整到扫描边界 |
 | TON | `IN=true` 时 `ET += Ts`，`ET>=PT` 时 `Q=true`；`IN=false` 立即清零 |
-| TOF | `IN=false` 时开始计时，到时 `Q=false`；`IN=true` 时 `Q` 立即为 true 并清零计时 |
-| TP | 上升沿启动固定脉宽，期间 `IN` 变化不影响 |
+| TOF | 需要先出现 `IN=true` 才「武装」：`IN=true` 时 `Q=true`、`ET=0`；`IN` 由 true→false 后 `ET += Ts`，`ET>=PT` 时 `Q=false`；从未接过通的 TOF 不会凭空输出延时窗口 |
+| TP | 上升沿启动固定脉宽：启动那一拍只置 `Q=true`、**不累加** `ET`，保证脉宽至少 `PT`；脉冲期间 `IN` 变化不影响，到时 `Q=false` |
+| TONR | 保持型：`IN=true` 时累加，`IN=false` 保持 `ET` 不清零；复位输入 `RST=true` 时 `ET=0`、`Q=false`，复位优先于计时；到达 `PT` 后保持 `Q=true` |
+| 定时器诊断 | 预设越界：TON `E3013`、TOF `E3017`、TP `E3018`、TONR `E3019`；复位输入非法 `E3023`（仅 TONR 有复位输入）；TONR 无复位 `W3014` |
 | 预设变更 | 编译期常量 `PT` 变更即视为不同程序（不能热改）；运行期变量 `PT` 变更时复位 `ET`（需在 UI 说明） |
 | 定时器实例 | 每个 `TON` 调用一个独立实例槽；同一实例在同一扫描被调用两次时按顺序执行（第二次基于第一次的结果），通常属于编程错误，编译器发 `W4002` |
 | 计数器 | `CU` 上升沿 `CV++`（饱和到 `PV`），`Q = CV >= PV`；`R=true` 清零；`CV` 为 `DINT` |
@@ -962,7 +983,7 @@ scripts/determinism-check.mjs
 
 ---
 
-## 5. 指令集 v1 清单
+## 5. 指令集清单（v1 + v2 已实现）
 
 ### 5.1 约定
 
@@ -979,15 +1000,18 @@ scripts/determinism-check.mjs
 | --- | --- | --- |
 | 位逻辑 `0x01` | `AND` `OR` `NOT` `LOAD_BIT` `STORE_BIT` `SET_BIT` `RST_BIT` | **已实现**（LD 触点 / 线圈） |
 | 位逻辑 `0x01` | `XOR` `EDGE_R` `EDGE_F` `SEL` | 未实现（VM 抛错回退旧引擎） |
-| 定时器 `0x02` | `TON` `TIMER_Q` `TIMER_ET` | **已实现**；`TOF` / `TP` / `TONR` 未实现 |
+| 定时器 `0x02` | `TON` `TIMER_Q` `TIMER_ET` | **已实现** |
+| 定时器 `0x02` | `TOF` `TP` `TONR` | **已实现（v2）**：T0–T15 复用实例槽；同 T 多实例仍报 E2007 |
 | 计数器 `0x03` | `CTU` `CTD` `CTUD` `CNT_CV` `CNT_Q` | **已实现**（CTUD 为简化版，见 §5.4） |
 | 比较 `0x04` | `EQ` `NE` `LT` `LE` `GT` `GE` | **已实现**；`IN_RANGE` 未实现 |
 | 算术 `0x05` | `ADD` `SUB` `MUL` `DIV` | **已实现**（INT / DINT / REAL，溢出 `R1002`、除零 `R1001`） |
-| 算术 `0x05` | `MOD` `NEG` `ABS` `INC` `DEC` `CONV` `MIN` `MAX` `LIMIT` `SQRT` 等 | 未实现 |
-| 移位 `0x06` | `SHL` `SHR` `BAND` `BOR` `BXOR` `BNOT` `BIT_TEST` `BIT_SET` `BIT_CLR` | 未实现 |
+| 算术 `0x05` | `MOD` `NEG` `ABS` `CONV` | **已实现（v2）**：MOD 除零 `R1001`、CONV 越界钳制 `R1006` |
+| 算术 `0x05` | `INC` `DEC` `MIN` `MAX` `LIMIT` `SQRT` 等 | 未实现 |
+| 移位 `0x06` | `SHL` `SHR` `ROL` `ROR` | **已实现（v2，16 位字级）** |
+| 移位 `0x06` | `BAND` `BOR` `BXOR` `BNOT` `BIT_TEST` `BIT_SET` `BIT_CLR` | 未实现（与现有元件模型冲突，见 §5.7） |
 | 传送 `0x07` | `MOV` | **已实现**（字目标 + 母线使能）；`MOV_BLK` / `FILL_BLK` / `SWAP` / `XCHG` 未实现 |
 | 控制 `0x08` | `JMP` `JMPC` `LABEL` | **已实现**（LD 并联组 / 条件求值）；`CALL` / `RET` / 循环 / `HALT` 未实现 |
-| PID `0x09` | `PID_CALC` | 未实现（P2 范围外） |
+| PID `0x09` | `PID`（`PID_CALC` 等价） | **已实现（v2）**：`PID0–PID7` 独立实例区，见 §5.10 |
 
 未实现的操作码在 VM 中**保持抛错 + 回退旧引擎**，不会静默返回 0。
 
@@ -1027,16 +1051,24 @@ LD 视图映射：触点序列 → `LOAD_BIT` + `AND/OR/NOT`；线圈 → `STORE
 
 ### 5.3 定时器（组 `0x02`）
 
-| 操作码 | 助记符 | 语义 | 操作数 | 优先级 |
+| 操作码 | 助记符 | 语义 | 操作数 | 状态 |
 | --- | --- | --- | --- | --- |
-| `0x0201` | `TON` | 接通延时，写实例 `Q/ET` | inst, IN, PT | v1 |
-| `0x0202` | `TOF` | 断开延时 | inst, IN, PT | v1 |
-| `0x0203` | `TP` | 脉冲定时 | inst, IN, PT | v2 |
-| `0x0204` | `TONR` | 保持型接通延时（需复位） | inst, IN, PT, RST | v2 |
-| `0x0210` | `TIMER_Q` | 读完成位 | dst, inst | v1 |
-| `0x0211` | `TIMER_ET` | 读当前值 | dst, inst | v1 |
+| `0x0201` | `TON` | 接通延时，写实例 `Q/ET` | inst, IN, PT | **已实现** |
+| `0x0202` | `TOF` | 断开延时：先有 `IN` 上升沿，`IN` 断开后再保持 `PT` | inst, IN, PT | **已实现（v2）** |
+| `0x0203` | `TP` | 脉冲定时：上升沿启动，脉宽至少 `PT` | inst, IN, PT | **已实现（v2）** |
+| `0x0204` | `TONR` | 保持型接通延时（需复位） | inst, IN, PT, RST | **已实现（v2）** |
+| `0x0210` | `TIMER_Q` | 读完成位 | dst, inst | **已实现** |
+| `0x0211` | `TIMER_ET` | 读当前值 | dst, inst | **已实现** |
 
-实例字段：`{ IN, PT, Q, ET, prevIN, mode }`。所有时间单位为 ms，整数。
+实例字段：`{ IN, PT, Q, ET, prevIN, mode, reset? }`。所有时间单位为 ms，整数。
+
+**v2 定时器实现语义**（`src/engine/timers.ts`）：
+
+- **TOF**：`IN=true` 时 `Q=true`、`ET=0`；`IN` 从 true→false 后开始累加，`ET>=PT` 时 `Q=false`。从未接通过（无上升沿）的 TOF 不会凭空输出一个延时窗口。
+- **TP**：`IN` 上升沿启动脉冲，启动那一拍**只置 `Q=true`、不累加 `ET`**，保证脉宽至少 `PT`；脉冲期间 `IN` 再变化不影响，到时 `Q=false`。
+- **TONR**：`IN=true` 累加，`IN=false` 保持 `ET`（断电保持）；`RST=true` 时清零且 `Q=false`，复位优先。到达 `PT` 后保持 `Q=true`。
+- 三种新定时器的实例槽与 TON **完全复用**：状态按编译期分配的 `T0–T15` 实例槽存放，同一 `T` 被多处绑定仍报 `E2007`，运行期不会互相覆盖。
+- 诊断：预设越界 `E3017`（TOF）/ `E3018`（TP）/ `E3019`（TONR）；复位输入非法 `E3023`；TONR 无复位 `W3014`。预设为 0 时沿用 `W3003`。
 
 ### 5.4 计数器（组 `0x03`）
 
@@ -1074,36 +1106,45 @@ LD 视图映射：触点序列 → `LOAD_BIT` + `AND/OR/NOT`；线圈 → `STORE
 
 ### 5.6 算术与类型转换（组 `0x05`）
 
-| 操作码 | 助记符 | 语义 | 类型 | 优先级 |
+| 操作码 | 助记符 | 语义 | 类型 | 状态 |
 | --- | --- | --- | --- | --- |
-| `0x0501` | `ADD` | `dst = a + b` | INT/DINT/REAL | v1 |
-| `0x0502` | `SUB` | `dst = a - b` | 同上 | v1 |
-| `0x0503` | `MUL` | `dst = a * b` | 同上 | v1 |
-| `0x0504` | `DIV` | `dst = a / b`（除零→`R1001`） | 同上 | v1 |
-| `0x0505` | `MOD` | `dst = a % b` | INT/DINT | v1 |
-| `0x0506` | `NEG` | `dst = -a` | 有符号 | v1 |
-| `0x0507` | `ABS` | `dst = \|a\|` | 有符号 | v1 |
-| `0x0508` | `INC` / `DEC` | `dst = a ± 1` | 整数 | v1 |
-| `0x0510` | `CONV` | 显式类型转换（截断/舍入规则固定） | 任意 | v1 |
-| `0x0511` | `MIN` / `MAX` | 二选一 | 数值 | v2 |
-| `0x0512` | `LIMIT` | 限幅 | 数值 | v2 |
-| `0x0520` | `SQRT` / `SIN` / `COS` / `LN` / `EXP` | 实数函数 | REAL | v2 |
+| `0x0501` | `ADD` | `dst = a + b` | INT/DINT/REAL | **已实现** |
+| `0x0502` | `SUB` | `dst = a - b` | 同上 | **已实现** |
+| `0x0503` | `MUL` | `dst = a * b` | 同上 | **已实现** |
+| `0x0504` | `DIV` | `dst = a / b`（除零→`R1001`） | 同上 | **已实现** |
+| `0x0505` | `MOD` | `dst = a % b`（除数为 0 → `R1001`，结果为 0） | INT/DINT | **已实现（v2）** |
+| `0x0506` | `NEG` | `dst = -a` | 有符号 | **已实现（v2）** |
+| `0x0507` | `ABS` | `dst = \|a\|` | 有符号 | **已实现（v2）** |
+| `0x0508` | `INC` / `DEC` | `dst = a ± 1` | 整数 | 未实现 |
+| `0x0510` | `CONV` | 显式类型转换（INT ↔ DINT ↔ REAL，越界钳制） | 任意 | **已实现（v2）** |
+| `0x0511` | `MIN` / `MAX` | 二选一 | 数值 | 未实现 |
+| `0x0512` | `LIMIT` | 限幅 | 数值 | 未实现 |
+| `0x0520` | `SQRT` / `SIN` / `COS` / `LN` / `EXP` | 实数函数 | REAL | 未实现 |
 | `0x0530` | `RAND` | — | — | **不做**（破坏确定性） |
 
-`CONV` 规则：`REAL→INT` 采用**四舍五入到最近整数**（`Math.round`，与 `toFixed` 不同），`INT→REAL` 精确；`DINT→INT` 溢出饱和。
+**v2 实现语义**（`src/engine/wordMath.ts`）：
+
+- `MOD`：整数取余，符号跟随被除数（JS `%`）；除数为 0 时报运行诊断 `R1001` 并令结果为 0；操作数含 REAL 报 `E3024`（先 `CONV` 取整）。
+- `NEG` / `ABS`：一元运算，`dst := -a` / `dst := |a|`；结果按目标类型钳制（`R1002`）。
+- `CONV`：`INT → DINT → REAL` 双向转换；`REAL → INT` 四舍五入（`Math.round`），`DINT → INT` / `REAL → INT` 超出目标范围时**钳制到边界并报 `R1006`**；目标类型不是 `INT / DINT / REAL / WORD` 报 `E3027`；源与目标同族只给提示 `W3017`（等价 MOV）。
+- **REAL / INT 混用规则**：二元运算混用 REAL 与 INT 时按 REAL 隐式提升并给 `W3013`；结果为 REAL 却写入整数目标时给 `W3016`（运行期截断小数）。需要精确整数语义时必须先用 `CONV` 统一类型，编译器不会静默替用户选择。
 
 ### 5.7 移位与位操作（组 `0x06`）
 
-| 操作码 | 助记符 | 语义 | 类型 | 优先级 |
+| 操作码 | 助记符 | 语义 | 类型 | 状态 |
 | --- | --- | --- | --- | --- |
-| `0x0601` | `SHL` | 左移，移出位丢弃，补 0 | WORD/DWORD | v1 |
-| `0x0602` | `SHR` | 右移，逻辑右移 | 同上 | v1 |
-| `0x0603` | `ROL` / `ROR` | 循环移位 | 同上 | v2 |
-| `0x0610` | `BAND` / `BOR` / `BXOR` / `BNOT` | 按位逻辑 | 同上 | v1 |
-| `0x0620` | `BIT_TEST` | 取第 n 位到 BOOL | WORD/DWORD | v1 |
-| `0x0621` | `BIT_SET` / `BIT_CLR` | 置/清第 n 位 | 同上 | v1 |
+| `0x0601` | `SHL` | 左移，移出位丢弃，补 0 | 16 位字 | **已实现（v2）** |
+| `0x0602` | `SHR` | 右移，逻辑右移 | 同上 | **已实现（v2）** |
+| `0x0603` | `ROL` / `ROR` | 循环移位 | 同上 | **已实现（v2）** |
+| `0x0610` | `BAND` / `BOR` / `BXOR` / `BNOT` | 按位逻辑 | 同上 | 未实现 |
+| `0x0620` | `BIT_TEST` | 取第 n 位到 BOOL | WORD | 未实现（见下） |
+| `0x0621` | `BIT_SET` / `BIT_CLR` | 置/清第 n 位 | WORD | 未实现（见下） |
 
-移位次数 ≥ 位宽时结果为 0（不做取模，避免歧义），编译期常量越界报 `E3008`。
+**v2 实现语义**（`src/engine/wordMath.ts`）：
+
+- 全部按 **16 位无符号字**运算：`SHL` / `SHR` 移出位丢弃、补 0；`ROL` / `ROR` 为 16 位循环移位；结果再按目标类型（INT / DINT / WORD）解释与钳制。
+- 移位位数 0–15；编译期常量位数越界报 `E3026`，操作数含 REAL 报 `E3025`。位数 ≥ 16 不取模（避免歧义），由诊断拦下。
+- **字级位测试 / 置位（`BIT_TEST` / `BIT_SET` / `BIT_CLR`）本轮跳过**：现有元件模型只有「触点 + 线圈 + 功能块」三类，位元件直接绑定 `X/Y/M` 位地址，没有「字号 + 位号」的操作数形态；要支持就得引入新的操作数类型（如 `MW2.3`）并改造地址解析、检查器与规则，属于元件模型变更而非补一条指令。因此本轮只做字级移位，位操作保留在未实现清单，VM 遇到这些操作码保持抛错回退。
 
 ### 5.8 数据传送与块操作（组 `0x07`）
 
@@ -1133,41 +1174,49 @@ LD 视图映射：触点序列 → `LOAD_BIT` + `AND/OR/NOT`；线圈 → `STORE
 
 ### 5.10 PID 功能块（`0x09`）
 
-PID 作为内建 FB 类型 `FB_PID`，不是单条指令；`0x0901 PID_CALC` 是其实现指令。
+PID 作为内建 FB 类型，不是单条指令；VM 中由 `PID` 操作码执行（`src/engine/pid.ts` 的 `stepPid`）。**已实现（v2）**。
 
-参数：
+**实例与地址**：`PID0 … PID7` 共 8 个实例，独立实例区（每实例 32 字节：整定参数 + 积分/微分状态 + 采样累加器），不复用 M/T/C 槽。同一 `PID` 地址被多处绑定报 `E2011`，运行期不会互相覆盖。
 
-| 参数 | 类型 | 说明 |
-| --- | --- | --- |
-| `ACTUAL` | REAL | 过程量 PV |
-| `SET_POINT` | REAL | 设定值 SP |
-| `KP` / `TI` / `TD` | REAL | 比例增益 / 积分时间(s) / 微分时间(s) |
-| `TS` | TIME | 采样周期，必须 ≥ 扫描周期且为扫描周期整数倍 |
-| `OUT_MIN` / `OUT_MAX` | REAL | 输出限幅 |
-| `MANUAL` | BOOL | 手动模式 |
-| `MANUAL_OUT` | REAL | 手动输出值 |
-| `RESET` | BOOL | 复位积分项 |
-| `OUT` | REAL | 输出 |
-| `ERR` | REAL | 当前偏差 |
+**参数**（`PidSpec`，属性面板可编辑）：
 
-算法（位置式 + 条件积分抗饱和 + 微分先行）：
+| 参数 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `Kp` / `Ki` / `Kd` | REAL | 1.0 / 0.1 / 0 | 比例增益 / 积分增益（1/s）/ 微分增益（s）；必须有限且非负 |
+| `sampleMs` | INT | 200 | 采样时间（ms），与扫描步长解耦；10 ~ 60000 |
+| `outMin` / `outMax` | REAL | 0 / 100 | 输出限幅，要求 `outMin < outMax` |
+| `pv` / `sp` | 字操作数 | `IW0` / `MW0` | 过程量 / 设定值，可为字地址或常数 |
+| `mv` | 字操作数 | `QW0` | 输出，必须是**可写**的 `QW` / `MW`（写 `IW` 报错） |
+| `autoInput` | 位地址 | 空 | 自动/手动切换位（`I/Q/M`），空 = 始终自动 |
+| `manual` | 字操作数 | `0` | 手动模式输出值（常数或字地址），按 `[outMin, outMax]` 钳制 |
+
+**算法**（位置式 + 条件积分抗饱和 + 采样累加，与 `src/engine/pid.ts` 一致）：
 
 ```
-e       = SP - PV
-P       = KP * e
-I_new   = (TI > 0) ? I_prev + KP * (TS / TI) * e : 0
-D       = -KP * TD * (PV - PV_prev) / TS          // 微分先行，避免设定值阶跃冲击
-u_raw   = P + I_new + D
-u       = clamp(u_raw, OUT_MIN, OUT_MAX)
-// 条件积分抗饱和：未饱和才接受本次积分；饱和时冻结，防止积分 windup
-I_prev  = (u === u_raw) ? I_new : I_prev
-PV_prev = PV
-// 手动→自动无扰切换（在切换的那个扫描执行一次）：
-//   I_prev  = MANUAL_OUT - P
-//   PV_prev = PV
+acc += Ts                                  // 只有 acc >= sampleMs 才更新一次输出
+e    = SP - PV
+P    = Kp * e
+D    = initialized ? Kd * (e - e_prev) / dt : 0
+I'   = I + Ki * e * dt
+raw  = P + I' + D
+if (raw > outMax && e > 0) || (raw < outMin && e < 0):
+    I = I                                   // 条件积分：饱和时冻结，防止 windup
+else:
+    I = I'
+MV   = clamp(P + I + D, outMin, outMax)
+// 手动分支（autoInput = 0）：
+MV   = clamp(manual, outMin, outMax)
+I    = MV - P                               // 无扰切换：切回自动时输出从手动值附近继续
+acc  = 0
 ```
 
-确定性要求：所有除法与乘加都按 `REAL`（float32 舍入）执行；`TI = 0` 表示关闭积分，`TD = 0` 表示关闭微分（均为合法配置）；`TS <= 0`、`OUT_MIN >= OUT_MAX`、`KP < 0` 报 `E3011`。回算型抗饱和（back-calculation）留到 v2，v1 用条件积分。
+- **抗积分饱和**按文档 §5.10 的**条件积分法**：只有未饱和（或误差方向会让输出离开饱和区）才接受本次积分增量。
+- **手动 → 自动无扰切换**：手动期间把积分反算成 `MV - P`，切回自动的首拍不会跳变。
+- **采样时间**：`sampleMs` 与扫描步长解耦，1× / 10× 速度下整定结果一致；未到采样时间保持上一输出。
+- 确定性：只用四则运算，无随机、无墙钟；`REAL` 按 JS `number` 计算，不引入平台差异。
+- 诊断：参数越界 / 采样时间越界 / 限幅非法 `E3028`；MV 不可写或自动位非法 `E3029`；同址多实例 `E2011`。规则层另有 `pid-output-mapping` 检查「输出未映射 / 越界」。
+
+**被控对象（仅演示）**：`src/engine/plantModels.ts` 的 `thermal` 场景是一阶热模型——加热功率 `QW0`（0–100%）以增益 `THERMAL_GAIN=3.0` 升温、按 `THERMAL_LOSS=0.05` 向环境（`THERMAL_AMBIENT=25℃`）散热，温度写回 `IW0` 作为 PID 的 PV。模型只用于观察收敛与限幅，不追求物理精度。
 
 ### 5.11 运动控制与通讯指令的处理原则
 

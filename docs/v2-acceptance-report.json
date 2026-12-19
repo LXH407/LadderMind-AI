@@ -1,0 +1,227 @@
+{
+  "steps": [
+    {
+      "step": "TOF",
+      "beforeStop": {
+        "timer": "T0TOF · 剩余 3.0s / 3.0s输出中",
+        "y0": true
+      },
+      "inWindow": {
+        "timer": "T0TOF · 剩余 2.2s / 3.0s延时中断电",
+        "y0": true
+      },
+      "after": {
+        "timer": "T0TOF · 剩余 0ms / 3.0s已断开",
+        "y0": false
+      }
+    },
+    {
+      "step": "TP",
+      "pulseWidthMs": 300,
+      "measuredPulseMs": 587,
+      "samples": [
+        {
+          "t": 0,
+          "on": true
+        },
+        {
+          "t": 100,
+          "on": true
+        },
+        {
+          "t": 200,
+          "on": true
+        },
+        {
+          "t": 300,
+          "on": false
+        },
+        {
+          "t": 400,
+          "on": false
+        },
+        {
+          "t": 500,
+          "on": false
+        },
+        {
+          "t": 600,
+          "on": false
+        },
+        {
+          "t": 700,
+          "on": false
+        },
+        {
+          "t": 800,
+          "on": false
+        },
+        {
+          "t": 900,
+          "on": false
+        },
+        {
+          "t": 1000,
+          "on": false
+        },
+        {
+          "t": 1100,
+          "on": false
+        },
+        {
+          "t": 1200,
+          "on": false
+        },
+        {
+          "t": 1300,
+          "on": false
+        },
+        {
+          "t": 1400,
+          "on": false
+        },
+        {
+          "t": 1500,
+          "on": false
+        },
+        {
+          "t": 1600,
+          "on": false
+        },
+        {
+          "t": 1700,
+          "on": false
+        },
+        {
+          "t": 1800,
+          "on": false
+        },
+        {
+          "t": 1900,
+          "on": false
+        },
+        {
+          "t": 2000,
+          "on": false
+        },
+        {
+          "t": 2100,
+          "on": false
+        },
+        {
+          "t": 2200,
+          "on": false
+        },
+        {
+          "t": 2300,
+          "on": false
+        }
+      ]
+    },
+    {
+      "step": "TONR",
+      "beforeHold": "T0TONR · 剩余 0ms / 2.0s已保持",
+      "afterOff": "T0TONR · 剩余 0ms / 2.0s已保持",
+      "afterReset": "T0TONR · 剩余 2.0s / 2.0s复位中",
+      "t0Hold": "2000ms",
+      "t0Reset": "0ms",
+      "y0Off": true,
+      "math": {
+        "MW0": "7",
+        "MW1": "27",
+        "MW2": "-27",
+        "MW3": "27",
+        "MW4": "27",
+        "MW5": "108",
+        "MW6": "54"
+      }
+    },
+    {
+      "step": "PID",
+      "samples": [
+        {
+          "label": "scan-start",
+          "text": "PID0自动SP 60PV 25.4误差 34.6MV 20.990000000000045P 55.36I -32.37D 0.00保持输出",
+          "temp": "25.5℃"
+        },
+        {
+          "label": "t+0.7s",
+          "text": "PID0自动SP 60PV 33.4误差 26.6MV 62.98500000000003P 42.56I 23.42D -3.00本拍采样",
+          "temp": "33.6℃"
+        },
+        {
+          "label": "t+1.4s",
+          "text": "PID0自动SP 60PV 44.2误差 15.799999999999997MV 82.57999999999997P 25.28I 60.30D -3.00本拍采样",
+          "temp": "44.3℃"
+        },
+        {
+          "label": "t+2.1s",
+          "text": "PID0自动SP 60PV 53.7误差 6.299999999999997MV 87.10999999999994P 10.08I 79.03D -2.00本拍采样",
+          "temp": "53.8℃"
+        },
+        {
+          "label": "t+2.8s",
+          "text": "PID0自动SP 60PV 60.3误差 -0.29999999999999716MV 81.17500000000004P -0.48I 83.65D -2.00本拍采样",
+          "temp": "60.3℃"
+        },
+        {
+          "label": "t+3.5s",
+          "text": "PID0自动SP 60PV 63.6误差 -3.6000000000000014MV 73.98999999999997P -5.76I 79.75D 0.00本拍采样",
+          "temp": "63.6℃"
+        },
+        {
+          "label": "final",
+          "text": "PID0自动SP 60PV 62.6误差 -2.6000000000000014MV 55.74500000000006P -4.16I 60.07D 0.00保持输出",
+          "temp": "62.6℃"
+        }
+      ],
+      "convergence": {
+        "text": "PID0自动SP 60PV 62误差 -2MV 54.91000000000007P -3.20I 58.11D 0.00保持输出",
+        "temp": "62.0℃"
+      },
+      "limitDemo": "PID0自动限幅SP 60PV 56.1误差 3.8999999999999986MV 40P 6.24I 57.29D 1.00本拍采样",
+      "manualState": "PID0手动SP 60PV 51误差 9MV 20P 14.40I 5.60D 0.00保持输出",
+      "autoAgain": "PID0自动SP 60PV 47.9误差 12.100000000000001MV 38.000000000000014P 19.36I 17.64D 0.00保持输出"
+    },
+    {
+      "step": "blindbox",
+      "started": true,
+      "confirmVisible": false,
+      "session": true,
+      "normalizeState": {
+        "i0Value": "I0.0",
+        "i0Accepted": true,
+        "x0Value": "I0.0",
+        "x0Accepted": true
+      },
+      "fallbackTextInPage": false,
+      "fallbackConsole": []
+    },
+    {
+      "step": "mobile",
+      "pageOverflow": 0,
+      "paletteOverflow": 0,
+      "paletteItems": 28,
+      "tooSmall": 0
+    }
+  ],
+  "console": [],
+  "shots": [
+    "/workspace/screenshots/v2/tof-off-delay.png",
+    "/workspace/screenshots/v2/tof-waveform.png",
+    "/workspace/screenshots/v2/tp-single-pulse.png",
+    "/workspace/screenshots/v2/tp-pulse-panel.png",
+    "/workspace/screenshots/v2/tonr-hold-reset.png",
+    "/workspace/screenshots/v2/math-conversions.png",
+    "/workspace/screenshots/v2/pid-convergence.png",
+    "/workspace/screenshots/v2/pid-convergence-panel.png",
+    "/workspace/screenshots/v2/pid-inspector.png",
+    "/workspace/screenshots/v2/pid-inspector-panel.png",
+    "/workspace/screenshots/v2/pid-inspector-bottom.png",
+    "/workspace/screenshots/v2/pid-output-limit.png",
+    "/workspace/screenshots/v2/pid-manual.png",
+    "/workspace/screenshots/v2/pid-manual-panel.png",
+    "/workspace/screenshots/v2/blindbox-address.png",
+    "/workspace/screenshots/v2/mobile-v2-components.png"
+  ]
+}
