@@ -5,15 +5,26 @@
 import type { LadderProject, PLCConnectionState, SimState, SimTimerRuntime } from '../types';
 import { parseAddress } from '../utils/address';
 import { createPlantState, resolveScene } from './plantModels';
-import { scanOnce, SIM_STEP_MS, type ScanOptions } from './scanCycle';
+import { scanOnce, getEngineDiagnostics, SIM_STEP_MS, type ScanOptions } from './scanCycle';
 import { hookAfterScan, hookBeforeScan } from './faultHook';
 
 export { evaluateRung, contactOn, isContactKind, isCoilKind } from './evaluate';
 export { derivePlant, createPlantState, resolveScene } from './plantModels';
 export { readBit, writeBit, padBits, INPUT_COUNT, OUTPUT_COUNT, INTERNAL_COUNT } from './memory';
 export { stepTon, createTimer } from './timers';
-export { scanOnce, scanIntervalMs, SIM_STEP_MS } from './scanCycle';
-export type { ScanOptions } from './scanCycle';
+export {
+  scanOnce,
+  scanIntervalMs,
+  SIM_STEP_MS,
+  getCompileResult,
+  getEngineDiagnostics,
+  setEngineNoticeHandler,
+} from './scanCycle';
+export type { ScanOptions, EngineNotice, EngineDiagnostics } from './scanCycle';
+export { getEngineMode, setEngineMode, isEngineMode, DEFAULT_ENGINE_MODE, ENGINE_MODE_STORAGE_KEY } from './engineMode';
+export type { EngineMode } from './engineMode';
+export { prepareProgram, runVm } from './vm';
+export type { VmProgram, VmScanInput, VmScanOutcome } from './vm';
 export type { Memory } from './memory';
 export type { TimerMemory } from './timers';
 export type { RungEvaluation } from './evaluate';
@@ -131,4 +142,12 @@ export function stepSimStateBatch(
     next = stepSimState(project, next, options);
   }
   return next;
+}
+
+/**
+ * 只读诊断挂点：自动验收与现场排障用（不含写操作、不影响扫描）。
+ * 例：`__laddermindEngine()` → 当前引擎模式、编译指纹、编译耗时、回退错误。
+ */
+if (typeof window !== 'undefined') {
+  (window as unknown as Record<string, unknown>).__laddermindEngine = getEngineDiagnostics;
 }

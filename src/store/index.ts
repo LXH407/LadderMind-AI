@@ -4,7 +4,8 @@ import { projectStore } from './projectStore';
 import { remoteStore } from './remoteStore';
 import { simStore } from './simStore';
 import { uiStore } from './uiStore';
-import { initSimRuntime } from './actions';
+import { initSimRuntime, toast } from './actions';
+import { getCompileResult, setEngineNoticeHandler } from '../engine';
 import { nowIso } from '../utils/time';
 
 /**
@@ -31,6 +32,20 @@ export function bootstrapStore(): void {
     }
   }
   initPersistence();
+  // 执行引擎：启动时编译一次并缓存；项目变更后按 300ms 防抖预热（与规则检查同一档位），
+  // 扫描期只取缓存，不会每次扫描都编译。
+  getCompileResult(projectStore.getState().project);
+  let prewarmTimer: number | undefined;
+  projectStore.subscribe(() => {
+    window.clearTimeout(prewarmTimer);
+    prewarmTimer = window.setTimeout(() => {
+      getCompileResult(projectStore.getState().project);
+    }, 300);
+  });
+  // 编译失败 / VM 异常时由引擎回调一次，转成轻提示；仿真本身已回退旧引擎，不中断
+  setEngineNoticeHandler((notice) => {
+    toast(notice.kind === 'vm-error' ? 'danger' : 'warning', notice.message);
+  });
   void initSimRuntime();
 }
 
@@ -67,6 +82,7 @@ export {
   setMobileTab,
   setPlcMode,
   setSimSpeed,
+  switchEngineMode,
   toast,
   toggleInput,
   toggleTheme,

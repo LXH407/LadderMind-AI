@@ -18,7 +18,8 @@ import { initAdapterStore, requestAdapterMode } from './adapterStore';
 import { projectStore, type ProjectSource } from './projectStore';
 import { remoteStore } from './remoteStore';
 import { simStore } from './simStore';
-import { persistAddressConvention, uiStore, type ToastTone } from './uiStore';
+import { persistAddressConvention, persistEngineMode, uiStore, type ToastTone } from './uiStore';
+import type { EngineMode } from '../engine/engineMode';
 
 /** 轻提示：自动 2.6s 消失，最多堆叠 3 条 */
 export function toast(tone: ToastTone, message: string): void {
@@ -77,6 +78,16 @@ export function toggleTheme(): void {
 }
 
 /** 切换地址显示约定（I/Q/M ↔ X/Y/M），只改展示，不改项目数据 */
+/**
+ * 切换执行引擎（实验开关）：落盘 → 更新运行时 → 提示复位。
+ * 切回旧引擎只影响后续扫描，已跑出的仿真值保留，因此提示"建议复位仿真"。
+ */
+export function switchEngineMode(mode: EngineMode): void {
+  persistEngineMode(mode);
+  uiStore.dispatch({ type: 'ui/setEngineMode', mode });
+  toast('warning', '已切换执行引擎，建议复位仿真');
+}
+
 export function setAddressConvention(convention: AddressConvention): void {
   persistAddressConvention(convention);
   uiStore.dispatch({ type: 'ui/setAddressConvention', convention });

@@ -2,18 +2,28 @@
  * 扫描周期：严格四阶段。
  *
  * ① 读输入：把「用户按下的 X」与「强制值」写入输入映像（本扫描冻结）
- * ② 逐梯级求值：触点 → 逻辑 → 线圈/SET/RESET/TON 写入本扫描输出映像
+ * ② 程序执行：两条路径二选一
+ *    - `vm`（默认）：编译产物 + 虚拟机（`engine/vm.ts`），内存可见性见 IR 的 `access` 标注；
+ *    - `legacy`（`useVm: false`）：旧的解释执行（`engine/evaluate.ts`），用于对拍与回退。
  * ③ 扫描末刷新输出映像：输出映像 → Y 区 / M 区；TON → T 区；推导被控对象状态
  * ④ 扫描计数：scanCount + 1，记录耗时与变化值
  *
- * 语义要点：NC 触点读取的是上一扫描末的输出映像，因此同一扫描内
+ * 编译失败（有 error 级诊断）或 VM 运行期抛异常时**不执行 VM**，自动回退旧引擎并
+ * 通过 `setEngineNoticeHandler` 发一次性提示，保证仿真永远可用（不白屏）。
+ *
+ * 语义要点：NC 触点读取的是 Q 区上一扫描末的输出映像，因此同一扫描内
  * 同时按下 X0 与 X1 时 Y0、Y1 可能同时亮一个扫描周期（教学点，非 bug）。
  */
 import type { LadderProject, ScanResult, SimSpeed, SimState, SimTimerRuntime } from '../types';
+import type { CompileError, CompileResult } from '../ir/types';
+import { compileProject } from '../compiler';
 import { parseAddress } from '../utils/address';
 import { evaluateRung } from './evaluate';
-import { buildInputImage, createMemory, padBits, INTERNAL_COUNT, OUTPUT_COUNT } from './memory';
+import { createMemory, buildInputImage, padBits, INTERNAL_COUNT, OUTPUT_COUNT } from './memory';
 import { derivePlant } from './plantModels';
+import { getEngineMode, type EngineMode } from './engineMode';
+import { prepareProgram, runVm, type VmProgram } from './vm';
+import type { TimerMemory } from './timers';
 
 /** 模拟时间步长（ms）：与墙钟解耦，速度只改扫描间隔 */
 export const SIM_STEP_MS = 100;
@@ -23,12 +33,123 @@ export function scanIntervalMs(speed: SimSpeed): number {
   return Math.max(8, Math.round(SIM_STEP_MS / speed));
 }
 
+/** 引擎回退提示的最小间隔（ms） */
+const NOTICE_COOLDOWN_MS = 3000;
+
 export interface ScanOptions {
   stepMs?: number;
   /** 适配器读到的输入映像（可选；缺省用本地 X 状态 + 强制表） */
   inputs?: boolean[];
   /** 强制表（仅 X / M 生效） */
   forced?: Record<string, boolean>;
+  /** 执行路径：true = VM（默认，跟随引擎模式开关），false = 旧解释执行（对拍 / 回退） */
+  useVm?: boolean;
+}
+
+export interface EngineNotice {
+  kind: 'compile-error' | 'vm-error';
+  message: string;
+  errors: CompileError[];
+  fingerprint: string;
+}
+
+/** 引擎诊断快照（设置页与自动验收读取，不参与扫描逻辑） */
+export interface EngineDiagnostics {
+  mode: EngineMode;
+  lastEngine: EngineMode;
+  fingerprint: string;
+  compileMs: number;
+  instrCount: number;
+  errors: CompileError[];
+  vmScans: number;
+  legacyScans: number;
+  lastError: string | null;
+}
+
+interface CompiledEntry {
+  project: LadderProject;
+  compile: CompileResult;
+  program: VmProgram | null;
+  compileMs: number;
+}
+
+let cache: CompiledEntry | null = null;
+let noticeHandler: ((notice: EngineNotice) => void) | null = null;
+/** 已提示过的错误签名（kind + 错误码集合）：同类问题只提示一次，避免编辑期刷屏 */
+const notifiedSignatures = new Set<string>();
+let lastNoticeAt = 0;
+let loggedFirstCompile = false;
+
+const diagnostics = {
+  lastEngine: 'legacy' as EngineMode,
+  vmScans: 0,
+  legacyScans: 0,
+  lastError: null as string | null,
+};
+
+/** 一次性提示回调：store 启动时注册（engine 不 import store，保持依赖方向） */
+export function setEngineNoticeHandler(handler: ((notice: EngineNotice) => void) | null): void {
+  noticeHandler = handler;
+}
+
+/**
+ * 一次性提示：同一"错误签名"（kind + 错误码集合）只提示一次，并加 3s 冷却，
+ * 避免编辑期每改一个元件就弹一条；诊断本身仍由规则面板持续展示。
+ */
+function notifyOnce(notice: EngineNotice): void {
+  const signature = `${notice.kind}:${notice.errors
+    .map((error) => error.code)
+    .sort()
+    .join(',')}`;
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (notifiedSignatures.has(signature) || now - lastNoticeAt < NOTICE_COOLDOWN_MS) return;
+  notifiedSignatures.add(signature);
+  lastNoticeAt = now;
+  diagnostics.lastError = notice.message;
+  console.warn(`[engine] ${notice.message}`);
+  noticeHandler?.(notice);
+}
+
+/**
+ * 取项目对应的编译产物：**按项目引用缓存**，一个项目版本只编译一次
+ * （项目编辑由 store 合并成新的 project 对象，等价于一次编辑一次编译，
+ * 不会随扫描反复编译）。若需要显式失效，传入新的项目对象即可。
+ */
+function compiledFor(project: LadderProject): CompiledEntry {
+  if (cache && cache.project === project) return cache;
+  const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const compile = compileProject(project);
+  const compileMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started;
+  const program = prepareProgram(compile);
+  cache = { project, compile, program, compileMs };
+  if (!loggedFirstCompile) {
+    loggedFirstCompile = true;
+    console.info(
+      `[engine] 编译缓存就绪：${compile.stats.rungCount} 梯级 / ${compile.stats.instrCount} 条指令 / ` +
+        `${compileMs.toFixed(2)}ms / 指纹 ${compile.fingerprint}`,
+    );
+  }
+  return cache;
+}
+
+/** 当前项目的编译产物（UI / 验收可直接读取，不触发额外编译） */
+export function getCompileResult(project: LadderProject): CompileResult {
+  return compiledFor(project).compile;
+}
+
+export function getEngineDiagnostics(): EngineDiagnostics {
+  const entry = cache;
+  return {
+    mode: getEngineMode(),
+    lastEngine: diagnostics.lastEngine,
+    fingerprint: entry?.compile.fingerprint ?? '',
+    compileMs: entry?.compileMs ?? 0,
+    instrCount: entry?.compile.stats.instrCount ?? 0,
+    errors: entry?.compile.errors ?? [],
+    vmScans: diagnostics.vmScans,
+    legacyScans: diagnostics.legacyScans,
+    lastError: diagnostics.lastError,
+  };
 }
 
 function areaIndex(address: string): { area: string; index: number } | null {
@@ -36,7 +157,7 @@ function areaIndex(address: string): { area: string; index: number } | null {
   return parsed ? { area: parsed.area, index: parsed.index } : null;
 }
 
-function toRuntimeTimers(project: LadderProject, memoryTimers: ReturnType<typeof createMemory>['timers']): SimTimerRuntime[] {
+function toRuntimeTimers(project: LadderProject, memoryTimers: Record<string, TimerMemory>): SimTimerRuntime[] {
   const timers: SimTimerRuntime[] = [];
   const seen = new Set<string>();
   project.rungs.forEach((rung) => {
@@ -65,7 +186,7 @@ function buildValues(
   inputs: boolean[],
   outputs: boolean[],
   internal: boolean[],
-  timers: ReturnType<typeof createMemory>['timers'],
+  timers: Record<string, TimerMemory>,
 ): Record<string, boolean | number> {
   const values: Record<string, boolean | number> = {};
   project.variables.forEach((variable) => {
@@ -102,17 +223,22 @@ function collectChanged(prev: SimState['values'], next: Record<string, boolean |
   return changed;
 }
 
-/** 执行一次完整扫描 */
-export function scanOnce(project: LadderProject, prev: SimState, options: ScanOptions = {}): ScanResult {
-  const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  const stepMs = options.stepMs ?? SIM_STEP_MS;
+/** 两条执行路径的共同产物 */
+interface EvalOutcome {
+  outputs: boolean[];
+  internal: boolean[];
+  timers: Record<string, TimerMemory>;
+  rungStates: Record<string, boolean>;
+  elementStates: Record<string, boolean>;
+}
 
-  // ① 读输入
-  const inputsBefore = padBits(prev.io.inputs, 18);
-  const forced = options.forced ?? prev.forced;
-  const inputs = buildInputImage(prev, forced, options.inputs);
-
-  // ② 逐梯级求值
+/** 旧解释执行：保持原有语义（M 区双缓冲），仅用于对拍与回退 */
+function evaluateLegacy(
+  project: LadderProject,
+  prev: SimState,
+  inputs: boolean[],
+  stepMs: number,
+): EvalOutcome {
   const memory = createMemory(project, prev, inputs);
   const rungStates: Record<string, boolean> = {};
   const elementStates: Record<string, boolean> = {};
@@ -130,14 +256,94 @@ export function scanOnce(project: LadderProject, prev: SimState, options: ScanOp
     Object.assign(elementStates, result.elementStates);
   });
 
+  return {
+    outputs: padBits(memory.writeOutputs, OUTPUT_COUNT),
+    internal: padBits(memory.writeInternal, INTERNAL_COUNT),
+    timers: memory.timers,
+    rungStates,
+    elementStates,
+  };
+}
+
+/** VM 路径的显示补全：已禁用梯级没有指令，元件状态统一 false */
+function completeElementStates(project: LadderProject, states: Record<string, boolean>): void {
+  project.rungs.forEach((rung) => {
+    rung.elements.forEach((element) => {
+      if (states[element.id] === undefined) states[element.id] = false;
+    });
+  });
+}
+
+/** 执行一次完整扫描 */
+export function scanOnce(project: LadderProject, prev: SimState, options: ScanOptions = {}): ScanResult {
+  const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const stepMs = options.stepMs ?? SIM_STEP_MS;
+
+  // ① 读输入
+  const inputsBefore = padBits(prev.io.inputs, 18);
+  const forced = options.forced ?? prev.forced;
+  const inputs = buildInputImage(prev, forced, options.inputs);
+
+  // ② 程序执行：VM 优先；编译失败 / 运行异常回退旧引擎
+  const useVm = options.useVm ?? getEngineMode() === 'vm';
+  let outcome: EvalOutcome | null = null;
+  let engine: EngineMode = 'legacy';
+
+  if (useVm) {
+    const entry = compiledFor(project);
+    if (!entry.program) {
+      notifyOnce({
+        kind: 'compile-error',
+        message: `编译未通过（${entry.compile.errors.length} 条错误），已回退旧执行引擎，仿真继续可用。`,
+        errors: entry.compile.errors,
+        fingerprint: entry.compile.fingerprint,
+      });
+    } else {
+      try {
+        const vm = runVm(entry.program, {
+          inputs,
+          prevOutputs: padBits(prev.io.outputs, OUTPUT_COUNT),
+          prevInternal: padBits(prev.io.internal, INTERNAL_COUNT),
+          prevTimers: prev.timers,
+          stepMs,
+        });
+        completeElementStates(project, vm.elementStates);
+        outcome = {
+          outputs: vm.outputs,
+          internal: vm.internal,
+          timers: vm.timers,
+          rungStates: vm.rungStates,
+          elementStates: vm.elementStates,
+        };
+        engine = 'vm';
+        diagnostics.vmScans += 1;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        notifyOnce({
+          kind: 'vm-error',
+          message: `VM 执行异常（${message}），本扫描已回退旧执行引擎。`,
+          errors: [],
+          fingerprint: entry.compile.fingerprint,
+        });
+      }
+    }
+  }
+
+  if (!outcome) {
+    outcome = evaluateLegacy(project, prev, inputs, stepMs);
+    engine = 'legacy';
+    diagnostics.legacyScans += 1;
+  }
+  diagnostics.lastEngine = engine;
+
   // ③ 扫描末刷新输出映像
   const io = {
     inputs,
-    outputs: padBits(memory.writeOutputs, OUTPUT_COUNT),
-    internal: padBits(memory.writeInternal, INTERNAL_COUNT),
+    outputs: outcome.outputs,
+    internal: outcome.internal,
   };
-  const timers = toRuntimeTimers(project, memory.timers);
-  const values = buildValues(project, io.inputs, io.outputs, io.internal, memory.timers);
+  const timers = toRuntimeTimers(project, outcome.timers);
+  const values = buildValues(project, io.inputs, io.outputs, io.internal, outcome.timers);
   const plant = derivePlant(prev.plant.scene, io, timers, prev.plant);
 
   // ④ 扫描计数
@@ -153,8 +359,8 @@ export function scanOnce(project: LadderProject, prev: SimState, options: ScanOp
     io,
     values,
     timers,
-    rungStates,
-    elementStates,
+    rungStates: outcome.rungStates,
+    elementStates: outcome.elementStates,
     activeRungId,
     plant,
     changed: collectChanged(prev.values, values),

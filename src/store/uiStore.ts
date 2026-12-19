@@ -3,6 +3,13 @@ import type { PlcMode } from '../types';
 import { LIMITS } from '../constants/limits';
 import { DEFAULT_ADDRESS_CONVENTION, type AddressConvention } from '../utils/address';
 import { readRaw, writeRaw } from '../utils/storage';
+import {
+  DEFAULT_ENGINE_MODE,
+  ENGINE_MODE_STORAGE_KEY,
+  isEngineMode,
+  setEngineMode,
+  type EngineMode,
+} from '../engine/engineMode';
 
 export type LayoutMode = 'desktop' | 'mobile';
 export type ThemeMode = 'light' | 'dark';
@@ -13,6 +20,12 @@ export type ToastTone = 'info' | 'success' | 'warning' | 'danger';
 
 /** 地址显示约定持久化 key（与项目数据分开，切换不影响工程内容） */
 const ADDRESS_CONVENTION_KEY = 'laddermind:address-convention:v1';
+
+/** 执行引擎默认走 VM；读取失败或非法值一律回落默认（不让异常配置影响仿真） */
+function loadEngineMode(): EngineMode {
+  const raw = readRaw(ENGINE_MODE_STORAGE_KEY);
+  return isEngineMode(raw) ? raw : DEFAULT_ENGINE_MODE;
+}
 
 function loadAddressConvention(): AddressConvention {
   const raw = readRaw(ADDRESS_CONVENTION_KEY);
@@ -33,6 +46,8 @@ export interface UIState {
   plcMode: PlcMode;
   /** 地址显示约定：默认 IEC（I/Q/M），可切换为老写法 X/Y */
   addressConvention: AddressConvention;
+  /** 执行引擎：默认 vm，可切回旧解释引擎（实验开关，设置页折叠区） */
+  engineMode: EngineMode;
   toasts: ToastItem[];
   templateMenuOpen: boolean;
 }
@@ -44,6 +59,7 @@ export type UIAction =
   | { type: 'ui/setMobileTab'; tab: MobileTab }
   | { type: 'ui/setPlcMode'; plcMode: PlcMode }
   | { type: 'ui/setAddressConvention'; convention: AddressConvention }
+  | { type: 'ui/setEngineMode'; mode: EngineMode }
   | { type: 'ui/pushToast'; toast: ToastItem }
   | { type: 'ui/dismissToast'; id: string }
   | { type: 'ui/setTemplateMenu'; open: boolean };
@@ -54,6 +70,10 @@ export const MOBILE_MODE_DEFAULT_TAB: Record<MobileMode, MobileTab> = {
   local: 'ladder',
 };
 
+const initialEngineMode = loadEngineMode();
+// 模块加载即把持久化选择写入引擎（引擎不读 localStorage，依赖方向保持 store → engine）
+setEngineMode(initialEngineMode);
+
 export const initialUIState: UIState = {
   layout: 'desktop',
   theme: 'light',
@@ -61,6 +81,7 @@ export const initialUIState: UIState = {
   mobileTab: 'remote',
   plcMode: 'mock',
   addressConvention: loadAddressConvention(),
+  engineMode: initialEngineMode,
   toasts: [],
   templateMenuOpen: false,
 };
@@ -68,6 +89,12 @@ export const initialUIState: UIState = {
 /** 切换地址约定并落盘（唯一写入口，避免 reducer 副作用） */
 export function persistAddressConvention(convention: AddressConvention): void {
   writeRaw(ADDRESS_CONVENTION_KEY, convention);
+}
+
+/** 切换执行引擎：落盘 + 写入运行时（reducer 不做副作用） */
+export function persistEngineMode(mode: EngineMode): void {
+  writeRaw(ENGINE_MODE_STORAGE_KEY, mode);
+  setEngineMode(mode);
 }
 
 export function uiReducer(state: UIState, action: UIAction): UIState {
@@ -90,6 +117,8 @@ export function uiReducer(state: UIState, action: UIAction): UIState {
       return action.convention === state.addressConvention
         ? state
         : { ...state, addressConvention: action.convention };
+    case 'ui/setEngineMode':
+      return action.mode === state.engineMode ? state : { ...state, engineMode: action.mode };
     case 'ui/pushToast': {
       const toasts = [...state.toasts, action.toast].slice(-LIMITS.maxToasts);
       return { ...state, toasts };

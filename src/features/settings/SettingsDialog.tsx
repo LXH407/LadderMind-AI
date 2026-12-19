@@ -6,9 +6,41 @@ import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import Button from '../../components/common/Button';
 import { adapterStore, cancelAdapterMode, closeSettings, confirmAdapterMode } from '../../store/adapterStore';
+import { switchEngineMode } from '../../store/actions';
 import { useStoreSelector } from '../../store/hooks';
+import { uiStore } from '../../store';
 import PlcSection from './PlcSection';
 import ProjectIoSection from './ProjectIoSection';
+
+/**
+ * 隐藏的实验开关：执行引擎 VM / 旧解释引擎。
+ * 折叠在「实验特性」里，不占主流程版面；默认 vm，选择持久化到 laddermind:engine:v1。
+ */
+function EngineExperimentSection() {
+  const mode = useStoreSelector(uiStore, (state) => state.engineMode);
+  return (
+    <details className="lm-settings__section lm-settings__subsection">
+      <summary className="lm-settings__hint" style={{ cursor: 'pointer' }}>
+        实验特性 · 执行引擎（默认 VM）
+      </summary>
+      <p className="lm-settings__hint">
+        默认按编译产物（IR）在虚拟机里执行；关闭后回退旧的解释引擎，用于对拍与排障。
+        编译失败或 VM 异常时引擎会自动回退旧引擎并提示一次，仿真不中断。
+      </p>
+      <label className="lm-field lm-field--check">
+        <input
+          type="checkbox"
+          checked={mode === 'vm'}
+          onChange={(event) => switchEngineMode(event.target.checked ? 'vm' : 'legacy')}
+        />
+        <span>使用 VM 执行（关闭 = 旧解释引擎）</span>
+      </label>
+      <p className="lm-settings__hint">
+        当前：<code>{mode === 'vm' ? 'vm' : 'legacy'}</code>　持久化键：<code>laddermind:engine:v1</code>
+      </p>
+    </details>
+  );
+}
 
 export function SettingsDialog() {
   const open = useStoreSelector(adapterStore, (state) => state.settingsOpen);
@@ -54,6 +86,7 @@ export function SettingsDialog() {
         <div className="lm-settings-card__body">
           <PlcSection />
           <ProjectIoSection />
+          <EngineExperimentSection />
           <section className="lm-settings__section" aria-labelledby="settings-deploy-title">
             <h4 id="settings-deploy-title">部署与 AI Key 风险</h4>
             <p className="lm-settings__hint">
