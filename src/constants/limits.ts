@@ -15,4 +15,6 @@ export const LIMITS = {
   /** TON 预设时间范围（ms） */
   minPresetMs: 10,
   maxPresetMs: 3600000,
+  /** 计数器预设值范围（DINT 语义，v1 限 16 位有符号上限） */
+  maxCounterPreset: 32767,
 } as const;

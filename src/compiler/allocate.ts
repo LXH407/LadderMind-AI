@@ -8,8 +8,8 @@
  *
  * 所有容量都来自 `utils/address.ADDRESS_RANGES`（单一来源），这里不写死 18 / 32。
  */
-import { ADDRESS_RANGES, formatAddress, type AddressConvention } from '../utils/address';
-import type { LadderProject, Variable } from '../types';
+import { ADDRESS_RANGES, WORD_AREA_RANGES, formatAddress, isWordArea, type AddressConvention } from '../utils/address';
+import type { LadderProject, Variable, WordArea } from '../types';
 import { bitsToBytes, resolveAddress } from '../ir/addressSpace';
 import type {
   AreaCode,
@@ -40,7 +40,7 @@ const TON_FIELDS: InstanceField[] = [
   { name: 'flags', offset: 8, bits: 8, typeId: 'WORD' },
 ];
 
-/** CTU 实例字段布局（v1 只分配不使用；C 区在编译期报 E9001） */
+/** 计数器实例字段布局（preset / current / flags；CTU / CTD / CTUD 共用） */
 const CTU_FIELDS: InstanceField[] = [
   { name: 'preset', offset: 0, bits: 32, typeId: 'DINT' },
   { name: 'current', offset: 4, bits: 32, typeId: 'DINT' },
@@ -49,6 +49,9 @@ const CTU_FIELDS: InstanceField[] = [
 
 /** 位区顺序固定：I → Q → M → R → S（与文档布局表一致） */
 const BIT_SECTION_ORDER: BitAreaCode[] = ['I', 'Q', 'M', 'R', 'S'];
+
+/** 字区顺序固定：IW → QW → MW（v1 独立字区，不复用位区字节） */
+const WORD_SECTION_ORDER: WordArea[] = ['IW', 'QW', 'MW'];
 
 /** R / S 是 IR 层保留区（项目模型暂无），按文档容量预留 */
 const RESERVED_BIT_CAPACITY: Partial<Record<BitAreaCode, number>> = { R: 128, S: 32 };
@@ -84,7 +87,11 @@ function bitVisibilityOf(area: BitAreaCode): MemSection['visibility'] {
 function typeOfVariable(variable: Variable | undefined, instanceFb?: string): TypeRef {
   if (instanceFb) return { kind: 'fb', fbTypeId: instanceFb };
   if (variable?.type === 'WORD') return { kind: 'elementary', id: 'WORD' };
+  if (variable?.type === 'INT') return { kind: 'elementary', id: 'INT' };
+  if (variable?.type === 'DINT') return { kind: 'elementary', id: 'DINT' };
+  if (variable?.type === 'REAL') return { kind: 'elementary', id: 'REAL' };
   if (variable?.type === 'TIMER') return { kind: 'fb', fbTypeId: 'TON' };
+  if (variable?.type === 'COUNTER') return { kind: 'fb', fbTypeId: 'CTU' };
   return TYPE_BOOL;
 }
 
@@ -101,11 +108,13 @@ export interface AllocationOptions {
 
 interface PendingSymbol {
   canonical: string;
-  area: BitAreaCode | 'T' | 'C';
+  area: BitAreaCode | 'T' | 'C' | WordArea;
   offset: number;
   variable?: Variable;
   declared: boolean;
   fbTypeId?: string;
+  /** 计数器常数预设值（CTUD 的 PV 由实例初值提供） */
+  counterPreset?: number;
 }
 
 /**
@@ -126,9 +135,17 @@ export function allocate(
     const resolved = resolveAddress(variable.address);
     if (!resolved) continue;
     const isInstance = resolved.ref.width === 'INSTANCE';
-    pending.set(variable.address, {
-      canonical: variable.address,
-      area: isInstance ? (resolved.ref.area as 'T' | 'C') : (resolved.ref.area as BitAreaCode),
+    const isWord = resolved.ref.width === 'WORD';
+    // C0.Q / C0.CV 是实例成员，共享 C0 的符号与实例槽
+    const canonical = resolved.canonical;
+    if (pending.has(canonical)) continue;
+    pending.set(canonical, {
+      canonical,
+      area: isInstance
+        ? (resolved.ref.area as 'T' | 'C')
+        : isWord
+          ? (resolved.ref.area as WordArea)
+          : (resolved.ref.area as BitAreaCode),
       offset: resolved.index,
       variable,
       declared: true,
@@ -138,7 +155,15 @@ export function allocate(
 
   // 2. 元件隐式引用（变量表未声明的地址）
   for (const [canonical, info] of typecheck.referenced) {
-    if (pending.has(canonical)) continue;
+    const existing = pending.get(canonical);
+    if (existing) {
+      // 变量表已声明：用元件信息补齐实例类型 / 计数器预设
+      if (info.variableArea === 'C') {
+        existing.fbTypeId = info.fbTypeId ?? existing.fbTypeId;
+        if (info.counterPreset !== undefined) existing.counterPreset = info.counterPreset;
+      }
+      continue;
+    }
     const variable = typecheck.variableByAddress.get(canonical);
     const isInstance = info.variableArea === 'T' || info.variableArea === 'C';
     pending.set(canonical, {
@@ -153,11 +178,24 @@ export function allocate(
       offset: info.index,
       variable,
       declared: false,
-      fbTypeId: isInstance ? (info.variableArea === 'T' ? 'TON' : 'CTU') : undefined,
+      fbTypeId: isInstance ? (info.fbTypeId ?? (info.variableArea === 'T' ? 'TON' : 'CTU')) : undefined,
+      counterPreset: info.variableArea === 'C' ? info.counterPreset : undefined,
     });
   }
 
-  // 3. 区段布局
+  // 3. 字区隐式引用（比较 / 运算块引用了变量表未声明的 MW0 等）
+  typecheck.wordReferences.forEach((info, canonical) => {
+    if (pending.has(canonical)) return;
+    pending.set(canonical, {
+      canonical,
+      area: info.area,
+      offset: info.index,
+      variable: typecheck.variableByAddress.get(canonical),
+      declared: false,
+    });
+  });
+
+  // 4. 区段布局
   const sections: MemSection[] = [];
   let cursor = 0;
   for (const area of BIT_SECTION_ORDER) {
@@ -184,9 +222,32 @@ export function allocate(
     cursor += byteLength;
   }
 
+  // 字区（v1 独立字区：每字 2 字节，与位区字节不重叠）
+  for (const area of WORD_SECTION_ORDER) {
+    const count = WORD_AREA_RANGES[area];
+    const byteLength = count * 2;
+    sections.push({
+      area,
+      width: 'WORD',
+      count,
+      used: 0,
+      baseByte: cursor,
+      byteLength,
+      visibility: area === 'IW' ? 'SCAN_HEAD_LATCH' : 'IMMEDIATE',
+      writable: area !== 'IW',
+      note:
+        area === 'IW'
+          ? '输入字：扫描头锁存，只读'
+          : area === 'QW'
+            ? '输出字：写本扫描映像，扫描末提交'
+            : '中间字：单映像，本扫描内立即可见',
+    });
+    cursor += byteLength;
+  }
+
   const instanceSpecs: Array<{ area: 'T' | 'C'; count: number; note: string }> = [
     { area: 'T', count: ADDRESS_RANGES.T, note: '定时器实例区（每实例 16B）' },
-    { area: 'C', count: ADDRESS_RANGES.C, note: '计数器实例区（v1 未启用语义）' },
+    { area: 'C', count: ADDRESS_RANGES.C, note: '计数器实例区（每实例 16B：preset / current / flags）' },
   ];
   for (const spec of instanceSpecs) {
     const byteLength = spec.count * INSTANCE_BYTES;
@@ -204,8 +265,8 @@ export function allocate(
     cursor += byteLength;
   }
 
-  // 4. 符号 + 实例槽（顺序固定：区序 → 序号，保证产物稳定）
-  const areaOrder: AreaCode[] = ['I', 'Q', 'M', 'R', 'S', 'T', 'C', 'FB', 'L'];
+  // 5. 符号 + 实例槽（顺序固定：区序 → 序号，保证产物稳定）
+  const areaOrder: AreaCode[] = ['I', 'Q', 'M', 'R', 'S', 'IW', 'QW', 'MW', 'T', 'C', 'FB', 'L'];
   const sorted = [...pending.values()].sort((left, right) => {
     const areaDiff = areaOrder.indexOf(left.area) - areaOrder.indexOf(right.area);
     return areaDiff !== 0 ? areaDiff : left.offset - right.offset;
@@ -245,6 +306,7 @@ export function allocate(
         sizeBytes: INSTANCE_BYTES,
         fbTypeId,
         fields: fbTypeId === 'TON' ? TON_FIELDS : CTU_FIELDS,
+        initial: entry.area === 'C' ? entry.counterPreset : undefined,
       });
       const symbol: MemSymbol = {
         symbolId: entry.canonical,
@@ -264,7 +326,11 @@ export function allocate(
       continue;
     }
 
-    const type = typeOfVariable(entry.variable);
+    const type: TypeRef = isWordArea(entry.area)
+      ? entry.variable
+        ? typeOfVariable(entry.variable)
+        : { kind: 'elementary', id: 'DINT' }
+      : typeOfVariable(entry.variable);
     const symbol: MemSymbol = {
       symbolId: entry.canonical,
       displayName: formatAddress(entry.canonical, convention),
@@ -328,7 +394,28 @@ export function allocate(
       read: 'IMMEDIATE',
       write: 'IMMEDIATE',
       writable: false,
-      note: '实例区已分配，但 v1 未实现计数语义（使用即报 E9001）',
+      note: '计数器实例区：CTU / CTD / CTUD 写实例，CV 与完成位可直接监视',
+    },
+    {
+      area: 'IW',
+      read: 'SCAN_HEAD_LATCH',
+      write: 'FORBIDDEN',
+      writable: false,
+      note: '输入字：扫描头锁存，程序只读（写入报 E3014）',
+    },
+    {
+      area: 'QW',
+      read: 'PREV_SCAN_COMMIT',
+      write: 'SCAN_END_COMMIT',
+      writable: true,
+      note: '输出字：读上一扫描末映像，写本扫描映像并在扫描末提交',
+    },
+    {
+      area: 'MW',
+      read: 'IMMEDIATE',
+      write: 'IMMEDIATE',
+      writable: true,
+      note: '中间字：单映像，前一条指令写、后一条指令读到新值',
     },
     {
       area: 'L',

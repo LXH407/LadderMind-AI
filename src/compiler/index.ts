@@ -46,8 +46,9 @@ function failed(
   errors: CompileError[],
   rungCount: number,
   timerInstances: number,
+  counterInstances = 0,
 ): CompileResult {
-  const stats: CompileStats = { rungCount, instrCount: 0, tempSlots: 0, timerInstances };
+  const stats: CompileStats = { rungCount, instrCount: 0, tempSlots: 0, timerInstances, counterInstances };
   return {
     listing: EMPTY_LISTING,
     memoryMap: EMPTY_MEMORY_MAP,
@@ -71,23 +72,33 @@ export function compileProject(project: LadderProject, options: CompileOptions =
     (count, rung) => count + rung.elements.filter((element) => element.kind === 'TON').length,
     0,
   );
+  const counterInstanceCount = project.rungs.reduce(
+    (count, rung) =>
+      count + rung.elements.filter((element) => element.kind === 'CTU' || element.kind === 'CTD' || element.kind === 'CTUD').length,
+    0,
+  );
 
   // ②③ 语义 + 类型
   const typecheck = typecheckProject(project);
   if (hasErrors(typecheck.errors)) {
-    return failed(typecheck.errors, project.rungs.length, timerInstanceCount);
+    return failed(typecheck.errors, project.rungs.length, timerInstanceCount, counterInstanceCount);
   }
 
   // ④ 内存布局
   const allocation = allocate(project, typecheck, { convention });
   if (hasErrors(allocation.errors)) {
-    return failed([...typecheck.errors, ...allocation.errors], project.rungs.length, timerInstanceCount);
+    return failed([...typecheck.errors, ...allocation.errors], project.rungs.length, timerInstanceCount, counterInstanceCount);
   }
 
   // ⑤ 降级到 IR
   const lowered = lowerProject(project, allocation, typecheck, { convention });
   if (hasErrors(lowered.errors)) {
-    return failed([...typecheck.errors, ...allocation.errors, ...lowered.errors], project.rungs.length, timerInstanceCount);
+    return failed(
+      [...typecheck.errors, ...allocation.errors, ...lowered.errors],
+      project.rungs.length,
+      timerInstanceCount,
+      counterInstanceCount,
+    );
   }
 
   if (lowered.instrCount > MAX_INSTRUCTIONS) {
@@ -96,7 +107,7 @@ export function compileProject(project: LadderProject, options: CompileOptions =
       severity: 'error',
       message: `指令数 ${lowered.instrCount} 超过上限 ${MAX_INSTRUCTIONS}。请拆分程序。`,
     };
-    return failed([...typecheck.errors, ...allocation.errors, error], project.rungs.length, timerInstanceCount);
+    return failed([...typecheck.errors, ...allocation.errors, error], project.rungs.length, timerInstanceCount, counterInstanceCount);
   }
 
   if (lowered.tempSlots > MAX_TEMP_SLOTS) {
@@ -105,7 +116,7 @@ export function compileProject(project: LadderProject, options: CompileOptions =
       severity: 'error',
       message: `临时变量区需要 ${lowered.tempSlots} 个槽位，超过上限 ${MAX_TEMP_SLOTS}。请减少嵌套调用或拆分梯级。`,
     };
-    return failed([...typecheck.errors, ...allocation.errors, error], project.rungs.length, timerInstanceCount);
+    return failed([...typecheck.errors, ...allocation.errors, error], project.rungs.length, timerInstanceCount, counterInstanceCount);
   }
 
   // ⑧ 发射
@@ -140,6 +151,7 @@ export function compileProject(project: LadderProject, options: CompileOptions =
       instrCount: lowered.instrCount,
       tempSlots: lowered.tempSlots,
       timerInstances: memoryMap.instances.filter((instance) => instance.area === 'T').length,
+      counterInstances: memoryMap.instances.filter((instance) => instance.area === 'C').length,
     },
   };
 }

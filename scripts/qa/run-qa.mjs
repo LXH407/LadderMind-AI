@@ -1025,7 +1025,7 @@ async function main() {
     await page.setViewport({ width: 1366, height: 768, deviceScaleFactor: 1 });
     await sleep(250);
 
-    // F1：四个示例场景切换 → 四区刷新
+    // F1：全部示例场景切换 → 四区刷新
     const templateResults = [];
     const menuButtonOk = await clickByText(page, '.lm-topbar__right button', '示例场景', 'contains');
     let templateNames = [];
@@ -1064,8 +1064,8 @@ async function main() {
     record({
       id: 'QA-F1',
       group: '功能冒烟',
-      title: '切换四个示例场景 → 梯形图/仿真/Copilot/变量表同步刷新',
-      status: templateResults.length === 4 && templateFailures.length === 0 ? 'PASS' : 'FAIL',
+      title: '切换全部示例场景 → 梯形图/仿真/Copilot/变量表同步刷新',
+      status: templateResults.length >= 4 && templateFailures.length === 0 ? 'PASS' : 'FAIL',
       severity: 'critical',
       detail:
         templateResults.length === 0

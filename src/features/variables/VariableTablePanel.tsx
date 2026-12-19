@@ -4,8 +4,7 @@ import Button from '../../components/common/Button';
 import SearchInput from '../../components/common/SearchInput';
 import Panel from '../../components/layout/Panel';
 import type { VariableArea } from '../../types';
-import { AREA_LABELS } from '../../constants/addresses';
-import { useAddressConvention, useAreaLetter } from '../../hooks/useAddressDisplay';
+import { useAddressConvention } from '../../hooks/useAddressDisplay';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { blindBoxStore, noteArea, noteObserve } from '../../store/blindBoxStore';
 import { useStoreSelector } from '../../store/hooks';
@@ -15,7 +14,17 @@ import { simStore } from '../../store/simStore';
 import { formatAddress, normalizeAddress } from '../../utils/address';
 import VariableTable from './VariableTable';
 
-const AREA_FILTERS: Array<VariableArea | 'all'> = ['all', 'X', 'Y', 'M', 'T'];
+type AreaFilter = VariableArea | 'all' | 'WORD';
+
+const AREA_FILTERS: Array<{ key: AreaFilter; label: string }> = [
+  { key: 'all', label: '全部' },
+  { key: 'X', label: 'I 输入' },
+  { key: 'Y', label: 'Q 输出' },
+  { key: 'M', label: 'M 中间' },
+  { key: 'T', label: 'T 定时' },
+  { key: 'C', label: 'C 计数' },
+  { key: 'WORD', label: '字区' },
+];
 
 /** 底部通栏：变量表（搜索 / 筛选 / 值变化闪烁 / 来源与远程状态） */
 export function VariableTablePanel() {
@@ -23,12 +32,11 @@ export function VariableTablePanel() {
   const sim = useStoreSelector(simStore, (state) => state);
   const isMobile = useMediaQuery('(max-width: 899px)');
   const convention = useAddressConvention();
-  const areaLetter = useAreaLetter();
   const blindBoxActive = useStoreSelector(blindBoxStore, (state) =>
     Boolean(state.session && (state.session.status === 'active' || state.session.status === 'suspended')),
   );
   const [query, setQuery] = useState('');
-  const [area, setArea] = useState<VariableArea | 'all'>('all');
+  const [area, setArea] = useState<AreaFilter>('all');
   const [onlyForced, setOnlyForced] = useState(false);
 
   const rows = useMemo(() => selectVariableRows(project, sim), [project, sim]);
@@ -36,7 +44,10 @@ export function VariableTablePanel() {
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     return rows.filter((row) => {
-      if (area !== 'all' && row.variable.area !== area) return false;
+      const variableArea = row.variable.area;
+      const isWord = variableArea === 'IW' || variableArea === 'QW' || variableArea === 'MW';
+      if (area === 'WORD' && !isWord) return false;
+      if (area !== 'all' && area !== 'WORD' && variableArea !== area) return false;
       if (onlyForced && !row.forced) return false;
       if (!keyword) return true;
       const haystack = `${row.variable.address} ${formatAddress(row.variable.address, convention)} ${row.variable.name} ${
@@ -85,16 +96,16 @@ export function VariableTablePanel() {
           <div className="lm-vars__filters" role="group" aria-label="按地址区筛选">
             {AREA_FILTERS.map((item) => (
               <button
-                key={item}
+                key={item.key}
                 type="button"
-                className={`lm-filter-btn${area === item ? ' is-active' : ''}`}
-                aria-pressed={area === item}
+                className={`lm-filter-btn${area === item.key ? ' is-active' : ''}`}
+                aria-pressed={area === item.key}
                 onClick={() => {
-                  setArea(item);
-                  if (blindBoxActive && item !== 'all') noteArea(item);
+                  setArea(item.key);
+                  if (blindBoxActive && item.key !== 'all' && item.key !== 'WORD') noteArea(item.key);
                 }}
               >
-                {item === 'all' ? '全部' : `${areaLetter(item)} ${AREA_LABELS[item]}`}
+                {item.label}
               </button>
             ))}
           </div>

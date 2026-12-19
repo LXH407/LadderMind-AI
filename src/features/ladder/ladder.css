@@ -668,6 +668,16 @@
     height: 44px;
   }
 
+  /* copilot.css 的 .lm-field > input 特异性更高，这里显式覆盖，保证属性面板在手机端 44px */
+  .lm-field > .lm-field__control {
+    height: 44px;
+    min-height: 44px;
+  }
+
+  .lm-inspector__foot .lm-chip {
+    min-height: 44px;
+  }
+
   .lm-chip--tiny {
     min-height: 44px;
   }

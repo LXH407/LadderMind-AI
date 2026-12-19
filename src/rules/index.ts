@@ -4,6 +4,8 @@
  * runRules 主流程无需修改。
  */
 import type { RuleDefinition } from '../types';
+import { compareTypeMismatchRule } from './compareTypeMismatch';
+import { counterNotResetRule } from './counterNotReset';
 import { deadLogicRule } from './deadLogic';
 import { doubleCoilRule } from './doubleCoil';
 import { duplicateAddressRule } from './duplicateAddress';
@@ -12,8 +14,9 @@ import { registerRule } from './registry';
 import { timerNotResetRule } from './timerNotReset';
 import { typeMismatchRule } from './typeMismatch';
 import { undefinedAddressRule } from './undefinedAddress';
+import { wordAddressRule } from './wordAddress';
 
-/** 内置 7 条确定性规则 */
+/** 内置 10 条确定性规则 */
 export const BUILTIN_RULES: RuleDefinition[] = [
   doubleCoilRule,
   missingInterlockRule,
@@ -22,6 +25,9 @@ export const BUILTIN_RULES: RuleDefinition[] = [
   timerNotResetRule,
   typeMismatchRule,
   deadLogicRule,
+  counterNotResetRule,
+  compareTypeMismatchRule,
+  wordAddressRule,
 ];
 
 let registered = false;
@@ -46,3 +52,6 @@ export { missingInterlockRule } from './missingInterlock';
 export { timerNotResetRule } from './timerNotReset';
 export { typeMismatchRule } from './typeMismatch';
 export { undefinedAddressRule } from './undefinedAddress';
+export { counterNotResetRule } from './counterNotReset';
+export { compareTypeMismatchRule } from './compareTypeMismatch';
+export { wordAddressRule } from './wordAddress';

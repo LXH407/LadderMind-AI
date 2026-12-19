@@ -30,6 +30,29 @@ export interface SimTimerRuntime {
   timing: boolean;
 }
 
+/** 计数器运行时快照（CTU / CTD / CTUD） */
+export interface SimCounterRuntime {
+  address: string;
+  /** 关联元件 id，用于在梯形图上标记计数中的计数器 */
+  elementId: string;
+  /** 预设值（PV） */
+  preset: number;
+  /** 当前值（CV） */
+  current: number;
+  /** 完成位（Q） */
+  done: boolean;
+  /** 上一扫描的计数输入电平（跨扫描上升沿检测；UI 不展示） */
+  lastCU?: boolean;
+  lastCD?: boolean;
+}
+
+/** 字区映像（v1 独立字区：MW 32 字、IW/QW 各 8 字） */
+export interface WordImages {
+  IW: number[];
+  QW: number[];
+  MW: number[];
+}
+
 /** I/O 映像快照：长度固定，便于指示灯网格渲染 */
 export interface IOSnapshot {
   /** X0..X17 */
@@ -81,6 +104,10 @@ export interface SimState {
   forced: Record<string, boolean>;
   /** 定时器运行时（按项目中的 TON 元件顺序） */
   timers: SimTimerRuntime[];
+  /** 计数器运行时（按项目中的 CTU/CTD/CTUD 元件顺序） */
+  counters: SimCounterRuntime[];
+  /** 字区映像（MW / IW / QW） */
+  words: WordImages;
   /** 梯级通断结果：rungId → 是否导电 */
   rungStates: Record<string, boolean>;
   /** 元件得电：elementId → 是否得电 */
@@ -107,6 +134,8 @@ export interface ScanResult {
   io: IOSnapshot;
   values: Record<string, boolean | number>;
   timers: SimTimerRuntime[];
+  counters: SimCounterRuntime[];
+  words: WordImages;
   rungStates: Record<string, boolean>;
   elementStates: Record<string, boolean>;
   activeRungId: string | null;

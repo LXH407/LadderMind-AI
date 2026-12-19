@@ -17,8 +17,8 @@ export const BITS_PER_BYTE = 8;
 /** 1 字 = 16 位（PLC 字区） */
 export const BITS_PER_WORD = 16;
 
-/** 项目内部区 → IR 位区语义名 */
-const BIT_AREA_OF_VARIABLE: Record<Exclude<VariableArea, 'T' | 'C'>, BitAreaCode> = {
+/** 项目内部区 → IR 位区语义名（字区 / 实例区不在表内） */
+const BIT_AREA_OF_VARIABLE: Partial<Record<VariableArea, BitAreaCode>> = {
   X: 'I',
   Y: 'Q',
   M: 'M',
@@ -81,10 +81,12 @@ export function bitsToBytes(bits: number): number {
 
 export interface ResolvedAddress {
   ref: AddressRef;
-  /** 项目规范地址（X0 / Y3 / M12 / T0 / C1），用于回查变量表 */
+  /** 项目规范地址（X0 / Y3 / M12 / T0 / C1 / MW0），用于回查变量表；C0.Q 回查 C0 */
   canonical: string;
   variableArea: VariableArea;
   index: number;
+  /** 计数器成员：C0.Q / C0.CV */
+  member?: 'Q' | 'CV';
 }
 
 /**
@@ -94,18 +96,26 @@ export interface ResolvedAddress {
 export function resolveAddress(raw: string): ResolvedAddress | null {
   const parsed = parseAddress(raw);
   if (!parsed) return null;
-  const canonical = `${parsed.area}${parsed.index}`;
-  if (parsed.area === 'T' || parsed.area === 'C') {
+  if (parsed.area === 'IW' || parsed.area === 'QW' || parsed.area === 'MW') {
     return {
-      ref: { area: parsed.area, offset: parsed.index, width: 'INSTANCE' },
-      canonical,
+      ref: { area: parsed.area, offset: parsed.index, width: 'WORD' },
+      canonical: `${parsed.area}${parsed.index}`,
       variableArea: parsed.area,
       index: parsed.index,
     };
   }
+  if (parsed.area === 'T' || parsed.area === 'C') {
+    return {
+      ref: { area: parsed.area, offset: parsed.index, width: 'INSTANCE' },
+      canonical: `${parsed.area}${parsed.index}`,
+      variableArea: parsed.area,
+      index: parsed.index,
+      member: parsed.member,
+    };
+  }
   return {
-    ref: { area: BIT_AREA_OF_VARIABLE[parsed.area], offset: parsed.index, width: 'BIT' },
-    canonical,
+    ref: { area: BIT_AREA_OF_VARIABLE[parsed.area]!, offset: parsed.index, width: 'BIT' },
+    canonical: `${parsed.area}${parsed.index}`,
     variableArea: parsed.area,
     index: parsed.index,
   };
@@ -114,6 +124,7 @@ export function resolveAddress(raw: string): ResolvedAddress | null {
 /** IR 地址 → 项目规范地址（I→X、Q→Y）；字区/帧区/保留区不在项目模型内 */
 export function canonicalOf(ref: AddressRef): string | null {
   if (isInstanceArea(ref.area)) return `${ref.area}${ref.offset}`;
+  if (ref.area === 'IW' || ref.area === 'QW' || ref.area === 'MW') return `${ref.area}${ref.offset}`;
   if (ref.area === 'I' || ref.area === 'Q' || ref.area === 'M') {
     return `${VARIABLE_AREA_OF_BIT[ref.area]}${ref.offset}`;
   }

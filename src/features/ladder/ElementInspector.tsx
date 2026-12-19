@@ -1,5 +1,11 @@
 import { useEffect, useState } from 'react';
-import type { ElementKind, LadderElement, Rung } from '../../types';
+import type {
+  CompareOperator,
+  ElementKind,
+  LadderElement,
+  MathOperator,
+  Rung,
+} from '../../types';
 import {
   DEFAULT_ELEMENT_ADDRESS,
   ELEMENT_KIND_LABELS,
@@ -11,11 +17,34 @@ import { joinElementBranch } from '../../store/actions';
 import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
 import { simStore } from '../../store/simStore';
-import { validateElementAddress } from '../../utils/address';
+import {
+  COMPARE_OPERATORS,
+  COMPARE_OPERATOR_LABELS,
+  MATH_OPERATORS,
+  MATH_OPERATOR_LABELS,
+  validateElementAddress,
+  validateWordOperand,
+  type WordOperandParsed,
+} from '../../utils/address';
 import { formatValue } from '../../utils/format';
 import { formatDuration } from '../../utils/time';
 
-const KINDS: ElementKind[] = ['NO', 'NC', 'COIL', 'SET', 'RESET', 'TON', 'INTERLOCK'];
+const KINDS: ElementKind[] = [
+  'NO',
+  'NC',
+  'COIL',
+  'SET',
+  'RESET',
+  'TON',
+  'CTU',
+  'CTD',
+  'CTUD',
+  'CMP',
+  'MATH',
+  'INTERLOCK',
+];
+
+const COUNTER_KINDS: ElementKind[] = ['CTU', 'CTD', 'CTUD'];
 
 interface ElementInspectorProps {
   rung: Rung;
@@ -24,10 +53,11 @@ interface ElementInspectorProps {
   onClose: () => void;
 }
 
-/** 元件检查器：地址 / 种类 / TON 预设 / 互锁 / 并联 / 顺序 / 删除 */
+/** 元件检查器：地址 / 种类 / TON 预设 / 计数器 / 比较 / 运算 / 互锁 / 并联 / 顺序 / 删除 */
 export function ElementInspector({ rung, element, locked, onClose }: ElementInspectorProps) {
   const project = useStoreSelector(projectStore, (state) => state.project);
   const values = useStoreSelector(simStore, (state) => state.values);
+  const counters = useStoreSelector(simStore, (state) => state.counters);
   const convention = useAddressConvention();
   const format = useFormatAddress();
   const placeholder = useAddressPlaceholder();
@@ -37,20 +67,64 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
     element.interlock?.targetAddress ? format(element.interlock.targetAddress) : '',
   );
   const [interlockNote, setInterlockNote] = useState(element.interlock?.note ?? '互锁标注');
+  const [counterPreset, setCounterPreset] = useState(
+    String(element.counter?.preset ?? 10),
+  );
+  const [counterReset, setCounterReset] = useState(
+    element.counter?.reset ? format(element.counter.reset) : '',
+  );
+  const [compareOp, setCompareOp] = useState<CompareOperator>(element.compare?.op ?? '>=');
+  const [compareLeft, setCompareLeft] = useState(element.compare?.left ?? 'MW0');
+  const [compareRight, setCompareRight] = useState(element.compare?.right ?? '10');
+  const [mathOp, setMathOp] = useState<MathOperator>(element.math?.op ?? 'ADD');
+  const [mathDst, setMathDst] = useState(element.math?.dst ?? 'MW1');
+  const [mathA, setMathA] = useState(element.math?.a ?? 'MW0');
+  const [mathB, setMathB] = useState(element.math?.b ?? '1');
 
   useEffect(() => {
     setAddress(element.address ? format(element.address) : '');
     setPreset(String(element.presetMs ?? 3000));
     setInterlockTarget(element.interlock?.targetAddress ? format(element.interlock.targetAddress) : '');
     setInterlockNote(element.interlock?.note ?? '互锁标注');
-  }, [element.id, element.address, element.presetMs, element.interlock?.targetAddress, element.interlock?.note, format]);
+    setCounterPreset(String(element.counter?.preset ?? 10));
+    setCounterReset(element.counter?.reset ? format(element.counter.reset) : '');
+    setCompareOp(element.compare?.op ?? '>=');
+    setCompareLeft(element.compare?.left ?? 'MW0');
+    setCompareRight(element.compare?.right ?? '10');
+    setMathOp(element.math?.op ?? 'ADD');
+    setMathDst(element.math?.dst ?? 'MW1');
+    setMathA(element.math?.a ?? 'MW0');
+    setMathB(element.math?.b ?? '1');
+  }, [
+    element.id,
+    element.address,
+    element.presetMs,
+    element.interlock?.targetAddress,
+    element.interlock?.note,
+    element.counter?.preset,
+    element.counter?.reset,
+    element.compare?.op,
+    element.compare?.left,
+    element.compare?.right,
+    element.math?.op,
+    element.math?.dst,
+    element.math?.a,
+    element.math?.b,
+    format,
+  ]);
 
+  const isInterlock = element.kind === 'INTERLOCK';
+  const interlockCheck = validateElementAddress('NO', interlockTarget, convention);
+  const isCounter = COUNTER_KINDS.includes(element.kind);
+  const isCompare = element.kind === 'CMP';
+  const isMath = element.kind === 'MATH';
   const check = validateElementAddress(element.kind, address, convention);
   const variable = project.variables.find((item) => item.address === element.address.toUpperCase());
   const elementIndex = rung.elements.findIndex((item) => item.id === element.id);
-  const isContact = element.kind === 'NO' || element.kind === 'NC';
+  const isContact = element.kind === 'NO' || element.kind === 'NC' || element.kind === 'CMP';
   const previous = rung.elements[elementIndex - 1];
-  const previousIsContact = previous?.kind === 'NO' || previous?.kind === 'NC';
+  const previousIsContact =
+    previous?.kind === 'NO' || previous?.kind === 'NC' || previous?.kind === 'CMP';
   const canParallel = elementIndex > 0 && isContact && previousIsContact && !locked;
   const canJoinBranch = canParallel && Boolean(previous?.parallelGroup);
 
@@ -71,17 +145,103 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
     dispatchUpdate({ presetMs: clamped });
   };
 
-  const isInterlock = element.kind === 'INTERLOCK';
-  const interlockCheck = validateElementAddress('NO', interlockTarget, convention);
+  /* ---------------- 计数器 ---------------- */
+  const counterPresetNumber = Number(counterPreset);
+  const presetIsNumber = /^[+-]?\d+$/.test(counterPreset.trim());
+  const presetCheck: { ok: boolean; error?: string; parsed?: WordOperandParsed } = presetIsNumber
+    ? Number.isInteger(counterPresetNumber) &&
+      counterPresetNumber >= 0 &&
+      counterPresetNumber <= LIMITS.maxCounterPreset
+      ? { ok: true }
+      : {
+          ok: false,
+          error: `预设值需要 0 ~ ${LIMITS.maxCounterPreset} 的整数，当前「${counterPreset}」超出范围`,
+        }
+    : validateWordOperand(counterPreset, { allowConst: true, allowCounterCv: false });
+  const resetCheck = counterReset.trim()
+    ? validateElementAddress('NO', counterReset, convention)
+    : ({ ok: true, normalized: '', display: '' } as const);
+  const counterRuntime = counters.find((item) => item.address === element.address);
+
+  const commitCounter = (patch: { preset?: number | string; reset?: string }) => {
+    const next = {
+      preset: element.counter?.preset ?? 10,
+      reset: element.counter?.reset ?? '',
+      ...patch,
+    };
+    dispatchUpdate({ counter: next });
+  };
+
+  const commitCounterPreset = () => {
+    if (!presetCheck.ok) return;
+    if (presetIsNumber) {
+      setCounterPreset(String(counterPresetNumber));
+      commitCounter({ preset: counterPresetNumber });
+    } else {
+      const normalized = (presetCheck.parsed?.normalized ?? counterPreset).toUpperCase();
+      setCounterPreset(normalized);
+      commitCounter({ preset: normalized });
+    }
+  };
+
+  const commitCounterReset = () => {
+    if (!counterReset.trim()) {
+      setCounterReset('');
+      commitCounter({ reset: '' });
+      return;
+    }
+    if (!resetCheck.ok) return;
+    setCounterReset(format(resetCheck.normalized));
+    commitCounter({ reset: resetCheck.normalized });
+  };
+
+  /* ---------------- 比较触点 ---------------- */
+  const compareLeftCheck = validateWordOperand(compareLeft, { allowConst: true });
+  const compareRightCheck = validateWordOperand(compareRight, { allowConst: true });
+
+  const commitCompare = (patch: Partial<{ op: CompareOperator; left: string; right: string }>) => {
+    const next = {
+      op: element.compare?.op ?? compareOp,
+      left: element.compare?.left ?? compareLeft,
+      right: element.compare?.right ?? compareRight,
+      ...patch,
+    };
+    dispatchUpdate({ compare: next });
+  };
+
+  /* ---------------- 运算块 ---------------- */
+  const mathDstCheck = validateWordOperand(mathDst, {
+    allowConst: false,
+    writable: true,
+    allowCounterCv: false,
+  });
+  const mathACheck = validateWordOperand(mathA, { allowConst: true });
+  const mathBCheck = validateWordOperand(mathB, { allowConst: true });
+
+  const commitMath = (patch: Partial<{ op: MathOperator; dst: string; a: string; b: string }>) => {
+    const next = {
+      op: element.math?.op ?? mathOp,
+      dst: element.math?.dst ?? mathDst,
+      a: element.math?.a ?? mathA,
+      b: element.math?.b ?? mathB,
+      ...patch,
+    };
+    dispatchUpdate({ math: next });
+  };
+
+  const title = isInterlock
+    ? `互锁 ${element.interlock?.targetAddress ? format(element.interlock.targetAddress) : ''}`
+    : isCompare
+      ? `${compareLeft} ${compareOp} ${compareRight}`
+      : isMath
+        ? `${mathDst} := ${mathA}${mathOp === 'MOV' ? '' : ` ${mathOp} ${mathB}`}`
+        : format(element.address);
 
   return (
     <section className="lm-inspector" aria-label="元件属性">
       <header className="lm-inspector__head">
         <span className="lm-inspector__title">
-          {ELEMENT_KIND_LABELS[element.kind]}{' '}
-          {isInterlock
-            ? `互锁 ${element.interlock?.targetAddress ? format(element.interlock.targetAddress) : ''}`
-            : format(element.address)}
+          {ELEMENT_KIND_LABELS[element.kind]} {title}
         </span>
         {variable ? <span className="lm-inspector__name">{variable.name}</span> : null}
         <button type="button" className="lm-inspector__close" aria-label="关闭元件属性" onClick={onClose}>
@@ -107,6 +267,17 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
                   kind === 'INTERLOCK'
                     ? element.interlock ?? { targetAddress: 'Y1', note: '互锁标注' }
                     : element.interlock,
+                counter: COUNTER_KINDS.includes(kind)
+                  ? element.counter ?? { preset: 10, reset: '' }
+                  : element.counter,
+                compare:
+                  kind === 'CMP'
+                    ? element.compare ?? { op: '>=', left: 'MW0', right: '10' }
+                    : element.compare,
+                math:
+                  kind === 'MATH'
+                    ? element.math ?? { op: 'ADD', dst: 'MW1', a: 'MW0', b: '1' }
+                    : element.math,
               });
             }}
           >
@@ -156,6 +327,143 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
               />
             </label>
           </>
+        ) : isCompare ? (
+          <>
+            <label className="lm-field">
+              <span className="lm-field__label">比较运算符</span>
+              <select
+                className="lm-field__control"
+                value={compareOp}
+                disabled={locked}
+                onChange={(event) => {
+                  const op = event.target.value as CompareOperator;
+                  setCompareOp(op);
+                  commitCompare({ op });
+                }}
+              >
+                {COMPARE_OPERATORS.map((op) => (
+                  <option key={op} value={op}>
+                    {COMPARE_OPERATOR_LABELS[op]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="lm-field">
+              <span className="lm-field__label">左操作数</span>
+              <input
+                className={`lm-field__control lm-field__control--mono${compareLeftCheck.ok ? '' : ' is-invalid'}`}
+                value={compareLeft}
+                disabled={locked}
+                placeholder="MW0"
+                onChange={(event) => setCompareLeft(event.target.value)}
+                onBlur={() => {
+                  if (!compareLeftCheck.ok) return;
+                  const normalized = compareLeftCheck.parsed?.normalized ?? compareLeft;
+                  setCompareLeft(normalized);
+                  commitCompare({ left: normalized });
+                }}
+              />
+              {compareLeftCheck.ok ? null : <span className="lm-field__error">{compareLeftCheck.error}</span>}
+            </label>
+            <label className="lm-field">
+              <span className="lm-field__label">右操作数</span>
+              <input
+                className={`lm-field__control lm-field__control--mono${compareRightCheck.ok ? '' : ' is-invalid'}`}
+                value={compareRight}
+                disabled={locked}
+                placeholder="10"
+                onChange={(event) => setCompareRight(event.target.value)}
+                onBlur={() => {
+                  if (!compareRightCheck.ok) return;
+                  const normalized = compareRightCheck.parsed?.normalized ?? compareRight;
+                  setCompareRight(normalized);
+                  commitCompare({ right: normalized });
+                }}
+              />
+              {compareRightCheck.ok ? null : <span className="lm-field__error">{compareRightCheck.error}</span>}
+            </label>
+          </>
+        ) : isMath ? (
+          <>
+            <label className="lm-field">
+              <span className="lm-field__label">运算符</span>
+              <select
+                className="lm-field__control"
+                value={mathOp}
+                disabled={locked}
+                onChange={(event) => {
+                  const op = event.target.value as MathOperator;
+                  setMathOp(op);
+                  commitMath({ op });
+                }}
+              >
+                {MATH_OPERATORS.map((op) => (
+                  <option key={op} value={op}>
+                    {MATH_OPERATOR_LABELS[op]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="lm-field">
+              <span className="lm-field__label">目标字地址（可写）</span>
+              <input
+                className={`lm-field__control lm-field__control--mono${mathDstCheck.ok ? '' : ' is-invalid'}`}
+                value={mathDst}
+                disabled={locked}
+                placeholder="MW1"
+                onChange={(event) => setMathDst(event.target.value)}
+                onBlur={() => {
+                  if (!mathDstCheck.ok) return;
+                  const normalized = mathDstCheck.parsed?.normalized ?? mathDst;
+                  setMathDst(normalized);
+                  commitMath({ dst: normalized });
+                }}
+              />
+              {mathDstCheck.ok ? (
+                <span className="lm-field__hint">
+                  当前值 {formatValue(values[mathDst.toUpperCase()], 'DINT')}
+                </span>
+              ) : (
+                <span className="lm-field__error">{mathDstCheck.error}</span>
+              )}
+            </label>
+            <label className="lm-field">
+              <span className="lm-field__label">操作数 a</span>
+              <input
+                className={`lm-field__control lm-field__control--mono${mathACheck.ok ? '' : ' is-invalid'}`}
+                value={mathA}
+                disabled={locked}
+                placeholder="MW0"
+                onChange={(event) => setMathA(event.target.value)}
+                onBlur={() => {
+                  if (!mathACheck.ok) return;
+                  const normalized = mathACheck.parsed?.normalized ?? mathA;
+                  setMathA(normalized);
+                  commitMath({ a: normalized });
+                }}
+              />
+              {mathACheck.ok ? null : <span className="lm-field__error">{mathACheck.error}</span>}
+            </label>
+            {mathOp === 'MOV' ? null : (
+              <label className="lm-field">
+                <span className="lm-field__label">操作数 b</span>
+                <input
+                  className={`lm-field__control lm-field__control--mono${mathBCheck.ok ? '' : ' is-invalid'}`}
+                  value={mathB}
+                  disabled={locked}
+                  placeholder="1"
+                  onChange={(event) => setMathB(event.target.value)}
+                  onBlur={() => {
+                    if (!mathBCheck.ok) return;
+                    const normalized = mathBCheck.parsed?.normalized ?? mathB;
+                    setMathB(normalized);
+                    commitMath({ b: normalized });
+                  }}
+                />
+                {mathBCheck.ok ? null : <span className="lm-field__error">{mathBCheck.error}</span>}
+              </label>
+            )}
+          </>
         ) : (
           <label className="lm-field">
             <span className="lm-field__label">地址</span>
@@ -178,7 +486,12 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
             />
             {check.ok ? (
               <span className="lm-field__hint">
-                当前值 {formatValue(values[element.address], element.kind === 'TON' ? 'TIMER' : 'BOOL')}
+                当前值{' '}
+                {isCounter
+                  ? `CV ${counterRuntime?.current ?? 0} / PV ${counterRuntime?.preset ?? 0}${
+                      counterRuntime?.done ? ' · Q=1' : ' · Q=0'
+                    }`
+                  : formatValue(values[element.address], element.kind === 'TON' ? 'TIMER' : 'BOOL')}
                 {check.normalized !== element.address ? ` · 将保存为 ${check.normalized}` : ''}
               </span>
             ) : (
@@ -224,6 +537,72 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
               ))}
             </div>
           </label>
+        ) : null}
+
+        {isCounter ? (
+          <>
+            <label className="lm-field">
+              <span className="lm-field__label">预设值（PV，常数或字地址）</span>
+              <input
+                className={`lm-field__control lm-field__control--mono${presetCheck.ok ? '' : ' is-invalid'}`}
+                value={counterPreset}
+                disabled={locked}
+                placeholder="10 或 MW2"
+                data-field="counter-preset"
+                onChange={(event) => setCounterPreset(event.target.value)}
+                onBlur={commitCounterPreset}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    commitCounterPreset();
+                  }
+                }}
+              />
+              {presetCheck.ok ? (
+                <span className="lm-field__hint">
+                  {element.kind === 'CTUD'
+                    ? 'CTUD 的 PV 只支持常数（v1）'
+                    : '达到 PV 时完成位 Q=1；计数饱和在 PV'}
+                </span>
+              ) : (
+                <span className="lm-field__error">{presetCheck.error}</span>
+              )}
+            </label>
+            <label className="lm-field">
+              <span className="lm-field__label">复位输入（可空）</span>
+              <input
+                className={`lm-field__control lm-field__control--mono${resetCheck.ok ? '' : ' is-invalid'}`}
+                value={counterReset}
+                disabled={locked}
+                placeholder={convention === 'iec' ? 'M0.1' : 'M1'}
+                data-field="counter-reset"
+                onChange={(event) => setCounterReset(event.target.value)}
+                onBlur={commitCounterReset}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    commitCounterReset();
+                  }
+                }}
+              />
+              {resetCheck.ok ? (
+                <span className="lm-field__hint">
+                  复位为 1 时 CV 归零、Q 复位；留空表示不做程序复位（规则会提示）
+                </span>
+              ) : (
+                <span className="lm-field__error">
+                  {resetCheck.error ?? '复位输入必须是 I/Q/M 位地址'}
+                </span>
+              )}
+            </label>
+            <div className="lm-field lm-field--wide">
+              <span className="lm-field__label">运行时</span>
+              <span className="lm-field__hint" data-field="counter-runtime">
+                CV {counterRuntime?.current ?? 0} / PV {counterRuntime?.preset ?? 0} · Q{' '}
+                {counterRuntime?.done ? '1' : '0'} · 触点可读 C0.Q（完成位）与 C0.CV（当前值）
+              </span>
+            </div>
+          </>
         ) : null}
 
         <label className="lm-field lm-field--wide">
@@ -277,7 +656,7 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
               ? '与前一个元件组成并联支路（OR）'
               : isContact
                 ? '前一个元件必须是触点才能并联'
-                : '只有常开 / 常闭触点可以并联'
+                : '只有触点（含比较触点）可以并联'
           }
           onClick={() =>
             projectStore.dispatch({

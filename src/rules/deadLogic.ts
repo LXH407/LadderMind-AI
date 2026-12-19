@@ -64,7 +64,13 @@ export const deadLogicRule: RuleDefinition = {
       }
 
       const hasOutput = rung.elements.some(
-        (element) => isWriteElement(element) || element.kind === 'TON',
+        (element) =>
+          isWriteElement(element) ||
+          element.kind === 'TON' ||
+          element.kind === 'CTU' ||
+          element.kind === 'CTD' ||
+          element.kind === 'CTUD' ||
+          element.kind === 'MATH',
       );
       if (!hasOutput) {
         const contacts = rung.elements.filter(isContactElement).length;
@@ -74,8 +80,8 @@ export const deadLogicRule: RuleDefinition = {
               rule: deadLogicRule,
               targetId: `${rung.id}:no-output`,
               title: `梯级 ${rung.order} 没有输出元件`,
-              message: `梯级 ${rung.order} 只有 ${contacts} 个触点、没有 COIL / SET / RESET / TON，运算结果被丢弃，该段逻辑不会产生任何动作。`,
-              suggestion: `在梯级末尾补上输出线圈，或删除该无效梯级。`,
+              message: `梯级 ${rung.order} 只有 ${contacts} 个触点、没有 COIL / SET / RESET / TON / 计数器 / 运算块，运算结果被丢弃，该段逻辑不会产生任何动作。`,
+              suggestion: `在梯级末尾补上输出线圈、计数器或运算块，或删除该无效梯级。`,
               rung,
             },
             context,

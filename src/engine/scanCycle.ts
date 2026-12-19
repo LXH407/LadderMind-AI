@@ -14,7 +14,15 @@
  * 语义要点：NC 触点读取的是 Q 区上一扫描末的输出映像，因此同一扫描内
  * 同时按下 X0 与 X1 时 Y0、Y1 可能同时亮一个扫描周期（教学点，非 bug）。
  */
-import type { LadderProject, ScanResult, SimSpeed, SimState, SimTimerRuntime } from '../types';
+import type {
+  LadderProject,
+  ScanResult,
+  SimCounterRuntime,
+  SimSpeed,
+  SimState,
+  SimTimerRuntime,
+  WordImages,
+} from '../types';
 import type { CompileError, CompileResult } from '../ir/types';
 import { compileProject } from '../compiler';
 import { parseAddress } from '../utils/address';
@@ -22,8 +30,9 @@ import { evaluateRung } from './evaluate';
 import { createMemory, buildInputImage, padBits, INTERNAL_COUNT, OUTPUT_COUNT } from './memory';
 import { derivePlant } from './plantModels';
 import { getEngineMode, type EngineMode } from './engineMode';
-import { prepareProgram, runVm, type VmProgram } from './vm';
+import { prepareProgram, runVm, type VmProgram, type VmRuntimeDiagnostic } from './vm';
 import type { TimerMemory } from './timers';
+import type { CounterMemory } from './counters';
 
 /** 模拟时间步长（ms）：与墙钟解耦，速度只改扫描间隔 */
 export const SIM_STEP_MS = 100;
@@ -64,7 +73,12 @@ export interface EngineDiagnostics {
   vmScans: number;
   legacyScans: number;
   lastError: string | null;
+  /** 最近一次扫描的运行期诊断码（R1001 / R1002 / R1005） */
+  runtimeCodes: string[];
 }
+
+let lastRuntimeCodes: string[] = [];
+const warnedRuntimeCodes = new Set<string>();
 
 interface CompiledEntry {
   project: LadderProject;
@@ -149,6 +163,7 @@ export function getEngineDiagnostics(): EngineDiagnostics {
     vmScans: diagnostics.vmScans,
     legacyScans: diagnostics.legacyScans,
     lastError: diagnostics.lastError,
+    runtimeCodes: lastRuntimeCodes,
   };
 }
 
@@ -181,12 +196,40 @@ function toRuntimeTimers(project: LadderProject, memoryTimers: Record<string, Ti
   return timers;
 }
 
+function toRuntimeCounters(project: LadderProject, memoryCounters: Record<string, CounterMemory>): SimCounterRuntime[] {
+  const counters: SimCounterRuntime[] = [];
+  const seen = new Set<string>();
+  project.rungs.forEach((rung) => {
+    rung.elements.forEach((element) => {
+      if (element.kind !== 'CTU' && element.kind !== 'CTD' && element.kind !== 'CTUD') return;
+      if (!element.address || seen.has(element.address)) return;
+      seen.add(element.address);
+      const memory = memoryCounters[element.address];
+      const preset =
+        memory?.preset ??
+        (typeof element.counter?.preset === 'number' ? element.counter.preset : 0);
+      counters.push({
+        address: element.address,
+        elementId: element.id,
+        preset,
+        current: memory?.current ?? 0,
+        done: Boolean(memory?.done),
+        lastCU: memory?.lastCU,
+        lastCD: memory?.lastCD,
+      });
+    });
+  });
+  return counters;
+}
+
 function buildValues(
   project: LadderProject,
   inputs: boolean[],
   outputs: boolean[],
   internal: boolean[],
   timers: Record<string, TimerMemory>,
+  counters: Record<string, CounterMemory>,
+  words: WordImages,
 ): Record<string, boolean | number> {
   const values: Record<string, boolean | number> = {};
   project.variables.forEach((variable) => {
@@ -208,6 +251,18 @@ function buildValues(
       case 'T':
         values[variable.address] = timers[variable.address]?.elapsedMs ?? 0;
         break;
+      case 'C': {
+        const counter = counters[`C${parsed.index}`];
+        values[variable.address] = variable.address.includes('.Q')
+          ? Boolean(counter?.done)
+          : (counter?.current ?? 0);
+        break;
+      }
+      case 'IW':
+      case 'QW':
+      case 'MW':
+        values[variable.address] = Number(words[parsed.area]?.[parsed.index]) || 0;
+        break;
       default:
         values[variable.address] = variable.value;
     }
@@ -228,8 +283,11 @@ interface EvalOutcome {
   outputs: boolean[];
   internal: boolean[];
   timers: Record<string, TimerMemory>;
+  counters: Record<string, CounterMemory>;
+  words: WordImages;
   rungStates: Record<string, boolean>;
   elementStates: Record<string, boolean>;
+  diagnostics?: VmRuntimeDiagnostic[];
 }
 
 /** 旧解释执行：保持原有语义（M 区双缓冲），仅用于对拍与回退 */
@@ -260,6 +318,8 @@ function evaluateLegacy(
     outputs: padBits(memory.writeOutputs, OUTPUT_COUNT),
     internal: padBits(memory.writeInternal, INTERNAL_COUNT),
     timers: memory.timers,
+    counters: memory.counters,
+    words: memory.words,
     rungStates,
     elementStates,
   };
@@ -305,6 +365,8 @@ export function scanOnce(project: LadderProject, prev: SimState, options: ScanOp
           prevOutputs: padBits(prev.io.outputs, OUTPUT_COUNT),
           prevInternal: padBits(prev.io.internal, INTERNAL_COUNT),
           prevTimers: prev.timers,
+          prevCounters: prev.counters,
+          prevWords: prev.words,
           stepMs,
         });
         completeElementStates(project, vm.elementStates);
@@ -312,11 +374,20 @@ export function scanOnce(project: LadderProject, prev: SimState, options: ScanOp
           outputs: vm.outputs,
           internal: vm.internal,
           timers: vm.timers,
+          counters: vm.counters,
+          words: vm.words,
           rungStates: vm.rungStates,
           elementStates: vm.elementStates,
+          diagnostics: vm.diagnostics,
         };
         engine = 'vm';
         diagnostics.vmScans += 1;
+        lastRuntimeCodes = vm.diagnostics.map((diagnostic) => diagnostic.code);
+        vm.diagnostics.forEach((diagnostic) => {
+          if (warnedRuntimeCodes.has(diagnostic.code)) return;
+          warnedRuntimeCodes.add(diagnostic.code);
+          console.warn(`[engine] ${diagnostic.code} ${diagnostic.message}`);
+        });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         notifyOnce({
@@ -343,7 +414,8 @@ export function scanOnce(project: LadderProject, prev: SimState, options: ScanOp
     internal: outcome.internal,
   };
   const timers = toRuntimeTimers(project, outcome.timers);
-  const values = buildValues(project, io.inputs, io.outputs, io.internal, outcome.timers);
+  const counters = toRuntimeCounters(project, outcome.counters);
+  const values = buildValues(project, io.inputs, io.outputs, io.internal, outcome.timers, outcome.counters, outcome.words);
   const plant = derivePlant(prev.plant.scene, io, timers, prev.plant);
 
   // ④ 扫描计数
@@ -359,6 +431,8 @@ export function scanOnce(project: LadderProject, prev: SimState, options: ScanOp
     io,
     values,
     timers,
+    counters,
+    words: outcome.words,
     rungStates: outcome.rungStates,
     elementStates: outcome.elementStates,
     activeRungId,

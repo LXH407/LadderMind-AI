@@ -1,7 +1,20 @@
 import type { ElementKind } from '../../types';
 import { ELEMENT_GLYPHS, ELEMENT_KIND_LABELS } from '../../constants/addresses';
 
-const PALETTE_KINDS: ElementKind[] = ['NO', 'NC', 'COIL', 'SET', 'RESET', 'TON', 'INTERLOCK'];
+const PALETTE_KINDS: ElementKind[] = [
+  'NO',
+  'NC',
+  'COIL',
+  'SET',
+  'RESET',
+  'TON',
+  'CTU',
+  'CTD',
+  'CTUD',
+  'CMP',
+  'MATH',
+  'INTERLOCK',
+];
 
 const KIND_HINTS: Record<ElementKind, string> = {
   NO: '常开触点：地址为 1 时导通',
@@ -10,6 +23,11 @@ const KIND_HINTS: Record<ElementKind, string> = {
   SET: '置位线圈：导通时置 1，之后保持',
   RESET: '复位线圈：导通时清 0，之后保持',
   TON: '接通延时：输入导通后累计到预设时间输出 1',
+  CTU: '加计数器：计数输入每个上升沿 CV+1，CV 达到预设值后 Q 置位',
+  CTD: '减计数器：计数输入每个上升沿 CV-1，CV 到 0 后 Q 置位',
+  CTUD: '加减计数器：同时具备加 / 减计数与复位（v1 梯形图只接一个计数输入）',
+  CMP: '比较触点：两侧为字地址或常数，成立时导通（如 MW0 >= 10）',
+  MATH: '运算块：母线导通时执行 dst := a op b（ADD / SUB / MUL / DIV / MOV）',
   INTERLOCK: '互锁标注：不参与求值，仅用于渲染与规则检查',
 };
 
@@ -18,7 +36,7 @@ interface ElementPaletteProps {
   onInsert: (kind: ElementKind) => void;
 }
 
-/** 7 类元件调色板：点击追加到选中梯级末尾 */
+/** 12 类元件调色板：点击追加到选中梯级末尾 */
 export function ElementPalette({ disabled, onInsert }: ElementPaletteProps) {
   return (
     <div className="lm-palette" role="group" aria-label="插入元件">

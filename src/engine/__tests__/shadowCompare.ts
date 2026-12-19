@@ -24,10 +24,17 @@ import { simReducer, type SimAction } from '../../store/simStore';
 import { parseAddress } from '../../utils/address';
 import { OBJECTIVE_SEMANTIC_NOTES } from './shadowNotes';
 
-const TEMPLATE_IDS = ['motor-forward-reverse', 'conveyor-delay-stop', 'traffic-light', 'broken-interlock'];
+const TEMPLATE_IDS = [
+  'motor-forward-reverse',
+  'conveyor-delay-stop',
+  'traffic-light',
+  'box-counting',
+  'broken-interlock',
+];
 const SCANS_PER_TEMPLATE = 220;
 const PERF_RUNG_COUNT = 64;
-const PERF_ELEMENTS_PER_RUNG = 16;
+/** 每梯级：8 触点 + 比较 + 运算 + 输出（每 4 条再加一个计数器） */
+const PERF_ELEMENTS_PER_RUNG = 12;
 const PERF_RUNS = 200;
 const PERF_WARMUP = 10;
 
@@ -103,12 +110,39 @@ function runtimeTimers(project: LadderProject, memoryTimers: Record<string, { pr
   return timers;
 }
 
+function runtimeCounters(project: LadderProject, memoryCounters: Record<string, { preset: number; current: number; done: boolean; lastCU?: boolean; lastCD?: boolean }>) {
+  const counters: SimState['counters'] = [];
+  const seen = new Set<string>();
+  project.rungs.forEach((rung: Rung) => {
+    rung.elements.forEach((element) => {
+      if (element.kind !== 'CTU' && element.kind !== 'CTD' && element.kind !== 'CTUD') return;
+      if (!element.address || seen.has(element.address)) return;
+      seen.add(element.address);
+      const memory = memoryCounters[element.address];
+      const preset =
+        memory?.preset ?? (typeof element.counter?.preset === 'number' ? element.counter.preset : 0);
+      counters.push({
+        address: element.address,
+        elementId: element.id,
+        preset,
+        current: memory?.current ?? 0,
+        done: Boolean(memory?.done),
+        lastCU: memory?.lastCU,
+        lastCD: memory?.lastCD,
+      });
+    });
+  });
+  return counters;
+}
+
 function scanValues(
   project: LadderProject,
   inputs: boolean[],
   outputs: boolean[],
   internal: boolean[],
   timers: Record<string, { presetMs: number; elapsedMs: number; done: boolean; lastInput: boolean }>,
+  counters: Record<string, { preset: number; current: number; done: boolean }>,
+  words: SimState['words'],
 ): Record<string, boolean | number> {
   const values: Record<string, boolean | number> = {};
   project.variables.forEach((variable) => {
@@ -129,6 +163,16 @@ function scanValues(
         break;
       case 'T':
         values[variable.address] = timers[variable.address]?.elapsedMs ?? 0;
+        break;
+      case 'C':
+        values[variable.address] = variable.address.includes('.Q')
+          ? Boolean(counters[`C${parsed.index}`]?.done)
+          : (counters[`C${parsed.index}`]?.current ?? 0);
+        break;
+      case 'IW':
+      case 'QW':
+      case 'MW':
+        values[variable.address] = Number(words[parsed.area]?.[parsed.index]) || 0;
         break;
       default:
         values[variable.address] = variable.value;
@@ -166,7 +210,8 @@ function oracleScan(project: LadderProject, prev: SimState, inputs: boolean[], s
     internal: padBits(memory.writeInternal, INTERNAL_COUNT),
   };
   const timers = runtimeTimers(project, memory.timers);
-  const values = scanValues(project, io.inputs, io.outputs, io.internal, memory.timers);
+  const counters = runtimeCounters(project, memory.counters);
+  const values = scanValues(project, io.inputs, io.outputs, io.internal, memory.timers, memory.counters, memory.words);
   const scanCount = prev.scanCount + 1;
   const activeRungId = project.rungs.length > 0 ? project.rungs[(scanCount - 1) % project.rungs.length].id : null;
   const changed = Object.keys(values).filter((address) => !Object.is(prev.values[address], values[address]));
@@ -177,6 +222,8 @@ function oracleScan(project: LadderProject, prev: SimState, inputs: boolean[], s
     io,
     values,
     timers,
+    counters,
+    words: memory.words,
     rungStates,
     elementStates,
     activeRungId,
@@ -191,6 +238,8 @@ function applyScan(state: SimState, scan: ScanResult): SimState {
     scanCount: scan.scanCount,
     values: scan.values,
     timers: scan.timers,
+    counters: scan.counters,
+    words: scan.words,
     rungStates: scan.rungStates,
     elementStates: scan.elementStates,
     activeRungId: scan.activeRungId,
@@ -280,6 +329,39 @@ function compareScan(scan: number, left: SimState, right: SimState, bucket: Map<
       key: address,
       vm: fmt(left.values[address]),
       reference: fmt(right.values[address]),
+    });
+  });
+  // C 区：计数器 CV / Q / PV 逐地址比对
+  const leftCounters = new Map(left.counters.map((counter) => [counter.address, counter]));
+  const rightCounters = new Map(right.counters.map((counter) => [counter.address, counter]));
+  rightCounters.forEach((counter, address) => {
+    const mine = leftCounters.get(address);
+    if (!mine) {
+      pushDiff(bucket, { scan, category: 'C', key: address, vm: '缺失', reference: '存在' });
+      return;
+    }
+    if (mine.current === counter.current && mine.done === counter.done && mine.preset === counter.preset) return;
+    pushDiff(bucket, {
+      scan,
+      category: 'C',
+      key: address,
+      vm: `${mine.current}/${mine.preset}/${mine.done ? 'Q=1' : 'Q=0'}`,
+      reference: `${counter.current}/${counter.preset}/${counter.done ? 'Q=1' : 'Q=0'}`,
+    });
+  });
+  // 字区：MW / IW / QW 逐字比对
+  (['MW', 'IW', 'QW'] as const).forEach((area) => {
+    const leftWords = left.words?.[area] ?? [];
+    const rightWords = right.words?.[area] ?? [];
+    rightWords.forEach((value, index) => {
+      if (Object.is(leftWords[index], value)) return;
+      pushDiff(bucket, {
+        scan,
+        category: `W-${area}`,
+        key: `${area}${index}`,
+        vm: fmt(leftWords[index]),
+        reference: fmt(value),
+      });
     });
   });
   Object.keys(right.rungStates).forEach((rungId) => {
@@ -562,6 +644,101 @@ function microCases(): MicroCase[] {
       },
     },
     {
+      id: 'counter-ctu-cv',
+      title: 'CTU 计数：上升沿加一 / C0.Q / C0.CV / 比较触点',
+      project: fixtureProject(
+        'counter-ctu-cv',
+        [
+          {
+            comment: 'I0.0 上升沿计数，预设 3',
+            elements: [{ kind: 'NO', address: 'X0' }, { kind: 'CTU', address: 'C0', counter: { preset: 3, reset: 'M1' } }],
+          },
+          { comment: 'C0.Q → Q0.0', elements: [{ kind: 'NO', address: 'C0.Q' }, { kind: 'COIL', address: 'Y0' }] },
+          {
+            comment: 'C0.CV >= 2 → Q0.1',
+            elements: [
+              { kind: 'CMP', address: '', compare: { op: '>=', left: 'C0.CV', right: '2' } },
+              { kind: 'COIL', address: 'Y1' },
+            ],
+          },
+          {
+            comment: 'C0.Q → MW0 := C0.CV',
+            elements: [
+              { kind: 'NO', address: 'C0.Q' },
+              { kind: 'MATH', address: '', math: { op: 'MOV', dst: 'MW0', a: 'C0.CV', b: '' } },
+            ],
+          },
+        ],
+        [
+          { address: 'X0', name: '计数脉冲' },
+          { address: 'M1', name: '复位输入' },
+          { address: 'Y0', name: '完成位输出' },
+          { address: 'Y1', name: 'CV 比较输出' },
+          { address: 'C0', name: '计数器 C0', type: 'COUNTER' },
+          { address: 'MW0', name: '字变量', type: 'DINT' },
+        ],
+      ),
+      scans: 8,
+      inputs: Array.from({ length: 8 }, (_unused, index) => [
+        index % 2 === 0,
+        ...new Array<boolean>(17).fill(false),
+      ]),
+      expectation: (vm, _legacy, scan) => {
+        if (scan !== 4) return null;
+        const counter = vm.counters.find((item) => item.address === 'C0');
+        if (!counter || counter.current !== 3) return `3 个上升沿后 CV 应为 3，实际 ${counter?.current ?? '缺失'}`;
+        if (!counter.done) return 'CV 达到预设值后 C0.Q 应为 TRUE';
+        if (!vm.values.Y0 || !vm.values.Y1) return 'C0.Q / C0.CV 比较输出应导通';
+        if (vm.values.MW0 !== 3) return `MW0 应被 MOV 写成 3，实际 ${vm.values.MW0}`;
+        return null;
+      },
+    },
+    {
+      id: 'compare-math-word',
+      title: '比较触点 + ADD 运算块 + 字变量单映像',
+      project: fixtureProject(
+        'compare-math-word',
+        [
+          {
+            comment: 'I0.0 → MW0 := MW0 + 5',
+            elements: [
+              { kind: 'NO', address: 'X0' },
+              { kind: 'MATH', address: '', math: { op: 'ADD', dst: 'MW0', a: 'MW0', b: '5' } },
+            ],
+          },
+          {
+            comment: 'MW0 >= 10 → Q0.0',
+            elements: [
+              { kind: 'CMP', address: '', compare: { op: '>=', left: 'MW0', right: '10' } },
+              { kind: 'COIL', address: 'Y0' },
+            ],
+          },
+          {
+            comment: 'MW0 <> 0 → Q0.1',
+            elements: [
+              { kind: 'CMP', address: '', compare: { op: '<>', left: 'MW0', right: '0' } },
+              { kind: 'COIL', address: 'Y1' },
+            ],
+          },
+        ],
+        [
+          { address: 'X0', name: '累加使能' },
+          { address: 'Y0', name: '阈值输出' },
+          { address: 'Y1', name: '非零输出' },
+          { address: 'MW0', name: '累计值', type: 'DINT' },
+        ],
+      ),
+      scans: 3,
+      inputs: Array.from({ length: 3 }, () => [true, ...new Array<boolean>(17).fill(false)]),
+      expectation: (vm, _legacy, scan) => {
+        if (scan === 0 && vm.values.MW0 !== 5) return `首扫描 MW0 应为 5，实际 ${vm.values.MW0}`;
+        if (scan === 1 && vm.values.MW0 !== 10) return `第二扫描 MW0 应为 10，实际 ${vm.values.MW0}`;
+        if (scan === 1 && !vm.values.Y0) return 'MW0 = 10 时比较触点应导通';
+        if (!vm.values.Y1) return 'MW0 非零时 <> 0 应导通';
+        return null;
+      },
+    },
+    {
       id: 'timer-instance-isolation',
       title: '定时器实例隔离：T0 / T1 各自计时互不覆盖',
       project: fixtureProject(
@@ -659,6 +836,42 @@ function runDuplicateTimerBinding(): ScenarioResult {
     scans: 0,
     diffs: ok ? 0 : 1,
     verdict: ok ? '编译期拦截，运行期不会互相覆盖' : 'E2007 未生效',
+    detail: `诊断：${compiled.errors.map((error) => error.code).join(',') || '无'}；ir=${compiled.ir === null ? 'null' : '存在'}；程序=${program ? '可执行' : 'null'}`,
+  };
+}
+
+/* --------------------------- 场景 C2：E2010 计数器重复绑定 --------------------------- */
+
+function runDuplicateCounterBinding(): ScenarioResult {
+  const project = fixtureProject(
+    'duplicate-counter-binding',
+    [
+      {
+        comment: 'C0 第一处绑定',
+        elements: [{ kind: 'NO', address: 'X0' }, { kind: 'CTU', address: 'C0', counter: { preset: 5, reset: 'M1' } }],
+      },
+      {
+        comment: 'C0 第二处绑定（编译错误）',
+        elements: [{ kind: 'NO', address: 'X1' }, { kind: 'CTU', address: 'C0', counter: { preset: 9, reset: 'M1' } }],
+      },
+    ],
+    [
+      { address: 'X0', name: 'A' },
+      { address: 'X1', name: 'B' },
+      { address: 'M1', name: '复位' },
+      { address: 'C0', name: 'C0', type: 'COUNTER' },
+    ],
+  );
+  const compiled = compileProject(project);
+  const hasE2010 = compiled.errors.some((error) => error.code === 'E2010');
+  const program = prepareProgram(compiled);
+  const ok = hasE2010 && compiled.ir === null && program === null;
+  return {
+    id: 'e2010-duplicate-counter',
+    title: '同一 C 地址被两个计数器绑定 → E2010，VM 拒绝执行',
+    scans: 0,
+    diffs: ok ? 0 : 1,
+    verdict: ok ? '编译期拦截，运行期不会互相覆盖' : 'E2010 未生效',
     detail: `诊断：${compiled.errors.map((error) => error.code).join(',') || '无'}；ir=${compiled.ir === null ? 'null' : '存在'}；程序=${program ? '可执行' : 'null'}`,
   };
 }
@@ -772,7 +985,7 @@ interface PerfResult {
 }
 
 function buildPerfProject(): LadderProject {
-  const contactsPerRung = PERF_ELEMENTS_PER_RUNG - 1;
+  const contactsPerRung = 8;
   // 唯一写目标：Y0..Y17 + M0..M31 各一次 COIL；剩下 14 个梯级用 SET（COIL+SET 只产生警告，不阻断编译）
   const coilTargets = [
     ...Array.from({ length: 18 }, (_unused, index) => `Y${index}`),
@@ -780,29 +993,52 @@ function buildPerfProject(): LadderProject {
   ];
   const rungs = [];
   for (let index = 0; index < PERF_RUNG_COUNT; index += 1) {
-    const elements = [];
+    const elements: Array<Record<string, unknown>> = [];
     for (let contact = 0; contact < contactsPerRung; contact += 1) {
       elements.push({
-        kind: contact % 3 === 0 ? ('NC' as const) : ('NO' as const),
+        kind: contact % 3 === 0 ? 'NC' : 'NO',
         address: `X${contact % 8}`,
       });
     }
+    // 新元件覆盖：比较触点 + ADD 运算块 + 每 4 条梯级一个 CTU
+    elements.push({
+      kind: 'CMP',
+      address: '',
+      compare: { op: '>=', left: 'MW1', right: String(index % 20) },
+    });
+    elements.push({
+      kind: 'MATH',
+      address: '',
+      math: { op: 'ADD', dst: 'MW1', a: 'MW1', b: '1' },
+    });
+    if (index % 4 === 0) {
+      elements.push({
+        kind: 'CTU',
+        address: `C${index / 4}`,
+        counter: { preset: 100, reset: 'M31' },
+      });
+    }
     if (index < coilTargets.length) {
-      elements.push({ kind: 'COIL' as const, address: coilTargets[index] });
+      elements.push({ kind: 'COIL', address: coilTargets[index] });
     } else {
-      elements.push({ kind: 'SET' as const, address: `M${index - coilTargets.length}` });
+      elements.push({ kind: 'SET', address: `M${index - coilTargets.length}` });
     }
     rungs.push({ comment: `性能梯级 ${index + 1}`, elements });
   }
-  const variables = [];
+  const variables: Array<Record<string, unknown>> = [];
   for (let index = 0; index < 8; index += 1) variables.push({ address: `X${index}`, name: `输入 ${index}` });
   for (let index = 0; index < 18; index += 1) variables.push({ address: `Y${index}`, name: `输出 ${index}` });
   for (let index = 0; index < 32; index += 1) variables.push({ address: `M${index}`, name: `中间 ${index}` });
+  for (let index = 0; index < 16; index += 1) {
+    variables.push({ address: `C${index}`, name: `计数器 ${index}`, type: 'COUNTER' });
+  }
+  variables.push({ address: 'MW0', name: '中间字 0', type: 'DINT' });
+  variables.push({ address: 'MW1', name: '中间字 1', type: 'DINT' });
   return buildProject({
-    id: 'perf-64x16',
-    templateId: 'perf-64x16',
-    name: '性能夹具',
-    description: '64 梯级 × 16 元件',
+    id: 'perf-64x16-mixed',
+    templateId: 'perf-64x16-mixed',
+    name: '性能夹具（含计数器 / 比较 / 运算）',
+    description: '64 梯级 × 8 触点 + 比较 + 运算 + 16 个计数器',
     rungs: rungs as never,
     variables: variables as never,
   });
@@ -894,6 +1130,7 @@ export function runShadowCompare(): ShadowResult {
   const templates = runTemplateScenario();
   const micro = runMicroScenarios();
   const duplicate = runDuplicateTimerBinding();
+  const duplicateCounter = runDuplicateCounterBinding();
   const behaviour = runBehaviourScenario();
   const determinism = runDeterminismCheck();
   const perf = runPerformance();
@@ -913,7 +1150,8 @@ export function runShadowCompare(): ShadowResult {
     microFailures.length === 0 &&
     behaviourFailures.length === 0 &&
     determinismFailures.length === 0 &&
-    duplicate.diffs === 0;
+    duplicate.diffs === 0 &&
+    duplicateCounter.diffs === 0;
 
   logLines.push('LadderMind AI · VM 影子对拍');
   logLines.push(`模板：${listTemplates().length} 个；对拍模板：${TEMPLATE_IDS.join(', ')}`);
@@ -933,6 +1171,7 @@ export function runShadowCompare(): ShadowResult {
     logLines.push(`  ${item.id.padEnd(26)} ${item.verdict} | ${item.detail}`);
   });
   logLines.push(`  ${duplicate.id.padEnd(26)} ${duplicate.verdict} | ${duplicate.detail}`);
+  logLines.push(`  ${duplicateCounter.id.padEnd(26)} ${duplicateCounter.verdict} | ${duplicateCounter.detail}`);
   logLines.push('');
   logLines.push('三、单步 / 复位 / 暂停 / 急停');
   behaviour.forEach((item) => {
@@ -959,7 +1198,7 @@ export function runShadowCompare(): ShadowResult {
   logLines.push('');
   logLines.push(`结果：${ok ? '通过' : '存在需要排查的偏差'}（模板差异 ${templateDiffs} 条，其中相对"M 单映像参考"${oracleDiffs} 条）`);
 
-  const report = buildReport({ startedAt, templates, micro, duplicate, behaviour, determinism, perf, ok, oracleDiffs });
+  const report = buildReport({ startedAt, templates, micro, duplicate, duplicateCounter, behaviour, determinism, perf, ok, oracleDiffs });
   return { ok, log: logLines.join('\n'), report };
 }
 
@@ -975,7 +1214,9 @@ function exampleLines(bucket: Map<string, DiffBucket>): string[] {
 
 /** 差异类 → 判定条目（判定表里每一行都要能追到 §4 的结论与依据） */
 function judgementOf(category: string): { verdict: string; note: string } {
-  if (category === 'T') return { verdict: '需排查：疑似 VM 缺陷', note: '定时器/实例槽语义，不允许出现差异' };
+  if (category === 'T' || category === 'C' || category.startsWith('W-')) {
+    return { verdict: '需排查：疑似 VM 缺陷', note: '定时器 / 计数器 / 字区语义，不允许出现差异' };
+  }
   if (category === 'Y' || category === 'M' || category === 'rungStates' || category === 'elementStates') {
     return { verdict: '旧引擎的错（M 双缓冲）', note: 'M-01：VM 与"M 单映像"参照零偏差，差异全部来自旧引擎的 M 双缓冲' };
   }
@@ -987,13 +1228,14 @@ function buildReport(input: {
   templates: TemplateRun[];
   micro: ScenarioResult[];
   duplicate: ScenarioResult;
+  duplicateCounter: ScenarioResult;
   behaviour: ScenarioResult[];
   determinism: ScenarioResult[];
   perf: PerfResult;
   ok: boolean;
   oracleDiffs: number;
 }): string {
-  const { startedAt, templates, micro, duplicate, behaviour, determinism, perf, ok, oracleDiffs } = input;
+  const { startedAt, templates, micro, duplicate, duplicateCounter, behaviour, determinism, perf, ok, oracleDiffs } = input;
   const lines: string[] = [];
   lines.push('# VM 影子对拍报告');
   lines.push('');
@@ -1069,7 +1311,7 @@ function buildReport(input: {
   lines.push('');
   lines.push('| 场景 | 扫描 | 差异 | 判定 | 说明 |');
   lines.push('| --- | --- | --- | --- | --- |');
-  [...micro, duplicate].forEach((item) => {
+  [...micro, duplicate, duplicateCounter].forEach((item) => {
     lines.push(`| ${item.title} | ${item.scans} | ${item.diffs} | ${item.verdict} | ${item.detail.replace(/\|/g, '/')} |`);
   });
   lines.push('');

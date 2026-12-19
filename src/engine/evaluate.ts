@@ -5,7 +5,9 @@
  * INTERLOCK 是标注元件：不参与导电求值。
  */
 import type { ElementKind, LadderElement, Rung } from '../types';
-import { readBit, writeBit, type Memory } from './memory';
+import { parseWordOperand } from '../utils/address';
+import { readBit, readWord, writeBit, writeWord, type Memory } from './memory';
+import { stepCtd, stepCtu, stepCtud } from './counters';
 import { stepTon } from './timers';
 
 export interface RungEvaluation {
@@ -27,10 +29,48 @@ export function isCoilKind(kind: ElementKind): boolean {
   return COIL_KINDS.includes(kind);
 }
 
-/** 触点状态：NO 读位，NC 取反 */
+/** 读字操作数（常数 / MW / IW / QW / C0.CV）；非法操作数按 0 处理（编译期已拦截） */
+export function wordValueOf(raw: string, memory: Memory): number {
+  const parsed = parseWordOperand(raw);
+  if (!parsed) return 0;
+  if (parsed.kind === 'const') return Number(parsed.value) || 0;
+  if (parsed.kind === 'counter-cv') return memory.counters[`C${parsed.counterIndex}`]?.current ?? 0;
+  return readWord(memory, parsed.area as 'IW' | 'QW' | 'MW', parsed.index ?? 0);
+}
+
+function compareValues(op: string, left: number, right: number): boolean {
+  switch (op) {
+    case '==':
+      return left === right;
+    case '<>':
+      return left !== right;
+    case '>':
+      return left > right;
+    case '>=':
+      return left >= right;
+    case '<':
+      return left < right;
+    case '<=':
+      return left <= right;
+    default:
+      return false;
+  }
+}
+
+/** 触点状态：NO 读位，NC 取反；比较触点按两侧字操作数比较 */
 export function contactOn(element: LadderElement, memory: Memory): boolean {
+  if (element.kind === 'CMP') {
+    const spec = element.compare ?? { op: '==', left: '0', right: '0' };
+    return compareValues(spec.op, wordValueOf(spec.left, memory), wordValueOf(spec.right, memory));
+  }
   const bit = readBit(memory, element.address);
   return element.kind === 'NC' ? !bit : bit;
+}
+
+/** 支路内可求值的「触点类」元件：常开 / 常闭 / 比较触点 */
+function branchElementOn(element: LadderElement, memory: Memory): boolean {
+  if (element.kind === 'CMP' || isContactKind(element.kind)) return contactOn(element, memory);
+  return false;
 }
 
 /**
@@ -76,14 +116,10 @@ export function evaluateRung(rung: Rung, memory: Memory, stepMs: number): RungEv
 
       let groupOn = false;
       groupElements.forEach((branchElement) => {
-        elementStates[branchElement.id] = isContactKind(branchElement.kind)
-          ? contactOn(branchElement, memory)
-          : false;
+        elementStates[branchElement.id] = branchElementOn(branchElement, memory);
       });
       branches.forEach((branchElements) => {
-        const branchOn = branchElements.every((branchElement) =>
-          isContactKind(branchElement.kind) ? contactOn(branchElement, memory) : false,
-        );
+        const branchOn = branchElements.every((branchElement) => branchElementOn(branchElement, memory));
         groupOn = groupOn || branchOn;
       });
       mainLine = mainLine && groupOn;
@@ -91,7 +127,7 @@ export function evaluateRung(rung: Rung, memory: Memory, stepMs: number): RungEv
       continue;
     }
 
-    if (isContactKind(element.kind)) {
+    if (isContactKind(element.kind) || element.kind === 'CMP') {
       const on = contactOn(element, memory);
       elementStates[element.id] = on;
       mainLine = mainLine && on;
@@ -108,6 +144,55 @@ export function evaluateRung(rung: Rung, memory: Memory, stepMs: number): RungEv
         writeBit(memory, element.address, true);
       } else if (element.kind === 'RESET' && on) {
         writeBit(memory, element.address, false);
+      }
+      cursor += 1;
+      continue;
+    }
+
+    // 计数器：CU/CD = 之前的主干导电状态；RESET 读位；PV 为常数或字地址
+    if ((element.kind === 'CTU' || element.kind === 'CTD' || element.kind === 'CTUD') && element.address) {
+      const current =
+        memory.counters[element.address] ??
+        ({ preset: 0, current: 0, done: false, lastCU: false, lastCD: false } as const);
+      const spec = element.counter ?? { preset: 0, reset: '' };
+      const preset =
+        typeof spec.preset === 'number' ? spec.preset : wordValueOf(String(spec.preset), memory);
+      const reset = spec.reset.trim() ? readBit(memory, spec.reset) : false;
+      const next =
+        element.kind === 'CTU'
+          ? stepCtu(current, mainLine, reset, preset)
+          : element.kind === 'CTD'
+            ? stepCtd(current, mainLine, reset, preset)
+            : stepCtud(current, mainLine, false, reset, preset);
+      memory.counters[element.address] = next;
+      elementStates[element.id] = next.done;
+      cursor += 1;
+      continue;
+    }
+
+    // 运算块：母线导通时执行 dst := a op b
+    if (element.kind === 'MATH') {
+      const spec = element.math ?? { op: 'MOV', dst: 'MW0', a: '0', b: '' };
+      elementStates[element.id] = mainLine;
+      if (mainLine) {
+        const parsed = parseWordOperand(spec.dst);
+        if (parsed?.kind === 'word') {
+          const left = wordValueOf(spec.a, memory);
+          const right = element.math?.op === 'MOV' ? 0 : wordValueOf(spec.b, memory);
+          const value =
+            spec.op === 'ADD'
+              ? left + right
+              : spec.op === 'SUB'
+                ? left - right
+                : spec.op === 'MUL'
+                  ? left * right
+                  : spec.op === 'DIV'
+                    ? right === 0
+                      ? 0
+                      : left / right
+                    : left;
+          writeWord(memory, parsed.area as 'IW' | 'QW' | 'MW', parsed.index ?? 0, value);
+        }
       }
       cursor += 1;
       continue;

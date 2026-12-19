@@ -451,20 +451,201 @@ export function runCompileChecks(): CompileCheckResult {
     y5Symbol ? `Y5 declared=${y5Symbol.declared} / warnings=${errorCodes(undefinedResult).join(',')}` : 'Y5 未分配',
   );
 
-  /* ---- 7. C 区未实现必须报错，而不是静默成功 ---- */
+  /* ---- 7. 计数器：IR 落地 + 参数校验 ---- */
   const counterProject = fixture(
     'fixture-counter',
-    [{ comment: '计数器触点', elements: [elementOf('NO', 'C0'), elementOf('COIL', 'Y0')] }],
     [
-      { address: 'C0', name: '计数器', type: 'BOOL' },
-      { address: 'Y0', name: '输出' },
+      {
+        comment: 'CTU 计数',
+        elements: [
+          elementOf('NO', 'X0'),
+          elementOf('CTU', 'C0', { counter: { preset: 10, reset: 'M1' } }),
+        ],
+      },
+      { comment: '完成位触点', elements: [elementOf('NO', 'C0.Q'), elementOf('COIL', 'Y0')] },
+      { comment: '当前值比较', elements: [elementOf('CMP', '', { compare: { op: '>=', left: 'C0.CV', right: '5' } }), elementOf('COIL', 'Y1')] },
+    ],
+    [
+      { address: 'X0', name: '计数' },
+      { address: 'M1', name: '复位' },
+      { address: 'C0', name: '计数器', type: 'COUNTER' },
+      { address: 'Y0', name: '完成' },
+      { address: 'Y1', name: '中间值' },
     ],
   );
   const counterResult = compileProject(counterProject);
+  const counterListing = JSON.stringify(counterResult.listing.lines);
+  const counterInstance = counterResult.memoryMap.instances.find((instance) => instance.area === 'C');
   check(
-    'C 区使用给出明确的未实现错误（E9001）',
-    hasCode(counterResult, 'E9001') && counterResult.ir === null,
-    counterResult.errors.find((error) => error.code === 'E9001')?.message ?? '未报错',
+    'CTU 编译为真实 IR（CTU / CNT_Q / CNT_CV / GE），并分配 C 实例',
+    counterResult.ir !== null &&
+      counterResult.errors.every((error) => error.severity !== 'error') &&
+      ['CTU', 'CNT_Q', 'CNT_CV', 'GE'].every((mnemonic) => counterListing.includes(mnemonic)) &&
+      Boolean(counterInstance) &&
+      counterInstance?.initial === 10,
+    counterResult.errors.map((error) => error.code).join(',') || '无诊断',
+  );
+  check(
+    '计数器实例类型为 CTU / 预设值初值 10',
+    counterInstance?.fbTypeId === 'CTU' && counterInstance?.initial === 10,
+    `fbTypeId=${counterInstance?.fbTypeId ?? '缺失'} / initial=${counterInstance?.initial ?? '缺失'}`,
+  );
+
+  const counterRangeProject = fixture(
+    'fixture-counter-range',
+    [
+      {
+        comment: '预设值越界',
+        elements: [elementOf('NO', 'X0'), elementOf('CTU', 'C0', { counter: { preset: 40000, reset: 'M1' } })],
+      },
+    ],
+    [{ address: 'X0', name: '计数' }, { address: 'M1', name: '复位' }],
+  );
+  const counterRangeResult = compileProject(counterRangeProject);
+  check(
+    '计数器预设值越界报 E3016',
+    hasCode(counterRangeResult, 'E3016') && counterRangeResult.ir === null,
+    counterRangeResult.errors.find((error) => error.code === 'E3016')?.message ?? '未报错',
+  );
+
+  const dupCounterProject = fixture(
+    'fixture-dup-counter',
+    [
+      { comment: 'C0 第一处', elements: [elementOf('NO', 'X0'), elementOf('CTU', 'C0', { counter: { preset: 5, reset: 'M1' } })] },
+      { comment: 'C0 第二处', elements: [elementOf('NO', 'X1'), elementOf('CTU', 'C0', { counter: { preset: 9, reset: 'M1' } })] },
+    ],
+    [
+      { address: 'X0', name: 'A' },
+      { address: 'X1', name: 'B' },
+      { address: 'M1', name: '复位' },
+      { address: 'C0', name: 'C0', type: 'COUNTER' },
+    ],
+  );
+  const dupCounterResult = compileProject(dupCounterProject);
+  check(
+    '同一 C 地址多实例报 E2010',
+    hasCode(dupCounterResult, 'E2010'),
+    dupCounterResult.errors.find((error) => error.code === 'E2010')?.message ?? '未报错',
+  );
+
+  /* ---- 7b. 比较触点 / 运算块 / 字变量 ---- */
+  const wordProject = fixture(
+    'fixture-word',
+    [
+      {
+        comment: 'MW0 累加',
+        elements: [
+          elementOf('NO', 'X0'),
+          elementOf('MATH', '', { math: { op: 'ADD', dst: 'MW0', a: 'MW0', b: '1' } }),
+        ],
+      },
+      {
+        comment: 'MW0 >= 10',
+        elements: [
+          elementOf('CMP', '', { compare: { op: '>=', left: 'MW0', right: '10' } }),
+          elementOf('COIL', 'Y0'),
+        ],
+      },
+    ],
+    [
+      { address: 'X0', name: '累加' },
+      { address: 'Y0', name: '阈值' },
+      { address: 'MW0', name: '字变量', type: 'DINT' },
+    ],
+  );
+  const wordResult = compileProject(wordProject);
+  const wordListing = JSON.stringify(wordResult.listing.lines);
+  const mwSymbol = wordResult.memoryMap.symbols.find((symbol) => symbol.symbolId === 'MW0');
+  check(
+    '比较触点 / ADD 运算块产出 GE / ADD，MW0 按 DINT 分配',
+    wordResult.ir !== null &&
+      wordResult.errors.every((error) => error.severity !== 'error') &&
+      ['GE', 'ADD'].every((mnemonic) => wordListing.includes(mnemonic)) &&
+      mwSymbol?.area === 'MW' &&
+      mwSymbol?.type.kind === 'elementary' &&
+      mwSymbol.type.id === 'DINT',
+    wordResult.errors.map((error) => error.code).join(',') || '无诊断',
+  );
+
+  const divZeroProject = fixture(
+    'fixture-div-zero',
+    [
+      {
+        comment: '常量除零',
+        elements: [
+          elementOf('NO', 'X0'),
+          elementOf('MATH', '', { math: { op: 'DIV', dst: 'MW0', a: 'MW0', b: '0' } }),
+        ],
+      },
+    ],
+    [{ address: 'X0', name: '使能' }, { address: 'MW0', name: '字', type: 'DINT' }],
+  );
+  const divZeroResult = compileProject(divZeroProject);
+  check(
+    '常量除零报 E3020',
+    hasCode(divZeroResult, 'E3020'),
+    divZeroResult.errors.find((error) => error.code === 'E3020')?.message ?? '未报错',
+  );
+
+  const iwWriteProject = fixture(
+    'fixture-iw-write',
+    [
+      {
+        comment: '写只读输入字 IW0',
+        elements: [
+          elementOf('NO', 'X0'),
+          elementOf('MATH', '', { math: { op: 'MOV', dst: 'IW0', a: '10', b: '' } }),
+        ],
+      },
+    ],
+    [{ address: 'X0', name: '使能' }, { address: 'IW0', name: '输入字', type: 'INT' }],
+  );
+  const iwWriteResult = compileProject(iwWriteProject);
+  check(
+    '写只读字区 IW0 报 E3014',
+    hasCode(iwWriteResult, 'E3014'),
+    iwWriteResult.errors.find((error) => error.code === 'E3014')?.message ?? '未报错',
+  );
+
+  const wordRangeProject = fixture(
+    'fixture-word-range',
+    [
+      {
+        comment: 'MW99 越界',
+        elements: [
+          elementOf('NO', 'X0'),
+          elementOf('MATH', '', { math: { op: 'MOV', dst: 'MW99', a: '1', b: '' } }),
+        ],
+      },
+    ],
+    [{ address: 'X0', name: '使能' }],
+  );
+  const wordRangeResult = compileProject(wordRangeProject);
+  check(
+    '字地址越界报 E3014',
+    hasCode(wordRangeResult, 'E3014'),
+    wordRangeResult.errors.find((error) => error.code === 'E3014')?.message ?? '未报错',
+  );
+
+  const undeclaredWordProject = fixture(
+    'fixture-undeclared-word',
+    [
+      {
+        comment: 'MW7 未声明',
+        elements: [
+          elementOf('CMP', '', { compare: { op: '>', left: 'MW7', right: '0' } }),
+          elementOf('COIL', 'Y0'),
+        ],
+      },
+    ],
+    [{ address: 'Y0', name: '输出' }],
+  );
+  const undeclaredWordResult = compileProject(undeclaredWordProject);
+  const mw7Symbol = undeclaredWordResult.memoryMap.symbols.find((symbol) => symbol.symbolId === 'MW7');
+  check(
+    '未声明字地址给出 W2010 并隐式分配 MW 符号',
+    hasCode(undeclaredWordResult, 'W2010') && mw7Symbol?.declared === false && undeclaredWordResult.ir !== null,
+    mw7Symbol ? `MW7 declared=${mw7Symbol.declared}` : 'MW7 未分配',
   );
 
   /* ---- 8. 定时器实例重复绑定 ---- */

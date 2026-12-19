@@ -2,16 +2,19 @@
  * 仿真引擎入口：纯 TS，不 import React / store / DOM。
  * 输入 (project, prevSimState) → 输出 SimState，UI 与 store 只消费结果。
  */
-import type { LadderProject, PLCConnectionState, SimState, SimTimerRuntime } from '../types';
-import { parseAddress } from '../utils/address';
+import type { LadderProject, PLCConnectionState, SimCounterRuntime, SimState, SimTimerRuntime, VariableArea, WordImages } from '../types';
+import { parseAddress, WORD_AREA_RANGES } from '../utils/address';
 import { createPlantState, resolveScene } from './plantModels';
 import { scanOnce, getEngineDiagnostics, SIM_STEP_MS, type ScanOptions } from './scanCycle';
 import { hookAfterScan, hookBeforeScan } from './faultHook';
+import { createWordImages } from './memory';
 
 export { evaluateRung, contactOn, isContactKind, isCoilKind } from './evaluate';
 export { derivePlant, createPlantState, resolveScene } from './plantModels';
 export { readBit, writeBit, padBits, INPUT_COUNT, OUTPUT_COUNT, INTERNAL_COUNT } from './memory';
 export { stepTon, createTimer } from './timers';
+export { stepCtu, stepCtd, stepCtud, createCounter, clampPreset } from './counters';
+export type { CounterMemory } from './counters';
 export {
   scanOnce,
   scanIntervalMs,
@@ -38,9 +41,46 @@ export interface InitialSimOptions {
   adapterStatus?: PLCConnectionState;
 }
 
-function areaIndex(address: string): { area: string; index: number } | null {
+function areaIndex(address: string): { area: VariableArea; index: number } | null {
   const parsed = parseAddress(address);
   return parsed ? { area: parsed.area, index: parsed.index } : null;
+}
+
+function collectCounters(project: LadderProject): SimCounterRuntime[] {
+  const counters: SimCounterRuntime[] = [];
+  const seen = new Set<string>();
+  project.rungs.forEach((rung) => {
+    rung.elements.forEach((element) => {
+      if (element.kind !== 'CTU' && element.kind !== 'CTD' && element.kind !== 'CTUD') return;
+      if (!element.address || seen.has(element.address)) return;
+      seen.add(element.address);
+      const preset = typeof element.counter?.preset === 'number' ? element.counter.preset : 0;
+      counters.push({
+        address: element.address,
+        elementId: element.id,
+        preset,
+        current: 0,
+        done: false,
+        lastCU: false,
+        lastCD: false,
+      });
+    });
+  });
+  return counters;
+}
+
+/** 复位态字区：变量初值写入 MW / QW；IW 为 0（只读） */
+function initialWords(project: LadderProject): WordImages {
+  const words = createWordImages();
+  project.variables.forEach((variable) => {
+    const parsed = areaIndex(variable.address);
+    if (!parsed) return;
+    if (parsed.area !== 'IW' && parsed.area !== 'QW' && parsed.area !== 'MW') return;
+    if (parsed.index >= WORD_AREA_RANGES[parsed.area]) return;
+    if (parsed.area === 'IW') return;
+    words[parsed.area][parsed.index] = Number(variable.value) || 0;
+  });
+  return words;
 }
 
 function collectTimers(project: LadderProject): SimTimerRuntime[] {
@@ -99,6 +139,8 @@ export function createInitialSimState(project: LadderProject, options: InitialSi
     origins: {},
     forced: {},
     timers: collectTimers(project),
+    counters: collectCounters(project),
+    words: initialWords(project),
     rungStates: {},
     elementStates: {},
     activeRungId: null,
@@ -120,6 +162,8 @@ export function stepSimState(project: LadderProject, state: SimState, options: S
     scanCount: result.scanCount,
     values: result.values,
     timers: result.timers,
+    counters: result.counters,
+    words: result.words,
     rungStates: result.rungStates,
     elementStates: result.elementStates,
     activeRungId: result.activeRungId,

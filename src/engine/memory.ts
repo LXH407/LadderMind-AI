@@ -6,8 +6,10 @@
  * - 线圈写入的是「本扫描输出映像」，扫描末才整体刷新到 Y/M；
  * - 因此同一扫描内同时按下 X0 与 X1 时，Y0、Y1 可能同时亮一个扫描周期（互锁下一扫描生效）。
  */
-import type { LadderProject, SimState } from '../types';
-import { parseAddress } from '../utils/address';
+import type { LadderProject, SimState, WordImages } from '../types';
+import { parseAddress, WORD_AREA_RANGES } from '../utils/address';
+import type { CounterMemory } from './counters';
+import { createCounter } from './counters';
 import type { TimerMemory } from './timers';
 
 /** X 区长度（X0..X17） */
@@ -16,6 +18,18 @@ export const INPUT_COUNT = 18;
 export const OUTPUT_COUNT = 18;
 /** M 区长度（M0..M31） */
 export const INTERNAL_COUNT = 32;
+
+/** 空字区映像（按 v1 容量初始化） */
+export function createWordImages(source?: Partial<WordImages>): WordImages {
+  const make = (area: 'IW' | 'QW' | 'MW') => {
+    const count = WORD_AREA_RANGES[area];
+    const bits = new Array<number>(count).fill(0);
+    const incoming = source?.[area];
+    if (incoming) for (let i = 0; i < count; i += 1) bits[i] = Number(incoming[i]) || 0;
+    return bits;
+  };
+  return { IW: make('IW'), QW: make('QW'), MW: make('MW') };
+}
 
 export interface Memory {
   /** 本扫描输入映像（冻结，触点读到） */
@@ -30,8 +44,10 @@ export interface Memory {
   writeInternal: boolean[];
   /** T 区：地址 → 定时器内存 */
   timers: Record<string, TimerMemory>;
-  /** 字区（预留给 INT/REAL） */
-  words: Record<string, number>;
+  /** C 区：地址 → 计数器内存 */
+  counters: Record<string, CounterMemory>;
+  /** 字区映像（MW 单映像，QW 扫描末提交） */
+  words: WordImages;
 }
 
 /** 补齐定长布尔数组，禁止 undefined */
@@ -47,7 +63,7 @@ function parseIndex(address: string | undefined): { area: string; index: number 
   return parsed ? { area: parsed.area, index: parsed.index } : null;
 }
 
-/** 读位：X → 本扫描输入映像；Y/M → 上一扫描末映像；T → 定时器完成位（本扫描实时） */
+/** 读位：X → 本扫描输入映像；Y/M → 上一扫描末映像；T → 定时器完成位；C → 计数器完成位 */
 export function readBit(memory: Memory, address?: string): boolean {
   const parsed = parseIndex(address);
   if (!parsed) return false;
@@ -60,9 +76,24 @@ export function readBit(memory: Memory, address?: string): boolean {
       return Boolean(memory.readInternal[parsed.index]);
     case 'T':
       return Boolean(memory.timers[`T${parsed.index}`]?.done);
+    case 'C':
+      return Boolean(memory.counters[`C${parsed.index}`]?.done);
     default:
       return false;
   }
+}
+
+/** 读字：MW 单映像；QW 读上一扫描末提交映像；IW 锁存输入字 */
+export function readWord(memory: Memory, area: 'IW' | 'QW' | 'MW', index: number): number {
+  return Number(memory.words[area][index]) || 0;
+}
+
+/** 写字：仅 MW / QW 可写；IW 忽略写入（编译期已拒绝） */
+export function writeWord(memory: Memory, area: 'IW' | 'QW' | 'MW', index: number, value: number): void {
+  if (area === 'IW') return;
+  const list = memory.words[area];
+  if (index < 0 || index >= list.length) return;
+  list[index] = value;
 }
 
 /** 写位：仅 Y / M 可写；X 视为接线错误忽略写入；T 由 TON 维护 */
@@ -107,6 +138,7 @@ export function createMemory(
   const readOutputs = padBits(prev.io.outputs, OUTPUT_COUNT);
   const readInternal = padBits(prev.io.internal, INTERNAL_COUNT);
   const timers: Record<string, TimerMemory> = {};
+  const counters: Record<string, CounterMemory> = {};
 
   // 先继承上一扫描的定时器，再按项目 TON 补齐（预设改动由 TON 求值时复位）
   prev.timers.forEach((timer) => {
@@ -117,16 +149,33 @@ export function createMemory(
       lastInput: timer.timing,
     };
   });
+  prev.counters?.forEach((counter) => {
+    counters[counter.address] = {
+      preset: counter.preset,
+      current: counter.current,
+      done: counter.done,
+      // 保留上一扫描计数输入电平，否则输入保持时会每个扫描都当上升沿
+      lastCU: counter.lastCU ?? false,
+      lastCD: counter.lastCD ?? false,
+    };
+  });
   project.rungs.forEach((rung) => {
     rung.elements.forEach((element) => {
-      if (element.kind !== 'TON' || !element.address) return;
-      if (!timers[element.address]) {
+      if (element.kind === 'TON' && element.address && !timers[element.address]) {
         timers[element.address] = {
           presetMs: element.presetMs ?? 0,
           elapsedMs: 0,
           done: false,
           lastInput: false,
         };
+      }
+      if (
+        (element.kind === 'CTU' || element.kind === 'CTD' || element.kind === 'CTUD') &&
+        element.address &&
+        !counters[element.address]
+      ) {
+        const preset = typeof element.counter?.preset === 'number' ? element.counter.preset : 0;
+        counters[element.address] = createCounter(preset);
       }
     });
   });
@@ -138,6 +187,8 @@ export function createMemory(
     writeOutputs: [...readOutputs],
     writeInternal: [...readInternal],
     timers,
-    words: {},
+    counters,
+    // QW 读上一扫描末映像、写本扫描映像；简化起见读写共用一份（扫描末以 write 映像提交）
+    words: createWordImages(prev.words),
   };
 }

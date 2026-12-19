@@ -1,5 +1,5 @@
 import { Fragment, memo } from 'react';
-import type { LadderElement, Rung, SimTimerRuntime } from '../../types';
+import type { LadderElement, Rung, SimCounterRuntime, SimTimerRuntime } from '../../types';
 import { ELEMENT_GLYPHS, ELEMENT_KIND_LABELS } from '../../constants/addresses';
 import { useFormatAddress } from '../../hooks/useAddressDisplay';
 import { projectStore } from '../../store/projectStore';
@@ -52,7 +52,7 @@ function buildStages(elements: LadderElement[]): Stage[] {
 }
 
 function elementConductive(element: LadderElement, elementStates: Record<string, boolean>): boolean {
-  if (element.kind === 'TON' || element.kind === 'INTERLOCK') return true;
+  if (element.kind === 'TON' || element.kind === 'INTERLOCK' || element.kind === 'MATH') return true;
   return Boolean(elementStates[element.id]);
 }
 
@@ -69,15 +69,27 @@ interface ElementNodeProps {
   selected: boolean;
   names: Record<string, string>;
   timer?: SimTimerRuntime;
+  counter?: SimCounterRuntime;
   onSelect: () => void;
 }
 
-function ElementNode({ element, energized, selected, names, timer, onSelect }: ElementNodeProps) {
+function ElementNode({ element, energized, selected, names, timer, counter, onSelect }: ElementNodeProps) {
   const format = useFormatAddress();
-  const address = format(element.address);
   const isInterlock = element.kind === 'INTERLOCK';
+  const isCompare = element.kind === 'CMP';
+  const isMath = element.kind === 'MATH';
+  const isCounter = element.kind === 'CTU' || element.kind === 'CTD' || element.kind === 'CTUD';
+  const compare = element.compare;
+  const math = element.math;
+  const label = isCompare
+    ? `${compare?.left ?? 'MW0'} ${compare?.op ?? '>='} ${compare?.right ?? '0'}`
+    : isMath
+      ? `${math?.dst ?? 'MW0'} := ${math?.a ?? '0'}${math?.op === 'MOV' ? '' : ` ${math?.op ?? 'ADD'} ${math?.b ?? '0'}`}`
+      : format(element.address);
   const interlockTarget = element.interlock?.targetAddress ? format(element.interlock.targetAddress) : '';
-  const name = isInterlock ? element.interlock?.note ?? '互锁标注' : names[element.address] ?? '';
+  const name = isInterlock
+    ? element.interlock?.note ?? '互锁标注'
+    : names[element.address] ?? '';
   const classes = [
     'lm-el',
     `lm-el--${element.kind.toLowerCase()}`,
@@ -92,12 +104,12 @@ function ElementNode({ element, energized, selected, names, timer, onSelect }: E
       type="button"
       className={classes}
       data-address={element.address || undefined}
-      data-display-address={address || undefined}
+      data-display-address={label || undefined}
       aria-pressed={selected}
-      aria-label={`${ELEMENT_KIND_LABELS[element.kind]} ${isInterlock ? interlockTarget : address} ${
+      aria-label={`${ELEMENT_KIND_LABELS[element.kind]} ${isInterlock ? interlockTarget : label} ${
         energized ? '得电' : '未得电'
       }`}
-      title={`${ELEMENT_KIND_LABELS[element.kind]} ${isInterlock ? `互锁 ${interlockTarget}` : address}${
+      title={`${ELEMENT_KIND_LABELS[element.kind]} ${isInterlock ? `互锁 ${interlockTarget}` : label}${
         name ? ` · ${name}` : ''
       }${element.kind === 'TON' && element.presetMs ? ` · 预设 ${formatDuration(element.presetMs)}` : ''}`}
       onClick={(event) => {
@@ -111,8 +123,13 @@ function ElementNode({ element, energized, selected, names, timer, onSelect }: E
       {isInterlock ? (
         <span className="lm-el__addr">互锁 {interlockTarget}</span>
       ) : (
-        <span className="lm-el__addr">{address}</span>
+        <span className="lm-el__addr">{label}</span>
       )}
+      {isCounter ? (
+        <span className="lm-el__timer-text" data-counter-value={counter?.current ?? 0}>
+          {counter?.current ?? 0}/{counter?.preset ?? 0}
+        </span>
+      ) : null}
       {element.kind === 'TON' && timer ? (
         <span className="lm-el__timer">
           <span className="lm-el__timer-track" aria-hidden="true">
@@ -138,6 +155,7 @@ interface RungRowProps {
   energized: boolean;
   elementStates: Record<string, boolean>;
   timers: SimTimerRuntime[];
+  counters: SimCounterRuntime[];
   names: Record<string, string>;
   selectedElementId: string | null;
   /** 运行中禁止结构编辑（删除 / 移动） */
@@ -157,6 +175,7 @@ function RungRowComponent({
   energized,
   elementStates,
   timers,
+  counters,
   names,
   selectedElementId,
   locked,
@@ -186,6 +205,8 @@ function RungRowComponent({
 
   const timerOf = (element: LadderElement): SimTimerRuntime | undefined =>
     timers.find((timer) => timer.elementId === element.id) ?? timers.find((timer) => timer.address === element.address);
+  const counterOf = (element: LadderElement): SimCounterRuntime | undefined =>
+    counters.find((item) => item.elementId === element.id) ?? counters.find((item) => item.address === element.address);
 
   // 支路内导线：串联链上「前面全部导通」才点亮
   const branchWires = new Map<string, boolean[]>();
@@ -293,6 +314,7 @@ function RungRowComponent({
                 selected={stage.elements[0].id === selectedElementId}
                 names={names}
                 timer={timerOf(stage.elements[0])}
+                counter={counterOf(stage.elements[0])}
                 onSelect={() => onSelectElement(stage.elements[0].id)}
               />
             ) : (
@@ -315,6 +337,7 @@ function RungRowComponent({
                           selected={element.id === selectedElementId}
                           names={names}
                           timer={timerOf(element)}
+                          counter={counterOf(element)}
                           onSelect={() => onSelectElement(element.id)}
                         />
                       </Fragment>
@@ -359,6 +382,18 @@ function areEqual(previous: RungRowProps, next: RungRowProps): boolean {
       const before = previous.timers.find((timer) => timer.elementId === element.id || timer.address === element.address);
       const after = next.timers.find((timer) => timer.elementId === element.id || timer.address === element.address);
       if (before?.elapsedMs !== after?.elapsedMs || before?.done !== after?.done) return false;
+    }
+  }
+  if (previous.counters !== next.counters) {
+    for (const element of next.rung.elements) {
+      if (element.kind !== 'CTU' && element.kind !== 'CTD' && element.kind !== 'CTUD') continue;
+      const before = previous.counters.find(
+        (counter) => counter.elementId === element.id || counter.address === element.address,
+      );
+      const after = next.counters.find(
+        (counter) => counter.elementId === element.id || counter.address === element.address,
+      );
+      if (before?.current !== after?.current || before?.done !== after?.done) return false;
     }
   }
   return true;

@@ -20,6 +20,7 @@ export function RungList({ selectedRungId, selectedElementId, locked, onSelectRu
   const rungStates = useStoreSelector(simStore, (state) => state.rungStates);
   const elementStates = useStoreSelector(simStore, (state) => state.elementStates);
   const timers = useStoreSelector(simStore, (state) => state.timers);
+  const counters = useStoreSelector(simStore, (state) => state.counters);
   const activeRungId = useStoreSelector(simStore, (state) => state.activeRungId);
   const names = useMemo(() => selectVariableNames(project), [project]);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -49,6 +50,7 @@ export function RungList({ selectedRungId, selectedElementId, locked, onSelectRu
           energized={Boolean(rungStates[rung.id])}
           elementStates={elementStates}
           timers={timers}
+          counters={counters}
           names={names}
           selectedElementId={rung.id === selectedRungId ? selectedElementId : null}
           locked={locked}

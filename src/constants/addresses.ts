@@ -7,7 +7,11 @@ export const AREA_LABELS: Record<VariableArea, string> = {
   M: '中间继电器',
   T: '定时器',
   C: '计数器',
+  IW: '输入字',
+  QW: '输出字',
+  MW: '中间字',
 };
+
 
 /** 变量表「来源」列的展示文案 */
 export const ORIGIN_LABELS = {
@@ -54,6 +58,11 @@ export const ELEMENT_KIND_LABELS: Record<ElementKind, string> = {
   SET: '置位',
   RESET: '复位',
   TON: 'TON',
+  CTU: 'CTU',
+  CTD: 'CTD',
+  CTUD: 'CTUD',
+  CMP: '比较',
+  MATH: '运算',
   INTERLOCK: '互锁',
 };
 
@@ -65,6 +74,11 @@ export const ELEMENT_GLYPHS: Record<ElementKind, string> = {
   SET: '(S)',
   RESET: '(R)',
   TON: 'TON',
+  CTU: 'CTU',
+  CTD: 'CTD',
+  CTUD: 'CTUD',
+  CMP: '>=',
+  MATH: ':=',
   INTERLOCK: '锁',
 };
 
@@ -76,6 +90,11 @@ export const DEFAULT_ELEMENT_ADDRESS: Record<ElementKind, string> = {
   SET: 'Y0',
   RESET: 'Y0',
   TON: 'T0',
+  CTU: 'C0',
+  CTD: 'C0',
+  CTUD: 'C0',
+  CMP: '',
+  MATH: '',
   INTERLOCK: '',
 };
 

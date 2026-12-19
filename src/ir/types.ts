@@ -16,7 +16,7 @@ import type { Rung } from '../types';
 export const IR_VERSION = 1;
 
 /** 编译器版本：任何影响产物的改动都要 +1（指纹缓存的安全边界） */
-export const COMPILER_VERSION = '0.1.0-ir-p1';
+export const COMPILER_VERSION = '0.2.0-ir-counters';
 
 /* ---------------- 类型系统 ---------------- */
 
@@ -266,6 +266,8 @@ export interface InstanceSlot {
   sizeBytes: number;
   fbTypeId: string;
   fields: InstanceField[];
+  /** 实例初值（计数器预设值等常量参数；字地址预设由指令操作数运行期给出） */
+  initial?: number;
 }
 
 export interface AreaPolicy {
@@ -360,6 +362,8 @@ export interface CompileStats {
   instrCount: number;
   tempSlots: number;
   timerInstances: number;
+  /** 计数器实例数（CTU / CTD / CTUD） */
+  counterInstances: number;
 }
 
 export interface CompileResult {

@@ -2,11 +2,17 @@
  * 变量表相关类型（阶段 1 冻结契约）
  */
 
-/** 地址区：X 输入 / Y 输出 / M 内部中间继电器 / T 定时器 / C 计数器 */
-export type VariableArea = 'X' | 'Y' | 'M' | 'T' | 'C';
+/**
+ * 地址区：X 输入 / Y 输出 / M 内部中间继电器 / T 定时器 / C 计数器；
+ * IW / QW / MW 为字区（v1 独立字区，不复用位区字节）。
+ */
+export type VariableArea = 'X' | 'Y' | 'M' | 'T' | 'C' | 'IW' | 'QW' | 'MW';
+
+/** 字区（16/32 位数值区） */
+export type WordArea = 'IW' | 'QW' | 'MW';
 
 /** 变量数据类型 */
-export type VariableType = 'BOOL' | 'TIMER' | 'WORD';
+export type VariableType = 'BOOL' | 'TIMER' | 'COUNTER' | 'WORD' | 'INT' | 'DINT' | 'REAL';
 
 /** 变量「当前值」的来源，对应变量表「来源」列 */
 export type VariableOrigin =

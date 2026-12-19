@@ -21,6 +21,9 @@ const AREA_NAMES: Record<VariableArea, string> = {
   M: '中间继电器',
   T: '定时器',
   C: '计数器',
+  IW: '输入字',
+  QW: '输出字',
+  MW: '中间字',
 };
 
 function createDiff(issue: RuleIssue, title: string, summary: string, ops: AIDiffOp[]): AIDiff {

@@ -1,7 +1,10 @@
 import type {
+  CompareSpec,
+  CounterSpec,
   ElementKind,
   LadderElement,
   LadderProject,
+  MathSpec,
   Rung,
   Variable,
   VariableOrigin,
@@ -26,6 +29,12 @@ export interface ElementSpec {
   parallelBranch?: number;
   /** 互锁标注（kind === 'INTERLOCK'） */
   interlock?: { targetAddress: string; note: string };
+  /** 计数器参数（CTU / CTD / CTUD） */
+  counter?: CounterSpec;
+  /** 比较触点参数（CMP） */
+  compare?: CompareSpec;
+  /** 运算块参数（MATH） */
+  math?: MathSpec;
   comment?: string;
 }
 
@@ -87,6 +96,9 @@ export function buildProject(spec: ProjectSpec): LadderProject {
       parallelGroup: elementSpec.parallelGroup,
       parallelBranch: elementSpec.parallelBranch,
       interlock: elementSpec.interlock,
+      counter: elementSpec.counter,
+      compare: elementSpec.compare,
+      math: elementSpec.math,
       comment: elementSpec.comment,
     }));
     return {

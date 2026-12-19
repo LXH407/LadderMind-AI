@@ -12,19 +12,65 @@ export const PROJECT_SCHEMA_VERSION = 2;
 /**
  * 梯形图元件种类。
  * INTERLOCK 是「互锁标注」：不参与导电求值，只参与渲染与规则检查。
+ * v1 新增：CTU / CTD / CTUD（计数器）、CMP（比较触点）、MATH（算术 / 传送块）。
  */
-export type ElementKind = 'NO' | 'NC' | 'COIL' | 'SET' | 'RESET' | 'TON' | 'INTERLOCK';
+export type ElementKind =
+  | 'NO'
+  | 'NC'
+  | 'COIL'
+  | 'SET'
+  | 'RESET'
+  | 'TON'
+  | 'CTU'
+  | 'CTD'
+  | 'CTUD'
+  | 'CMP'
+  | 'MATH'
+  | 'INTERLOCK';
+
+/** 比较触点运算符（两侧可为字地址或整数常数） */
+export type CompareOperator = '==' | '<>' | '>' | '>=' | '<' | '<=';
+
+/** 运算块运算符；MOV 为单操作数传送 */
+export type MathOperator = 'ADD' | 'SUB' | 'MUL' | 'DIV' | 'MOV';
+
+/** 计数器参数：预设值（整数常数或字地址）、复位输入（位地址，可空） */
+export interface CounterSpec {
+  preset: number | string;
+  reset: string;
+}
+
+/** 比较触点参数：`left op right`，两侧为字地址 / 常数 / C0.CV */
+export interface CompareSpec {
+  op: CompareOperator;
+  left: string;
+  right: string;
+}
+
+/** 运算块参数：`dst := a op b`（MOV 只用 a） */
+export interface MathSpec {
+  op: MathOperator;
+  dst: string;
+  a: string;
+  b: string;
+}
 
 /** 单个梯形图元件（行为 + 地址 + 位置，不携带运行时值） */
 export interface LadderElement {
   id: string;
   kind: ElementKind;
-  /** 关联地址，例如 X0 / Y0 / T0；INTERLOCK 不占用地址，为空字符串 */
+  /** 关联地址，例如 X0 / Y0 / T0 / C0 / C0.Q；INTERLOCK、CMP、MATH 不占用地址，为空字符串 */
   address: string;
   /** 元件显示别名（可选，缺省使用变量名称） */
   label?: string;
   /** TON 预设时间（ms） */
   presetMs?: number;
+  /** 计数器参数（kind 为 CTU / CTD / CTUD 时填写） */
+  counter?: CounterSpec;
+  /** 比较触点参数（kind 为 CMP 时填写） */
+  compare?: CompareSpec;
+  /** 运算块参数（kind 为 MATH 时填写） */
+  math?: MathSpec;
   /** 互锁组标记，例如 'forward-reverse'（梯级级互锁分组） */
   group?: string;
   /**

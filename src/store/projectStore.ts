@@ -3,7 +3,7 @@ import type { ElementKind, LadderElement, LadderProject, Rung, Variable } from '
 import { buildTemplateProject } from '../templates';
 import { DEFAULT_ELEMENT_ADDRESS } from '../constants/addresses';
 import { LIMITS } from '../constants/limits';
-import { normalizeAddress, parseArea } from '../utils/address';
+import { normalizeAddress, parseArea, parseWordOperand } from '../utils/address';
 import { createId } from '../utils/id';
 import { nowIso } from '../utils/time';
 
@@ -135,19 +135,57 @@ function ensureVariable(project: LadderProject, address: string): LadderProject 
 
   const area = parseArea(normalized) ?? 'M';
   const isTimer = area === 'T';
+  const isCounter = area === 'C' && !normalized.includes('.');
+  const isCounterMember = area === 'C' && normalized.includes('.Q');
+  const isWord = area === 'IW' || area === 'QW' || area === 'MW';
+  const type = isTimer
+    ? 'TIMER'
+    : isCounter
+      ? 'COUNTER'
+      : isWord
+        ? area === 'MW'
+          ? 'DINT'
+          : 'INT'
+        : 'BOOL';
+  const name = isTimer
+    ? `${normalized} 定时器`
+    : isCounter
+      ? `${normalized} 计数器`
+      : isCounterMember
+        ? `${normalized} 完成位`
+        : isWord
+          ? `${normalized} 字变量`
+          : `${normalized}（自动创建）`;
   const variable: Variable = {
-    id: `var-${normalized.toLowerCase()}`,
+    id: `var-${normalized.toLowerCase().replace('.', '-')}`,
     address: normalized,
     area,
-    name: isTimer ? `${normalized} 定时器` : `${normalized}（自动创建）`,
-    type: isTimer ? 'TIMER' : 'BOOL',
-    value: false,
+    name,
+    type,
+    value: isWord ? 0 : false,
     origin: 'local',
-    monitored: area === 'Y' || area === 'T',
+    monitored: area === 'Y' || area === 'T' || area === 'C' || isWord,
     forced: false,
     remoteState: area === 'X' ? 'writable' : 'readonly',
   };
   return { ...project, variables: [...project.variables, variable] };
+}
+
+/** 比较 / 运算块里引用的字地址自动建变量，保证变量表能监视 */
+function ensureWordOperands(project: LadderProject, element: LadderElement): LadderProject {
+  const addresses: string[] = [];
+  if (element.kind === 'CMP' && element.compare) {
+    addresses.push(element.compare.left, element.compare.right);
+  }
+  if (element.kind === 'MATH' && element.math) {
+    addresses.push(element.math.dst, element.math.a);
+    if (element.math.op !== 'MOV') addresses.push(element.math.b);
+  }
+  return addresses.reduce((next, raw) => {
+    const parsed = parseWordOperand(raw);
+    if (parsed?.kind === 'word') return ensureVariable(next, `${parsed.area}${parsed.index}`);
+    return next;
+  }, project);
 }
 
 function updateRung(
@@ -279,18 +317,25 @@ export function projectReducer(state: ProjectState, action: ProjectAction): Proj
       if (!rung) return state;
       if (rung.elements.length >= LIMITS.maxElementsPerRung) return state;
       const isInterlock = action.kind === 'INTERLOCK';
+      const isCounter = action.kind === 'CTU' || action.kind === 'CTD' || action.kind === 'CTUD';
       const element: LadderElement = {
         id: createId('el'),
         kind: action.kind,
         address: DEFAULT_ADDRESS[action.kind],
         presetMs: action.kind === 'TON' ? 3000 : undefined,
         interlock: isInterlock ? { targetAddress: 'Y1', note: '互锁标注' } : undefined,
+        counter: isCounter ? { preset: 10, reset: '' } : undefined,
+        compare: action.kind === 'CMP' ? { op: '>=', left: 'MW0', right: '10' } : undefined,
+        math: action.kind === 'MATH' ? { op: 'ADD', dst: 'MW1', a: 'MW0', b: '1' } : undefined,
       };
       const next = updateRung(project, action.rungId, (item) => ({ ...item, elements: [...item.elements, element] }));
+      const withVars = isInterlock
+        ? next
+        : ensureWordOperands(ensureVariable(next, element.address), element);
       return {
         ...state,
         dirty: true,
-        project: isInterlock ? { ...next, updatedAt: nowIso() } : { ...ensureVariable(next, element.address), updatedAt: nowIso() },
+        project: { ...withVars, updatedAt: nowIso() },
       };
     }
     case 'element/update': {
@@ -307,11 +352,20 @@ export function projectReducer(state: ProjectState, action: ProjectAction): Proj
         ),
       }));
       const address = patch.address;
+      const updated = next.rungs
+        .flatMap((rung) => rung.elements)
+        .find((element) => element.id === action.elementId);
+      const withVars = updated
+        ? ensureWordOperands(
+            typeof address === 'string' ? ensureVariable(next, address) : next,
+            updated,
+          )
+        : next;
       return {
         ...state,
         dirty: true,
         project: {
-          ...(typeof address === 'string' ? ensureVariable(next, address) : next),
+          ...withVars,
           updatedAt: nowIso(),
         },
       };

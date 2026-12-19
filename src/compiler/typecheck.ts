@@ -4,16 +4,35 @@
  * 只读项目模型，不 import 规则引擎（`src/rules/**`），避免 `compiler → rules` 的反向依赖；
  * 但判定口径与规则引擎保持一致（见各条注释里的"对齐规则"）。
  *
- * 产出：诊断列表 + 定时器实例绑定表 + 元件引用地址集合（供分配器使用）。
+ * 产出：诊断列表 + 定时器 / 计数器实例绑定表 + 元件引用地址集合（供分配器使用）。
  */
 import { LIMITS } from '../constants/limits';
-import type { LadderElement, LadderProject, Rung, Variable, VariableArea } from '../types';
-import { ADDRESS_RANGES, addressRangeText } from '../utils/address';
+import type {
+  CompareSpec,
+  LadderElement,
+  LadderProject,
+  MathSpec,
+  Rung,
+  Variable,
+  VariableArea,
+  WordArea,
+} from '../types';
+import {
+  ADDRESS_RANGES,
+  addressRangeText,
+  isCompareOperator,
+  isMathOperator,
+  isWordArea,
+  parseAddress,
+  validateWordOperand,
+  type WordOperandParsed,
+} from '../utils/address';
 import { resolveAddress } from '../ir/addressSpace';
-import type { CompileError, Severity } from '../ir/types';
+import type { CompileError, Severity, TypeRef } from '../ir/types';
 
 const CONTACT_KINDS: ReadonlyArray<LadderElement['kind']> = ['NO', 'NC'];
 const WRITE_KINDS: ReadonlyArray<LadderElement['kind']> = ['COIL', 'SET', 'RESET'];
+const COUNTER_KINDS: ReadonlyArray<LadderElement['kind']> = ['CTU', 'CTD', 'CTUD'];
 
 export interface TimerBinding {
   address: string;
@@ -25,14 +44,32 @@ export interface ReferencedAddress {
   /** 项目内部区（X / Y / M / T / C） */
   variableArea: VariableArea;
   index: number;
+  /** 计数器实例的内建 FB 类型（CTU / CTD / CTUD） */
+  fbTypeId?: string;
+  /** 计数器常数预设值（字地址预设由指令操作数运行期给出） */
+  counterPreset?: number;
+}
+
+/** 字操作数引用（比较 / 运算块），供分配器建符号表与交叉引用 */
+export interface WordReference {
+  area: WordArea;
+  index: number;
+  /** 出现在哪些元件的哪个位置（元素 id 列表） */
+  elementIds: string[];
+  /** 读写方向 */
+  access: 'read' | 'write';
 }
 
 export interface TypecheckResult {
   errors: CompileError[];
   /** T 地址 → 绑定它的 TON 元件；>1 说明同一实例被重复占用（E2007） */
   timerBindings: Map<string, TimerBinding[]>;
+  /** C 地址 → 绑定它的计数器元件；>1 报 E2010 */
+  counterBindings: Map<string, TimerBinding[]>;
   /** 元件引用到的全部规范地址（含变量表未声明的隐式地址） */
   referenced: Map<string, ReferencedAddress>;
+  /** 字地址 → 引用聚合（MW0 / IW0 / QW0） */
+  wordReferences: Map<string, WordReference>;
   variableByAddress: Map<string, Variable>;
 }
 
@@ -61,6 +98,15 @@ function isWrite(element: LadderElement): boolean {
   return WRITE_KINDS.includes(element.kind);
 }
 
+function isCounter(element: LadderElement): boolean {
+  return COUNTER_KINDS.includes(element.kind);
+}
+
+/** 会产生写入效果的元件（用于「梯级必须有输出」判定） */
+function isOutput(element: LadderElement): boolean {
+  return isWrite(element) || element.kind === 'TON' || isCounter(element) || element.kind === 'MATH';
+}
+
 function locOf(rung: Rung, element?: LadderElement, address?: string): IssueLoc {
   return {
     rungId: rung.id,
@@ -69,6 +115,10 @@ function locOf(rung: Rung, element?: LadderElement, address?: string): IssueLoc 
     address,
   };
 }
+
+/** 运算 / 比较的整数范围（用于编译期常量折叠的溢出诊断） */
+const INT_RANGE = { min: -32768, max: 32767 };
+const DINT_RANGE = { min: -2147483648, max: 2147483647 };
 
 /** 主串联干路上是否有该地址的常闭触点（并联支路不算互锁）——与规则引擎一致 */
 function hasNcContact(rung: Rung, address: string): boolean {
@@ -162,6 +212,276 @@ function checkInterlocks(
   }
 }
 
+/* ---------------- 字操作数 ---------------- */
+
+interface WordCheckContext {
+  errors: CompileError[];
+  rung: Rung;
+  element: LadderElement;
+  wordReferences: Map<string, WordReference>;
+  variableByAddress: Map<string, Variable>;
+  undecidedWarned: Set<string>;
+}
+
+function variableTypeRef(type: Variable['type'] | undefined): TypeRef {
+  switch (type) {
+    case 'REAL':
+      return { kind: 'elementary', id: 'REAL' };
+    case 'DINT':
+      return { kind: 'elementary', id: 'DINT' };
+    case 'WORD':
+      return { kind: 'elementary', id: 'WORD' };
+    case 'INT':
+      return { kind: 'elementary', id: 'INT' };
+    default:
+      return { kind: 'elementary', id: 'DINT' };
+  }
+}
+
+/** 字地址（MW0 / IW0 / QW0）在变量表中的类型；未声明时按 DINT 推断 */
+export function wordTypeOf(ctx: WordCheckContext, area: WordArea, index: number): TypeRef {
+  const variable = ctx.variableByAddress.get(`${area}${index}`);
+  return variableTypeRef(variable?.type);
+}
+
+/**
+ * 校验一个比较 / 运算操作数，并把字地址登记到引用表。
+ * 非法时产出 E3014（格式 / 越界 / 只读），未声明字变量产出 W2010（每个地址只报一次）。
+ */
+function checkWordOperand(
+  ctx: WordCheckContext,
+  raw: string,
+  role: string,
+  options: { allowConst: boolean; writable?: boolean; allowCounterCv?: boolean },
+): WordOperandParsed | null {
+  const check = validateWordOperand(raw, {
+    allowConst: options.allowConst,
+    writable: options.writable,
+    allowCounterCv: options.allowCounterCv,
+  });
+  if (!check.ok) {
+    add(
+      ctx.errors,
+      'E3014',
+      'error',
+      `第 ${ctx.rung.order} 梯级的${role}「${raw}」不合法：${check.error}。请修正该操作数后再编译。`,
+      locOf(ctx.rung, ctx.element, raw.trim().toUpperCase()),
+    );
+    return null;
+  }
+  const parsed = check.parsed;
+  if (!parsed) return null;
+  if (parsed.kind === 'word') {
+    const area = parsed.area as WordArea;
+    const index = parsed.index ?? 0;
+    const address = `${area}${index}`;
+    const existing = ctx.wordReferences.get(address);
+    const access = options.writable ? 'write' : 'read';
+    if (existing) {
+      if (!existing.elementIds.includes(ctx.element.id)) existing.elementIds.push(ctx.element.id);
+      if (access === 'write') existing.access = 'write';
+    } else {
+      ctx.wordReferences.set(address, { area, index, elementIds: [ctx.element.id], access });
+    }
+    if (!ctx.variableByAddress.has(address) && !ctx.undecidedWarned.has(address)) {
+      ctx.undecidedWarned.add(address);
+      add(
+        ctx.errors,
+        'W2010',
+        'warning',
+        `第 ${ctx.rung.order} 梯级的${role}引用了字地址「${address}」，但变量表中没有声明。编译会按 ${area} 区隐式分配；建议在变量表补一条 ${area} 变量，否则监控与远程读取无法显示该字。`,
+        locOf(ctx.rung, ctx.element, address),
+      );
+    }
+  }
+  if (parsed.kind === 'counter-cv') {
+    const index = parsed.counterIndex ?? 0;
+    const address = `C${index}`;
+    if (!ctx.variableByAddress.has(address) && !ctx.undecidedWarned.has(address)) {
+      ctx.undecidedWarned.add(address);
+      add(
+        ctx.errors,
+        'W2010',
+        'warning',
+        `第 ${ctx.rung.order} 梯级的${role}引用了计数器「${address}.CV」，但变量表中没有声明 ${address}。建议在变量表补一条 COUNTER 变量，否则计数器当前值无法在变量表与远程端读出。`,
+        locOf(ctx.rung, ctx.element, address),
+      );
+    }
+  }
+  return parsed;
+}
+
+/** 操作数的类型族：整数 / 实数 / 常数（常数兼容任何整数比较） */
+function wordFamily(parsed: WordOperandParsed, ctx: WordCheckContext): 'int' | 'real' | 'const' {
+  if (parsed.kind === 'const') {
+    return Number.isInteger(parsed.value) ? 'const' : 'real';
+  }
+  if (parsed.kind === 'counter-cv') return 'int';
+  const area = parsed.area as WordArea;
+  const type = wordTypeOf(ctx, area, parsed.index ?? 0);
+  return type.kind === 'elementary' && type.id === 'REAL' ? 'real' : 'int';
+}
+
+function validateCompare(ctx: WordCheckContext, spec: CompareSpec | undefined): void {
+  if (!spec || !isCompareOperator(spec.op)) {
+    add(
+      ctx.errors,
+      'E3014',
+      'error',
+      `第 ${ctx.rung.order} 梯级的比较触点运算符「${spec?.op ?? '空'}」不合法。期望 == / <> / > / >= / < / <= 之一；请重新选择运算符。`,
+      locOf(ctx.rung, ctx.element),
+    );
+    return;
+  }
+  const left = checkWordOperand(ctx, spec.left, '比较左操作数', { allowConst: true });
+  const right = checkWordOperand(ctx, spec.right, '比较右操作数', { allowConst: true });
+  if (!left || !right) return;
+
+  const leftFamily = wordFamily(left, ctx);
+  const rightFamily = wordFamily(right, ctx);
+  if (
+    (leftFamily === 'real' && rightFamily === 'int') ||
+    (leftFamily === 'int' && rightFamily === 'real')
+  ) {
+    add(
+      ctx.errors,
+      'W3011',
+      'warning',
+      `第 ${ctx.rung.order} 梯级的比较 ${spec.left} ${spec.op} ${spec.right} 两侧类型不一致（实数 vs 整数）。运行时会按实数比较，整数会被隐式提升；请确认这是本意，必要时统一变量类型。`,
+      locOf(ctx.rung, ctx.element),
+    );
+  }
+  if (leftFamily === 'const' && rightFamily === 'const') {
+    add(
+      ctx.errors,
+      'W3012',
+      'warning',
+      `第 ${ctx.rung.order} 梯级的比较 ${spec.left} ${spec.op} ${spec.right} 两侧都是常数，结果恒为定值，梯级不会随工艺变化。请把至少一侧改为字地址（如 MW0）。`,
+      locOf(ctx.rung, ctx.element),
+    );
+  }
+}
+
+function validateMath(ctx: WordCheckContext, spec: MathSpec | undefined): void {
+  if (!spec || !isMathOperator(spec.op)) {
+    add(
+      ctx.errors,
+      'E3014',
+      'error',
+      `第 ${ctx.rung.order} 梯级的运算块运算符「${spec?.op ?? '空'}」不合法。期望 ADD / SUB / MUL / DIV / MOV 之一；请重新选择运算符。`,
+      locOf(ctx.rung, ctx.element),
+    );
+    return;
+  }
+  const dst = checkWordOperand(ctx, spec.dst, '运算目标', {
+    allowConst: false,
+    writable: true,
+    allowCounterCv: false,
+  });
+  const a = checkWordOperand(ctx, spec.a, '运算操作数 a', { allowConst: true });
+  const b = spec.op === 'MOV' ? null : checkWordOperand(ctx, spec.b, '运算操作数 b', { allowConst: true });
+  if (!dst || !a) return;
+  if (spec.op !== 'MOV' && !b) return;
+
+  // 除零：常量 0 在编译期直接拦截（运行期变量为 0 由 R1001 诊断）
+  if (spec.op === 'DIV' && b?.kind === 'const' && Number(b.value) === 0) {
+    add(
+      ctx.errors,
+      'E3020',
+      'error',
+      `第 ${ctx.rung.order} 梯级的 DIV 除数为常数 0。除零在 PLC 上会触发运算异常；请改用非零常数或先判断除数（如 MW1 <> 0）。`,
+      locOf(ctx.rung, ctx.element),
+    );
+  }
+
+  // 常量折叠溢出：只有两侧都是常数时才能在编译期确定
+  if (spec.op !== 'MOV' && a.kind === 'const' && b?.kind === 'const') {
+    const left = Number(a.value);
+    const right = Number(b.value);
+    const folded =
+      spec.op === 'ADD' ? left + right : spec.op === 'SUB' ? left - right : spec.op === 'MUL' ? left * right : left / right;
+    const dstType = dst.kind === 'word' ? wordTypeOf(ctx, dst.area as WordArea, dst.index ?? 0) : null;
+    const typeId = dstType?.kind === 'elementary' ? dstType.id : null;
+    const range = typeId === 'INT' ? INT_RANGE : typeId === 'DINT' ? DINT_RANGE : null;
+    if (
+      Number.isFinite(folded) &&
+      ((range && (folded < range.min || folded > range.max)) ||
+        (spec.op === 'MUL' && Math.abs(folded) > Number.MAX_SAFE_INTEGER))
+    ) {
+      add(
+        ctx.errors,
+        'E3021',
+        'error',
+        `第 ${ctx.rung.order} 梯级的常量运算 ${left} ${spec.op} ${right} = ${folded} 超出目标地址类型范围。期望 ${typeId ?? 'DINT'} 范围内的值，实际溢出；请改用更大的类型（DINT / REAL）或修正常量。`,
+        locOf(ctx.rung, ctx.element),
+      );
+    }
+  }
+}
+
+/** 计数器参数校验：预设值（常数 / 字地址）与复位输入 */
+function validateCounter(
+  ctx: WordCheckContext,
+  element: LadderElement,
+  resolvedCanonical: string,
+  counterBindings: Map<string, TimerBinding[]>,
+  addDiagnostic: (code: string, severity: Severity, message: string, loc: IssueLoc) => void,
+): void {
+  const { rung } = ctx;
+  const spec = element.counter ?? { preset: 0, reset: '' };
+  if (!Array.isArray(counterBindings.get(resolvedCanonical))) counterBindings.set(resolvedCanonical, []);
+  counterBindings.get(resolvedCanonical)!.push({ address: resolvedCanonical, element, rung });
+
+  // 预设值
+  if (typeof spec.preset === 'number') {
+    if (!Number.isInteger(spec.preset) || spec.preset < 0 || spec.preset > LIMITS.maxCounterPreset) {
+      addDiagnostic(
+        'E3016',
+        'error',
+        `第 ${rung.order} 梯级的计数器「${resolvedCanonical}」预设值 ${spec.preset} 非法。期望 0 ~ ${LIMITS.maxCounterPreset} 的整数，实际超出范围；请修正预设值。`,
+        locOf(rung, element, resolvedCanonical),
+      );
+    }
+  } else if (element.kind === 'CTUD') {
+    addDiagnostic(
+      'E3016',
+      'error',
+      `第 ${rung.order} 梯级的 CTUD「${resolvedCanonical}」预设值用了字地址「${spec.preset}」。v1 的 CTUD 只支持常数预设（IR 的 3 个源操作数要同时容纳 CU / CD / R）；请改为常数，或改用 CTU / CTD。`,
+      locOf(rung, element, resolvedCanonical),
+    );
+  } else {
+    const preset = checkWordOperand(ctx, String(spec.preset), '计数器预设值', {
+      allowConst: true,
+      allowCounterCv: false,
+    });
+    if (preset?.kind === 'const') {
+      const value = Number(preset.value);
+      if (!Number.isInteger(value) || value < 0 || value > LIMITS.maxCounterPreset) {
+        addDiagnostic(
+          'E3016',
+          'error',
+          `第 ${rung.order} 梯级的计数器「${resolvedCanonical}」预设值 ${spec.preset} 非法。期望 0 ~ ${LIMITS.maxCounterPreset} 的整数；请修正预设值。`,
+          locOf(rung, element, resolvedCanonical),
+        );
+      }
+    }
+  }
+
+  // 复位输入（可选）：只接受 X / Y / M 位地址
+  const reset = spec.reset.trim();
+  if (reset) {
+    const parsed = parseAddress(reset);
+    if (!parsed || isWordArea(parsed.area) || parsed.area === 'T' || parsed.area === 'C') {
+      addDiagnostic(
+        'E3022',
+        'error',
+        `第 ${rung.order} 梯级的计数器「${resolvedCanonical}」复位输入「${spec.reset}」不合法。期望 I/Q/M 位地址（如 M0.1），实际无法解析或不是位地址；请修正复位输入。`,
+        locOf(rung, element, reset.toUpperCase()),
+      );
+    }
+  }
+}
+
 /**
  * 语义 + 类型检查。返回的诊断里 `error` 会中止后续阶段（不产出可执行 IR）。
  */
@@ -170,8 +490,11 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
   const variableByAddress = new Map<string, Variable>();
   const duplicateRows = new Map<string, number[]>();
   const referenced = new Map<string, ReferencedAddress>();
+  const wordReferences = new Map<string, WordReference>();
   const timerBindings = new Map<string, TimerBinding[]>();
+  const counterBindings = new Map<string, TimerBinding[]>();
   const writesByAddress = new Map<string, Array<{ element: LadderElement; rung: Rung }>>();
+  const undecidedWarned = new Set<string>();
 
   project.variables.forEach((variable, index) => {
     if (!variableByAddress.has(variable.address)) variableByAddress.set(variable.address, variable);
@@ -211,7 +534,7 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
     const closedGroups = new Set<string>();
 
     for (const element of rung.elements) {
-      // 并联组结构性检查：连续同一 id 才是一组；组内只允许触点
+      // 并联组结构性检查：连续同一 id 才是一组；组内只允许触点（比较触点算触点）
       const group = element.parallelGroup;
       if (group !== currentGroup) {
         if (currentGroup) closedGroups.add(currentGroup);
@@ -226,12 +549,12 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
           );
         }
       }
-      if (group && !isContact(element) && element.kind !== 'INTERLOCK') {
+      if (group && !isContact(element) && element.kind !== 'CMP' && element.kind !== 'INTERLOCK') {
         add(
           errors,
           'E1005',
           'error',
-          `第 ${rung.order} 梯级的并联支路内出现了 ${element.kind}（${element.address || '无地址'}）。期望支路内只有触点，实际含非触点元件；请把线圈/定时器移到主干末端。`,
+          `第 ${rung.order} 梯级的并联支路内出现了 ${element.kind}（${element.address || '无地址'}）。期望支路内只有触点或比较触点，实际含非触点元件；请把线圈 / 定时器 / 计数器移到主干末端。`,
           locOf(rung, element, element.address),
         );
       }
@@ -248,6 +571,27 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
           );
           continue;
         }
+        continue;
+      }
+
+      const wordCtx: WordCheckContext = {
+        errors,
+        rung,
+        element,
+        wordReferences,
+        variableByAddress,
+        undecidedWarned,
+      };
+
+      // 比较触点：地址为空，操作数在 compare 里
+      if (element.kind === 'CMP') {
+        validateCompare(wordCtx, element.compare);
+        continue;
+      }
+
+      // 运算块：地址为空，目标 / 操作数在 math 里
+      if (element.kind === 'MATH') {
+        validateMath(wordCtx, element.math);
         continue;
       }
 
@@ -268,7 +612,7 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
           errors,
           'E1003',
           'error',
-          `第 ${rung.order} 梯级的地址「${element.address}」格式不正确。期望 I/Q/M 位地址（如 I0.0）或 T/C 实例地址（如 T0），实际无法解析；请修正。`,
+          `第 ${rung.order} 梯级的地址「${element.address}」格式不正确。期望 I/Q/M 位地址（如 I0.0）、T/C 实例地址（如 T0）或 C0.Q 完成位，实际无法解析；请修正。`,
           locOf(rung, element, element.address),
         );
         continue;
@@ -276,6 +620,87 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
 
       const canonical = resolved.canonical;
       const { variableArea, index } = resolved;
+
+      // 计数器：C 区、同址多实例、预设值 / 复位输入
+      if (isCounter(element)) {
+        if (variableArea !== 'C') {
+          add(
+            errors,
+            'E3002',
+            'error',
+            `第 ${rung.order} 梯级的 ${element.kind} 绑定到「${canonical}」（${variableArea} 区）。期望 C 区计数器实例（如 C0），实际类型不匹配；请改用 C0 ~ C${ADDRESS_RANGES.C - 1}。`,
+            locOf(rung, element, canonical),
+          );
+          continue;
+        }
+        if (resolved.member) {
+          add(
+            errors,
+            'E1003',
+            'error',
+            `第 ${rung.order} 梯级的计数器实例地址「${element.address}」带了成员后缀。计数器指令只接受 C0 形式，完成位 C0.Q / 当前值 C0.CV 只能作为触点或操作数读取；请去掉后缀。`,
+            locOf(rung, element, canonical),
+          );
+          continue;
+        }
+        if (index >= ADDRESS_RANGES.C) {
+          add(
+            errors,
+            'E1003',
+            'error',
+            `第 ${rung.order} 梯级的计数器地址「${canonical}」超出容量。期望 ${addressRangeText('C')}，实际序号 ${index}；请改用范围内的地址。`,
+            locOf(rung, element, canonical),
+          );
+          continue;
+        }
+        if (!referenced.has(canonical)) {
+          referenced.set(canonical, {
+            variableArea: 'C',
+            index,
+            fbTypeId: element.kind,
+            counterPreset: typeof element.counter?.preset === 'number' ? element.counter.preset : undefined,
+          });
+        }
+        const variable = variableByAddress.get(canonical);
+        if (!variable) {
+          add(
+            errors,
+            'W2004',
+            'warning',
+            `第 ${rung.order} 梯级的计数器「${canonical}」未在变量表声明。编译会隐式分配实例；建议补一条 COUNTER 变量，否则计数器当前值不会出现在变量表与远程端。`,
+            locOf(rung, element, canonical),
+          );
+        } else if (variable.type !== 'COUNTER') {
+          add(
+            errors,
+            'E3001',
+            'error',
+            `第 ${rung.order} 梯级的计数器「${canonical}」在变量表中是 ${variable.type} 类型。期望 COUNTER，实际 ${variable.type}；请把变量类型改为 COUNTER，或换一个 C 地址。`,
+            locOf(rung, element, canonical),
+          );
+        }
+        validateCounter(
+          wordCtx,
+          element,
+          canonical,
+          counterBindings,
+          (code, severity, message, loc) => add(errors, code, severity, message, loc),
+        );
+        continue;
+      }
+
+      // 字区地址只能出现在比较 / 运算块里
+      if (isWordArea(variableArea) || resolved.ref.width === 'WORD') {
+        add(
+          errors,
+          'E9002',
+          'error',
+          `第 ${rung.order} 梯级的「${canonical}」是字地址，但当前元件（${element.kind}）只接受位地址。期望位元件（I/Q/M、T、C.Q），实际为字；请改用比较触点或运算块处理字变量。`,
+          locOf(rung, element, canonical),
+        );
+        continue;
+      }
+
       if (!referenced.has(canonical)) referenced.set(canonical, { variableArea, index });
 
       const capacity = ADDRESS_RANGES[variableArea];
@@ -302,25 +727,27 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
         );
       }
 
-      // C 区在引擎侧尚未实现（§9.5 D-03），编译层必须明确报"未实现"，不能静默通过
+      // C 区触点：C0 / C0.Q 读完成位；C0.CV 是字，不能当触点
       if (variableArea === 'C') {
-        add(
-          errors,
-          'E9001',
-          'error',
-          `第 ${rung.order} 梯级的地址「${canonical}」属于 C（计数器）区。v1 的计数器实例语义尚未实现，编译层不会生成任何可用指令；请改用 T 区定时器或先从程序中移除该元件。`,
-          locOf(rung, element, canonical),
-        );
+        if (resolved.member === 'CV') {
+          add(
+            errors,
+            'E1003',
+            'error',
+            `第 ${rung.order} 梯级的触点「${element.address}」使用了计数器当前值 C0.CV。C0.CV 是字（只读），不能当触点；请改用比较触点（如 C0.CV >= 10）或完成位 C0.Q。`,
+            locOf(rung, element, canonical),
+          );
+        }
         continue;
       }
 
-      // 字变量在 LD 视图（触点/线圈）中没有语义（§9.5 D-04）
-      if (variable?.type === 'WORD') {
+      // 字变量在 LD 视图（触点/线圈）中没有语义
+      if (variable && ['WORD', 'INT', 'DINT', 'REAL'].includes(variable.type)) {
         add(
           errors,
           'E9002',
           'error',
-          `第 ${rung.order} 梯级的地址「${canonical}」是 WORD 类型，但 v1 的 LD 触点/线圈只支持 BOOL 与 TIMER。期望布尔位元件，实际为字变量；请改用布尔变量，或等待字区指令实现。`,
+          `第 ${rung.order} 梯级的地址「${canonical}」是 ${variable.type} 类型，但 v1 的 LD 触点/线圈只支持 BOOL 与 TIMER/COUNTER。期望布尔位元件，实际为字变量；请改用比较触点或运算块。`,
           locOf(rung, element, canonical),
         );
         continue;
@@ -399,13 +826,13 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
     }
 
     // 梯级必须有写入元件，否则整条梯级不产生任何效果
-    const hasWrite = rung.elements.some((element) => isWrite(element) || element.kind === 'TON');
+    const hasWrite = rung.elements.some((element) => isOutput(element));
     if (!hasWrite && !rung.disabled) {
       add(
         errors,
         'E1002',
         'error',
-        `第 ${rung.order} 梯级没有写入元件（线圈 / SET / RESET / TON）。期望至少一个输出，实际只有触点；请补充输出元件或删除该梯级。`,
+        `第 ${rung.order} 梯级没有写入元件（线圈 / SET / RESET / TON / 计数器 / 运算块）。期望至少一个输出，实际只有触点；请补充输出元件或删除该梯级。`,
         locOf(rung),
       );
     }
@@ -449,10 +876,23 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
     );
   }
 
+  // 计数器实例重复绑定（同址多实例）
+  for (const [address, bindings] of counterBindings) {
+    if (bindings.length < 2) continue;
+    const first = bindings[0];
+    add(
+      errors,
+      'E2010',
+      'error',
+      `计数器实例「${address}」被第 ${bindings.map((binding) => binding.rung.order).join('、')} 梯级的 ${bindings.length} 处计数器指令绑定。期望每个计数器使用独立实例，实际同址多实例会互相覆盖计数状态；请为每处调用改用不同的 C 地址。`,
+      locOf(first.rung, first.element, address),
+    );
+  }
+
   // 互锁
   checkInterlocks(project, errors, variableByAddress);
 
-  return { errors, timerBindings, referenced, variableByAddress };
+  return { errors, timerBindings, counterBindings, referenced, wordReferences, variableByAddress };
 }
 
 export function hasErrors(errors: CompileError[]): boolean {

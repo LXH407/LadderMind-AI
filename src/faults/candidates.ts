@@ -68,6 +68,8 @@ function neutralSimState(): SimState {
     origins: {},
     forced: {},
     timers: [],
+    counters: [],
+    words: { IW: new Array<number>(8).fill(0), QW: new Array<number>(8).fill(0), MW: new Array<number>(32).fill(0) },
     rungStates: {},
     elementStates: {},
     activeRungId: null,

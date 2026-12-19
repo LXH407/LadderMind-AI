@@ -10,6 +10,7 @@
  * 3. 完成——「示例场景」菜单自动出现该项，无需改 UI。
  */
 import type { LadderProject, TemplateDefinition } from '../types';
+import { boxCounting } from './boxCounting';
 import { brokenInterlockExample } from './brokenInterlockExample';
 import { conveyorDelayStop } from './conveyorDelayStop';
 import { motorForwardReverse } from './motorForwardReverse';
@@ -48,4 +49,5 @@ export function buildTemplateProject(templateId: string = DEFAULT_TEMPLATE_ID): 
 registerTemplate(motorForwardReverse);
 registerTemplate(conveyorDelayStop);
 registerTemplate(trafficLight);
+registerTemplate(boxCounting);
 registerTemplate(brokenInterlockExample);

@@ -1,10 +1,15 @@
 import type { VariableType } from '../types';
 
-/** BOOL 显示 1 / 0，TIMER 显示毫秒数，其它显示原值 */
+/** BOOL 显示 1 / 0，TIMER 显示毫秒数，REAL 保留最多 3 位小数，其它显示原值 */
 export function formatValue(value: boolean | number | undefined, type: VariableType): string {
   if (value === undefined) return '—';
   if (type === 'BOOL') return value === true || value === 1 ? '1' : '0';
-  if (typeof value === 'number') return `${Math.round(value)}`;
+  if (typeof value === 'number') {
+    if (type === 'REAL' && !Number.isInteger(value)) {
+      return `${Number(value.toFixed(3))}`;
+    }
+    return `${Math.round(value)}`;
+  }
   return String(value);
 }
 

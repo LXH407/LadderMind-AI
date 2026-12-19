@@ -9,8 +9,8 @@
  * - TON 独占一个实例槽位（slot），`T` 地址的触点编译成 `TIMER_Q` 读实例完成位；
  * - INTERLOCK 是标注元件，编译成 `NOP` 只携带源码位置，不参与求值，也不产生交叉引用读写。
  */
-import type { LadderElement, LadderProject, Rung, Variable } from '../types';
-import { formatAddress, type AddressConvention } from '../utils/address';
+import type { LadderElement, LadderProject, Rung, Variable, WordArea } from '../types';
+import { formatAddress, parseWordOperand, type AddressConvention } from '../utils/address';
 import { isBitArea, resolveAddress } from '../ir/addressSpace';
 import { OP } from '../ir/opcodes';
 import type {
@@ -53,11 +53,37 @@ function isContact(element: LadderElement): boolean {
   return CONTACT_KINDS.includes(element.kind);
 }
 
+/** 比较触点按「触点」参与串联 / 并联，但不读位地址 */
+function isContactLike(element: LadderElement): boolean {
+  return isContact(element) || element.kind === 'CMP';
+}
+
 function typeOfVariable(variable: Variable | undefined): TypeRef {
   if (variable?.type === 'WORD') return { kind: 'elementary', id: 'WORD' };
+  if (variable?.type === 'INT') return { kind: 'elementary', id: 'INT' };
+  if (variable?.type === 'DINT') return { kind: 'elementary', id: 'DINT' };
+  if (variable?.type === 'REAL') return { kind: 'elementary', id: 'REAL' };
   if (variable?.type === 'TIMER') return { kind: 'fb', fbTypeId: 'TON' };
+  if (variable?.type === 'COUNTER') return { kind: 'fb', fbTypeId: 'CTU' };
   return TYPE_BOOL;
 }
+
+/** 常数类型：整数按 INT / DINT，带小数按 REAL */
+function numericTypeOfValue(value: number): TypeRef {
+  if (!Number.isInteger(value)) return { kind: 'elementary', id: 'REAL' };
+  if (value >= -32768 && value <= 32767) return { kind: 'elementary', id: 'INT' };
+  return { kind: 'elementary', id: 'DINT' };
+}
+
+/** 运算结果类型：任一 REAL → REAL；任一 DINT → DINT；否则 INT */
+function promoteNumeric(left: TypeRef, right: TypeRef, dst: TypeRef): TypeRef {
+  const ids = [left, right].map((type) => (type.kind === 'elementary' ? type.id : 'DINT'));
+  const dstId = dst.kind === 'elementary' ? dst.id : 'DINT';
+  if (ids.includes('REAL') || dstId === 'REAL') return { kind: 'elementary', id: 'REAL' };
+  if (ids.includes('DINT') || dstId === 'DINT' || dstId === 'WORD') return { kind: 'elementary', id: 'DINT' };
+  return { kind: 'elementary', id: 'INT' };
+}
+
 
 function constBool(value: boolean): Operand {
   return { k: 'const', type: TYPE_BOOL, value };
@@ -201,15 +227,19 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
     const loc = locOf(element);
     const display = symbol?.displayName ?? formatAddress(canonical, ctx.convention);
 
-    // 定时器触点 = 读实例完成位（TIMER_Q），不是读某个"位地址存储"
+    // 定时器 / 计数器触点 = 读实例完成位，不是读某个"位地址存储"
     if (symbol && (symbol.area === 'T' || symbol.area === 'C')) {
       if (symbol.slot === undefined) {
-        fail(`第 ${rung.order} 梯级的定时器「${canonical}」没有分配实例槽位，无法生成 TIMER_Q。`, element);
+        fail(
+          `第 ${rung.order} 梯级的「${canonical}」没有分配实例槽位，无法生成完成位读取指令。`,
+          element,
+        );
         return constBool(false);
       }
+      const counter = symbol.area === 'C';
       const dst = newTemp();
       const index = push({
-        op: OP.TIMER_Q,
+        op: counter ? OP.CNT_Q : OP.TIMER_Q,
         dst: tempOperand(dst),
         a: { k: 'slot', slot: symbol.slot },
         type: TYPE_BOOL,
@@ -269,6 +299,184 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
     return tempOperand(dst);
   };
 
+  /** 字操作数：常数 → const，字地址 → word，C0.CV → CNT_CV 读实例字段 */
+  const lowerWordOperand = (
+    raw: string,
+    element: LadderElement,
+  ): { operand: Operand; type: TypeRef; address?: string } => {
+    const fallback = {
+      operand: { k: 'const', type: { kind: 'elementary', id: 'DINT' } as TypeRef, value: 0 } as Operand,
+      type: { kind: 'elementary', id: 'DINT' } as TypeRef,
+    };
+    const parsed = parseWordOperand(raw);
+    if (!parsed) {
+      fail(`第 ${rung.order} 梯级的操作数「${raw}」无法解析为字地址或常数，lowering 失败。`, element);
+      return fallback;
+    }
+    if (parsed.kind === 'const') {
+      const value = Number(parsed.value ?? 0);
+      const type = numericTypeOfValue(value);
+      return { operand: { k: 'const', type, value }, type };
+    }
+    if (parsed.kind === 'counter-cv') {
+      const canonical = `C${parsed.counterIndex}`;
+      const symbol = ctx.symbols.get(canonical);
+      if (!symbol || symbol.slot === undefined) {
+        fail(`第 ${rung.order} 梯级的计数器「${canonical}.CV」没有实例槽位，无法读取当前值。`, element);
+        return fallback;
+      }
+      const dst = newTemp();
+      const index = push({
+        op: OP.CNT_CV,
+        dst: tempOperand(dst),
+        a: { k: 'slot', slot: symbol.slot },
+        type: { kind: 'elementary', id: 'DINT' },
+        loc: locOf(element),
+        access: { area: 'C', mode: 'read', visibility: 'IMMEDIATE' },
+        comment: `读 ${canonical}.CV`,
+      });
+      xrefAccOf(ctx, canonical).reads.push(buildRef(locOf(element), index, '读计数器当前值'));
+      return { operand: tempOperand(dst), type: { kind: 'elementary', id: 'DINT' } };
+    }
+    const area = parsed.area as WordArea;
+    const word = parsed.index ?? 0;
+    const canonical = `${area}${word}`;
+    const variable = ctx.variableByAddress.get(canonical);
+    const type: TypeRef = variable ? typeOfVariable(variable) : { kind: 'elementary', id: 'DINT' };
+    return { operand: { k: 'word', area, word }, type, address: canonical };
+  };
+
+  const noteWordRead = (operand: Operand, element: LadderElement, instrIndex: number, note: string): void => {
+    if (operand.k !== 'word') return;
+    const canonical = `${operand.area}${operand.word}`;
+    if (!ctx.symbols.has(canonical)) return;
+    xrefAccOf(ctx, canonical).reads.push(buildRef(locOf(element), instrIndex, note));
+  };
+
+  const COMPARE_OPS: Record<string, number> = {
+    '==': OP.EQ,
+    '<>': OP.NE,
+    '>': OP.GT,
+    '>=': OP.GE,
+    '<': OP.LT,
+    '<=': OP.LE,
+  };
+
+  /** 比较触点：两侧字操作数 → 比较指令 → BOOL 临时值 */
+  const lowerCompare = (element: LadderElement): Operand => {
+    const spec = element.compare ?? { op: '>=', left: 'MW0', right: '0' };
+    const left = lowerWordOperand(spec.left, element);
+    const right = lowerWordOperand(spec.right, element);
+    const dst = newTemp();
+    const index = push({
+      op: COMPARE_OPS[spec.op] ?? OP.GE,
+      dst: tempOperand(dst),
+      a: left.operand,
+      b: right.operand,
+      type: TYPE_BOOL,
+      loc: locOf(element),
+      comment: `比较 ${spec.left} ${spec.op} ${spec.right}`,
+    });
+    noteWordRead(left.operand, element, index, '比较左操作数读');
+    noteWordRead(right.operand, element, index, '比较右操作数读');
+    return tempOperand(dst);
+  };
+
+  const MATH_OPS: Record<string, number> = {
+    ADD: OP.ADD,
+    SUB: OP.SUB,
+    MUL: OP.MUL,
+    DIV: OP.DIV,
+    MOV: OP.MOV,
+  };
+
+  /** 运算块：`dst := a op b`，c 操作数承载母线使能（母线为假时不写目标） */
+  const lowerMath = (element: LadderElement, bus: Operand): void => {
+    const spec = element.math ?? { op: 'MOV', dst: 'MW0', a: '0', b: '' };
+    const dstParsed = parseWordOperand(spec.dst);
+    if (!dstParsed || dstParsed.kind !== 'word') {
+      fail(`第 ${rung.order} 梯级的运算目标「${spec.dst}」不是可写字节地址，lowering 失败。`, element);
+      return;
+    }
+    const area = dstParsed.area as WordArea;
+    const word = dstParsed.index ?? 0;
+    const canonical = `${area}${word}`;
+    const variable = ctx.variableByAddress.get(canonical);
+    const dstType: TypeRef = variable ? typeOfVariable(variable) : { kind: 'elementary', id: 'DINT' };
+    const a = lowerWordOperand(spec.a, element);
+    const b = spec.op === 'MOV' ? null : lowerWordOperand(spec.b, element);
+    const type = b ? promoteNumeric(a.type, b.type, dstType) : a.type;
+    const index = push({
+      op: MATH_OPS[spec.op] ?? OP.MOV,
+      dst: { k: 'word', area, word },
+      a: a.operand,
+      b: b?.operand,
+      c: bus,
+      type,
+      loc: locOf(element),
+      access: {
+        area,
+        mode: 'write',
+        visibility: area === 'QW' ? 'SCAN_END_COMMIT' : 'IMMEDIATE',
+      },
+      comment:
+        spec.op === 'MOV'
+          ? `${canonical} := ${spec.a}（母线导通时执行）`
+          : `${canonical} := ${spec.a} ${spec.op} ${spec.b}（母线导通时执行）`,
+    });
+    if (ctx.symbols.has(canonical)) {
+      xrefAccOf(ctx, canonical).writes.push(buildRef(locOf(element), index, '运算块写目标字'));
+    }
+    noteWordRead(a.operand, element, index, '运算操作数 a 读');
+    if (b) noteWordRead(b.operand, element, index, '运算操作数 b 读');
+  };
+
+  /** 计数器：预设值（常数 / 字地址）→ c 操作数，复位输入 → b 操作数 */
+  const lowerCounter = (element: LadderElement, bus: Operand): void => {
+    const resolved = resolveAddress(element.address);
+    const canonical = resolved?.canonical ?? element.address;
+    const symbol = ctx.symbols.get(canonical);
+    if (!symbol || symbol.slot === undefined) {
+      fail(`第 ${rung.order} 梯级的计数器「${canonical}」没有可用的实例槽位，lowering 失败。`, element);
+      return;
+    }
+    const spec = element.counter ?? { preset: 0, reset: '' };
+    const isCtud = element.kind === 'CTUD';
+    let preset: Operand;
+    let presetText: string;
+    if (typeof spec.preset === 'number') {
+      preset = { k: 'const', type: { kind: 'elementary', id: 'DINT' }, value: spec.preset };
+      presetText = String(spec.preset);
+    } else {
+      const lowered = lowerWordOperand(String(spec.preset), element);
+      preset = lowered.operand;
+      presetText = spec.preset;
+    }
+    let reset: Operand = constBool(false);
+    const resetAddress = spec.reset.trim();
+    if (resetAddress) {
+      const resetSymbol = ctx.symbols.get(resolveAddress(resetAddress)?.canonical ?? resetAddress);
+      const bit = bitOperandOf(resetSymbol, { ...element, address: resetAddress });
+      if (bit) reset = bit;
+    }
+    const op = element.kind === 'CTU' ? OP.CTU : element.kind === 'CTD' ? OP.CTD : OP.CTUD;
+    const index = push({
+      op,
+      dst: { k: 'slot', slot: symbol.slot },
+      a: bus,
+      // CTUD 的 a/b/c = CU/CD/R（v1 梯形图只有一个计数输入，CD 恒为 0，PV 来自实例初值）；
+      // CTU/CTD 的 b = R、c = PV。
+      b: isCtud ? constBool(false) : reset,
+      c: isCtud ? reset : preset,
+      type: { kind: 'fb', fbTypeId: element.kind },
+      loc: locOf(element),
+      access: { area: 'C', mode: 'write', visibility: 'IMMEDIATE' },
+      comment: `${element.kind} ${canonical} PV=${presetText}${resetAddress ? ` RESET=${resetAddress}` : ''}（实例 #${symbol.slot}）`,
+    });
+    if (!isCtud) noteWordRead(preset, element, index, '计数器预设值读');
+    xrefAccOf(ctx, canonical).writes.push(buildRef(locOf(element), index, `${element.kind} 写实例（CV/Q）`));
+  };
+
   /** 支路内串联：空支路 = 母线 TRUE */
   const lowerBranch = (elements: LadderElement[]): Operand => {
     let acc: Operand | undefined;
@@ -283,8 +491,8 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
         });
         continue;
       }
-      if (!isContact(element)) continue; // 非触点在 typecheck 已报 E1005
-      const value = lowerContact(element);
+      if (!isContactLike(element)) continue; // 非触点在 typecheck 已报 E1005
+      const value = element.kind === 'CMP' ? lowerCompare(element) : lowerContact(element);
       acc = acc ? lowerAnd(acc, value, element) : value;
     }
     return acc ?? constBool(true);
@@ -464,8 +672,8 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
       continue;
     }
 
-    if (isContact(element)) {
-      const value = lowerContact(element);
+    if (isContact(element) || element.kind === 'CMP') {
+      const value = element.kind === 'CMP' ? lowerCompare(element) : lowerContact(element);
       acc = acc ? lowerAnd(acc, value, element) : value;
       cursor += 1;
       continue;
@@ -480,6 +688,16 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
     }
     if (element.kind === 'TON') {
       lowerTimer(element, busValue);
+      cursor += 1;
+      continue;
+    }
+    if (element.kind === 'CTU' || element.kind === 'CTD' || element.kind === 'CTUD') {
+      lowerCounter(element, busValue);
+      cursor += 1;
+      continue;
+    }
+    if (element.kind === 'MATH') {
+      lowerMath(element, busValue);
       cursor += 1;
       continue;
     }
@@ -529,7 +747,7 @@ function sortXref(
   symbols: Map<string, MemSymbol>,
   pouId: string,
 ): CrossRefEntry[] {
-  const areaOrder: MemSymbol['area'][] = ['I', 'Q', 'M', 'R', 'S', 'T', 'C', 'FB', 'L'];
+  const areaOrder: MemSymbol['area'][] = ['I', 'Q', 'M', 'R', 'S', 'IW', 'QW', 'MW', 'T', 'C', 'FB', 'L'];
   const entries: CrossRefEntry[] = [];
   for (const [canonical, acc] of xref) {
     const symbol = symbols.get(canonical);

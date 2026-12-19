@@ -43,6 +43,7 @@ const TEMPLATE_IDS = [
   'motor-forward-reverse',
   'conveyor-delay-stop',
   'traffic-light',
+  'box-counting',
   'broken-interlock',
 ];
 
@@ -199,7 +200,7 @@ export function runRuleChecks(): RuleCheckResult {
 
   check(
     '规则注册完整',
-    listRules().length === BUILTIN_RULES.length && listRules().length === 7,
+    listRules().length === BUILTIN_RULES.length && listRules().length === 10,
     `注册 ${listRules().length} 条 / 内置 ${BUILTIN_RULES.length} 条`,
   );
 
@@ -234,10 +235,10 @@ export function runRuleChecks(): RuleCheckResult {
     .map((run) => ({ id: run.id, count: issuesOf(run.issues, 'undefined-address').length }))
     .filter((entry) => entry.count > 0);
   check(
-    '四类模板无未定义地址误报',
+    '五类模板无未定义地址误报',
     undefinedFalsePositives.length === 0,
     undefinedFalsePositives.length === 0
-      ? '4 / 4 模板 undefined-address = 0'
+      ? '5 / 5 模板 undefined-address = 0'
       : undefinedFalsePositives.map((entry) => `${entry.id}:${entry.count}`).join('，'),
   );
   check('默认模板零问题', motor.issues.length === 0, `motor-forward-reverse 共 ${motor.issues.length} 条`);
@@ -287,6 +288,52 @@ export function runRuleChecks(): RuleCheckResult {
     [{ comment: 'TON 直接接母线', elements: [{ kind: 'TON', address: 'T0', presetMs: 1000 }] }],
     [{ address: 'T0', name: '定时器', type: 'TIMER', presetMs: 1000 }],
   );
+  // 计数器没有 RESET 路径
+  const counterFixture = fixture(
+    'fixture-counter-no-reset',
+    [
+      {
+        comment: 'CTU 没有复位输入',
+        elements: [{ kind: 'NO', address: 'X0' }, { kind: 'CTU', address: 'C0', counter: { preset: 10, reset: '' } }],
+      },
+    ],
+    [
+      { address: 'X0', name: '计数脉冲' },
+      { address: 'C0', name: '计数器', type: 'COUNTER' },
+    ],
+  );
+  // 比较两侧类型不一致：REAL 字 vs INT 字
+  const compareTypeFixture = fixture(
+    'fixture-compare-type',
+    [
+      {
+        comment: 'REAL 与 INT 比较',
+        elements: [
+          { kind: 'CMP', address: '', compare: { op: '>=', left: 'MW0', right: 'MW1' } },
+          { kind: 'COIL', address: 'Y0' },
+        ],
+      },
+    ],
+    [
+      { address: 'MW0', name: '实数产量', type: 'REAL' },
+      { address: 'MW1', name: '整数阈值', type: 'INT' },
+      { address: 'Y0', name: '输出' },
+    ],
+  );
+  // 字地址未声明
+  const wordUndeclaredFixture = fixture(
+    'fixture-word-undeclared',
+    [
+      {
+        comment: 'MW9 未声明',
+        elements: [
+          { kind: 'CMP', address: '', compare: { op: '>', left: 'MW9', right: '0' } },
+          { kind: 'COIL', address: 'Y0' },
+        ],
+      },
+    ],
+    [{ address: 'Y0', name: '输出' }],
+  );
 
   const ruleEvidence: Array<{ ruleId: string; source: string; issues: RuleIssue[] }> = [
     { ruleId: 'double-coil', source: '模板 broken-interlock', issues: issuesOf(broken.issues, 'double-coil') },
@@ -296,13 +343,16 @@ export function runRuleChecks(): RuleCheckResult {
     { ruleId: 'timer-not-reset', source: '夹具 fixture-timer', issues: issuesOf(runRules(timerFixture), 'timer-not-reset') },
     { ruleId: 'type-mismatch', source: '夹具 fixture-type', issues: issuesOf(runRules(typeFixture), 'type-mismatch') },
     { ruleId: 'dead-logic', source: '夹具 fixture-dead', issues: issuesOf(runRules(deadFixture), 'dead-logic') },
+    { ruleId: 'counter-not-reset', source: '夹具 fixture-counter-no-reset', issues: issuesOf(runRules(counterFixture), 'counter-not-reset') },
+    { ruleId: 'compare-type-mismatch', source: '夹具 fixture-compare-type', issues: issuesOf(runRules(compareTypeFixture), 'compare-type-mismatch') },
+    { ruleId: 'word-address-undeclared', source: '夹具 fixture-word-undeclared', issues: issuesOf(runRules(wordUndeclaredFixture), 'word-address-undeclared') },
   ];
   const missingEvidence = ruleEvidence.filter((entry) => entry.issues.length === 0);
   check(
-    '七条规则均可检出',
+    '十条规则均可检出',
     missingEvidence.length === 0,
     missingEvidence.length === 0
-      ? '7 / 7 规则在模板或夹具上检出'
+      ? '10 / 10 规则在模板或夹具上检出'
       : missingEvidence.map((entry) => entry.ruleId).join('，'),
   );
 
