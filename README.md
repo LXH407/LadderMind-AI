@@ -30,6 +30,8 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 | 多 POU / 功能块（v3，本轮） | PROGRAM / FUNCTION_BLOCK / FUNCTION 三类 POU、变量作用域、FB 调用元件、`CALL`/`RET`、实例区与 `VAR_TEMP` 帧 | **已完成（第一阶段）**：默认 `PROGRAM MAIN`，旧项目 / 旧 JSON / localStorage 自动迁移且行为不变；内建 FB（定时器族 / 计数器族 / PID）改为注册到功能块库，与自定义 FB 共用同一套实例化与调用语义；实例区按 `MAIN.motorA.revDelay` 路径分配；FUNCTION 已注册进 POU 模型（ST 体内联求值见下一行） |
 | ST 语言前端（v3.x，本轮） | 词法 / 语法 / AST / 语义 / 降为 IR：赋值、IF/ELSIF、CASE、FOR、WHILE、RETURN/EXIT、FB 调用、FUNCTION 返回值 | **已完成**：`src/st/` 与 `lowerLd` 平级，POU 增加 `bodyKind: 'ld' \| 'st'`；ST 体编译到现有指令集，VM 不新增执行路径；`FB_Conveyor` ST 模板与 LD 等价版逐扫描对拍 0 差异；编辑器支持 ST 视图、错误行高亮、LD→ST Diff 确认（见第十二节） |
 | 数组与 UDT（v3.x，本轮） | 项目级 `TYPE`、一维 `ARRAY[lo..hi] OF 基本类型 / UDT`、实例区字段布局、`INDEX_ADDR` / `LOAD_IDX` / `STORE_IDX`、变量表展开、配方模板 | **已完成**：类型定义参与编译指纹；数组元素按 16B 字段连续、UDT 字段 16B 对齐；常量下标编译期 `E6026`，运行期下标钳制并给 `R3001`；规则引擎 / 故障盲盒扫描扩展到所有 POU；新增配方模板与 6 张截图（见第十三节） |
+| 语言视图 FBD / IL（v5，本轮） | 同一项目模型的第 3 / 第 4 个视图：FBD 自动布局 + 有限编辑；IL 指令表语言化（只读）；SFC 禁用并写明未实现 | **已完成**：FBD 由 `Pou.rungs` 自动布局（串联-并联树，无导线交叉），支持点击定位 LD、平移缩放、改 FB 引脚、删块；IL 与指令表逐行对应、可复制 / 导出 `.il`；SFC 页签禁用（见第十四节） |
+| 功能块库（v5，本轮） | 自定义 FB + UDT 打包成 JSON 库（名称 / 版本 / 依赖 / 定义 / 指纹），导出 / 导入 / 安装 / 冲突三选 / 删除 | **已完成**：库内容安装时复制进项目，`project.libraries` 记录来源版本；编译期 E8001 / E8002（定义缺失）与 W8001–W8003（依赖 / 版本 / 指纹漂移）明确诊断（见第十五节） |
 | 阶段 8 | 扫描磁带（示波器式扫描回放：按扫描号回看 I/Q/M/T 波形与梯级导通） | 规划中（本期不实现，不在演示中承诺） |
 
 > 说明：标注「规划中」的功能**没有**在本仓库实现，README 与提交材料中不作可用性承诺。
@@ -45,7 +47,7 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 | 右下窗口 · AI Copilot | 对话式解释、诊断、改写梯形图，结果以卡片 + Diff 呈现 | 6 个快捷指令、4 类卡片、Diff 预览与应用、撤销、Provider 设置（可填自备 Key） |
 | 底部通栏 · 变量表 | 地址 / 名称 / 类型 / 当前值 / 来源 / 强制状态 / 远程操作状态，搜索与区筛选 | 已完成：实时值、闪烁高亮、强制/释放、来源与远程操作状态 |
 
-900–1365px 为紧凑布局（右侧分区切换），<900px 进入移动端五 Tab 布局（梯形图 / 仿真 / Copilot / 变量表 / 远程控制 + 设置），底部另有「工程」入口打开编译产物面板。
+900–1365px 为紧凑布局（右侧分区切换），<900px 进入移动端五 Tab 布局（梯形图 / 仿真 / Copilot / 变量表 / 远程控制），底部另有「工程」「库」「设置」三个入口，分别打开编译产物面板、功能块库面板与设置。
 
 ### 2. 手机远程端
 
@@ -392,6 +394,52 @@ v2 之前一个项目只有一张梯形图（等于一个程序体），本轮�
 
 **仍不支持**：多维数组、全局 UDT 变量、FB 实例数组、数组 / UDT 作为 `VAR_TEMP`、数组整体赋值、UDT 初始化列表。
 
+### 14. 语言视图：FBD / IL / SFC（v5，本轮）
+
+左窗口「梯形图编辑」的页签扩为 6 个：**梯形图 / ST / FBD / IL / SFC（未实现，禁用）/ 局部变量**。
+四个语言视图读写的是同一份项目模型，不是四套模型：
+
+| 语言 | 可编辑 | 落点 | 边界 |
+| --- | --- | --- | --- |
+| LD | 是 | 全部结构编辑 | 运行中锁结构 |
+| ST | 是 | `Pou.bodyKind='st'` + `stCode` | ST 子集，编译为同一 IR |
+| FBD | **有限** | 改 FB 引脚绑定、删除单块（带确认） | **自由拉线重连未实现**，画布不提供端口拖拽 |
+| IL | **否（只读）** | — | 不做 IL 反向编译，没有输入框 |
+| SFC | 否 | — | **未实现，不做占位图**（页签禁用并写明原因） |
+
+**FBD 自动布局**
+
+- 触点 → 取位块（常开 `AND`、常闭 `NOT`、比较 `CMP`），并联组 → 多输入 `OR` 块（支路上下堆叠，支路内串联），
+  线圈 / 定时器 / 计数器 / PID / 运算 / 互锁 → 汇点块，FB 调用 → 带引脚名（含 `EN`）的方框。
+- 布局按"串联-并联树"递归：串联沿水平母线依次排开，并联在公共 x 分叉后各支路在自己的水平带内展开，
+  所以**不会出现导线交叉**；列宽固定（118 / 208px），同级块对齐。
+- 统计口径：`元件块数 == LD 元件数`，`块总数 = 元件块 + OR 汇合块`；电机模板 10 梯级 = 29 元件块 + 3 OR = 32 块。
+- 交互：点击块高亮并显示来源梯级，「在梯形图中定位」切回 LD 并滚动选中；滚轮以光标为中心缩放（0.2×–2.4×）、
+  拖拽平移、`＋ / － / 100% / 适应`；手机端单指拖拽、双指缩放，画布不产生页面横向滚动。
+- 性能：57 梯级带元件工程，切到 FBD 到首帧 **23–32ms**，布局计算 **0.4ms**（验收上限 300ms）。
+
+**IL（指令表语言化，只读）**
+
+- 1 条 IR 指令 = 1 行 IL，标签单独一行，因此 IL 行数与「指令表按 POU 过滤后的行数」严格相等（界面显示两个数字，测试逐项断言）。
+- 助记符映射：`LOAD_*` → `LD`、`STORE_*` → `OUT`、`SET/RST` → `S/R`、`CALL` → `CAL <fbType>, <instance>`、
+  `MOV` → `MOVE`、`EDGE_R/F` → `R_TRIG/F_TRIG`，定时器 / 计数器状态读取补 `.Q` / `.ET` / `.CV`，其余保持 IR 原名。
+- 操作数按 IR 的 dst / a / b / c 顺序列出（`t0…` 是编译器临时槽）——**这是三地址 IL 呈现，不是可回编译的栈式 IL**。
+- 顶部写明「只读，编辑请用 LD 或 ST」；支持复制与导出 `<项目>-<POU>.il`。
+
+### 15. 功能块库：导出 / 导入 / 版本（v5，本轮）
+
+入口：顶栏「库」（手机端底部「库」）。库 = 一份可读 JSON，装 `FUNCTION_BLOCK`（LD 或 ST 体）+ UDT + 版本 + 指纹 + 依赖。
+
+- **导出**：选库名 / 版本 / 描述与要打包的 FB（UDT 全打包），下载 `my-lib-1.0.0.json` 并写入本地库列表；缺失依赖会提示。
+- **导入 / 安装**：解析校验（kind / formatVersion / 名称 / 版本 / 指纹）→ 同名冲突弹窗 **覆盖 / 另存为新版本 / 取消** →
+  把 FB / UDT 合并进项目（同名整体替换、保留 POU id）并写一条 `project.libraries` 引用。
+- **冲突**：同名不同版本，或同版本不同内容指纹 → 三选；「另存为新版本」把版本 `PATCH + 1`（取较大者再 +1）。
+- **版本与来源**：库列表显示版本、来源（项目导出 / 外部导入）、FB / UDT 数量、依赖、指纹与"当前项目已引用"徽标；
+  支持导出全部（合集 JSON）、删除未被引用的库；被引用的库要二次确认，且项目内定义不受影响。
+- **编译诊断（不静默降级）**：`E8001` / `E8002` 定义缺失（error，阻断），`W8001` 依赖未就绪、`W8002` 版本号非法、
+  `W8003` 内容指纹漂移（warning，编译按项目内实际定义）。E7xxx 段已被 ST 占用，库诊断另开 E8xxx 段。
+- **诚实边界**：不是包管理器——没有依赖版本约束求解、没有命名空间隔离，同名一律按覆盖处理并由用户确认。
+
 ## 三、技术栈与零后端架构
 
 | 项 | 选型 |
@@ -526,6 +574,8 @@ server {
 ## 八、截图
 
 > 全部截图来自本仓库当前版本的实际运行界面（阶段 2–7 完成后统一补拍；v2 指令集截图 2026-12-19 在 1440×900 与 390×844 视口实测）。v2 浏览器验收的原始记录见 [docs/v2-acceptance-report.json](docs/v2-acceptance-report.json)。
+>
+> v5（FBD / IL / 库）的 7 张截图与浏览器断言由 `node scripts/shots-multilang.mjs` 生成：先 `npm run build && npx vite preview --port 4177`，再跑脚本，输出 25 条 PASS/FAIL 与 `docs/screenshots/*.png`。
 
 | 截图 | 场景 |
 | --- | --- |
@@ -584,6 +634,13 @@ server {
 | [v2-tonr-hold-reset.png](docs/screenshots/v2-tonr-hold-reset.png) | TONR 断电保持与复位清零 |
 | [v2-math-conversions.png](docs/screenshots/v2-math-conversions.png) | MOD / NEG / ABS / CONV / SHL / ROL 可见用例数值 |
 | [v2-pid-convergence.png](docs/screenshots/v2-pid-convergence.png) | PID 恒温箱收敛：PV 由 25.4℃ 跟随 SP=60℃ |
+| [fbd-motor.png](docs/screenshots/fbd-motor.png) | FBD · 电机正反转模板：触点块 / OR 汇合块 / 线圈汇点块，列对齐、无导线交叉（100% 缩放） |
+| [fbd-multi-instance.png](docs/screenshots/fbd-multi-instance.png) | FBD · 多实例模板：FB 调用块显示 `FB_MotorRev · motorA` 与 fwd/rev/stop/fwdOut/revOut 引脚 |
+| [il-view.png](docs/screenshots/il-view.png) | IL 视图（只读）：`CAL / MOVE / LD / AND / JMPC / OUT` 与指令表逐行对应，含只读说明 |
+| [library-list.png](docs/screenshots/library-list.png) | 功能块库列表：名称 / 版本 / 来源 / FB·UDT 数量 / 指纹 / 引用徽标与操作 |
+| [library-conflict.png](docs/screenshots/library-conflict.png) | 库导入冲突对话框：覆盖 / 另存为新版本 / 取消 三个选项与差值说明 |
+| [fbd-mobile.png](docs/screenshots/fbd-mobile.png) | 手机端 FBD（390×844）：语言页签可见、画布可缩放、无横向溢出 |
+| [fbd-64-rungs.png](docs/screenshots/fbd-64-rungs.png) | 57 梯级工程的 FBD 全览（`适应` 后首帧 23–32ms） |
 | [v2-pid-convergence-panel.png](docs/screenshots/v2-pid-convergence-panel.png) | PID 面板：SP / PV / MV 与 P / I / D 分项 |
 | [v2-pid-output-limit.png](docs/screenshots/v2-pid-output-limit.png) | PID 输出限幅：outMax=40 时 MV 钳在 40 并标记「限幅」 |
 | [v2-pid-manual.png](docs/screenshots/v2-pid-manual.png) | PID 手动模式：MV 固定为手动值 20 |
