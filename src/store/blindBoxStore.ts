@@ -26,6 +26,7 @@ import { missingDimensions } from '../faults/judge';
 import { createSeed } from '../faults/rng';
 import { clearFaultRuntime, getFaultRuntime, setFaultRuntime } from '../faults/runtime';
 import { createId } from '../utils/id';
+import { normalizeAddress } from '../utils/address';
 import { nowIso } from '../utils/time';
 import { readJson, writeJson } from '../utils/storage';
 import { appendLog } from './logStore';
@@ -310,11 +311,14 @@ export function submitRootCause(draft: RootCauseDraft): 'correct' | 'partial' | 
   const session = blindBoxStore.getState().session;
   if (!session || !isRunning(session)) return 'wrong';
 
+  const rawAddress = draft.address.trim().toUpperCase();
+  const addressCheck = normalizeAddress(rawAddress);
   const hypothesis: RootCauseHypothesis = {
     id: createId('hyp'),
     at: nowIso(),
     category: draft.category,
-    address: draft.address.trim().toUpperCase(),
+    // 与 answerKey 使用同一套地址格式化：I0.0 与 X0 都落成规范地址后再比较
+    address: addressCheck.ok ? addressCheck.normalized : rawAddress,
     rungId: draft.rungId,
     narrative: draft.narrative.trim().slice(0, 200),
     fixClaim: draft.fixClaim,

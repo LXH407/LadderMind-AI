@@ -2,6 +2,7 @@ import type { IOSnapshot, PlantState, SimTimerRuntime } from '../../types';
 import ConveyorPlant from './plants/ConveyorPlant';
 import GenericPlant from './plants/GenericPlant';
 import MotorPlant from './plants/MotorPlant';
+import ThermalPlant from './plants/ThermalPlant';
 import TrafficLightPlant from './plants/TrafficLightPlant';
 
 interface PlantAnimationProps {
@@ -20,6 +21,8 @@ export function PlantAnimation({ plant, io, timers, animations }: PlantAnimation
       return <ConveyorPlant plant={plant} animations={animations} />;
     case 'trafficLight':
       return <TrafficLightPlant plant={plant} />;
+    case 'thermal':
+      return <ThermalPlant plant={plant} animations={animations} />;
     default:
       return <GenericPlant io={io} />;
   }

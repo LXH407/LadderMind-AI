@@ -69,6 +69,7 @@ function neutralSimState(): SimState {
     forced: {},
     timers: [],
     counters: [],
+    pids: [],
     words: { IW: new Array<number>(8).fill(0), QW: new Array<number>(8).fill(0), MW: new Array<number>(32).fill(0) },
     rungStates: {},
     elementStates: {},
@@ -88,7 +89,8 @@ function scanFingerprint(project: LadderProject, scans: number): string[] {
   let state = neutralSimState();
   const frames: string[] = [];
   for (let index = 0; index < scans; index += 1) {
-    const result = scanOnce(project, state);
+    // 独立编译上下文：影子工程即使编译失败也不污染主编译缓存 / 回退提示
+    const result = scanOnce(project, state, { isolated: true });
     frames.push(
       JSON.stringify({
         values: result.values,

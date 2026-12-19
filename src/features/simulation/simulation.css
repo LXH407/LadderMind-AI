@@ -223,6 +223,81 @@
   font-weight: 600;
 }
 
+/* PID 运行时 */
+.lm-pid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-2);
+}
+
+.lm-pid.is-manual {
+  border-style: dashed;
+}
+
+.lm-pid__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-12);
+}
+
+.lm-pid__addr {
+  font-family: var(--font-mono);
+  color: var(--color-text);
+}
+
+.lm-pid__mode {
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-bg);
+  color: var(--color-text-muted);
+  font-size: 10px;
+}
+
+.lm-pid__mode.is-auto {
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+
+.lm-pid__sat {
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+  font-size: 10px;
+}
+
+.lm-pid__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+.lm-pid__row--muted {
+  color: var(--color-text-subtle);
+}
+
+.lm-pid__track {
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-bg);
+  overflow: hidden;
+}
+
+.lm-pid__fill {
+  display: block;
+  height: 100%;
+  background: var(--color-primary);
+  transition: width 0.12s linear;
+}
+
 /* 被控对象 */
 .lm-sim__plant {
   display: flex;
@@ -543,5 +618,125 @@
 
   .lm-timer__value {
     min-width: 104px;
+  }
+}
+
+/* 恒温箱（PID 演示） */
+.lm-plant--thermal {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.lm-thermal__box {
+  position: relative;
+  flex: 1;
+  min-height: 96px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: linear-gradient(180deg, var(--color-surface-2), var(--color-surface));
+  overflow: hidden;
+}
+
+.lm-thermal__box.is-heating {
+  border-color: var(--color-warning);
+}
+
+.lm-thermal__glow {
+  position: absolute;
+  inset: auto 12% -30px 12%;
+  height: 70px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--color-warning-soft), transparent 70%);
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+.lm-thermal__box.is-heating .lm-thermal__glow {
+  opacity: 1;
+  animation: lm-thermal-pulse 2s ease-in-out infinite;
+}
+
+.lm-thermal__value {
+  font-family: var(--font-mono);
+  font-size: 22px;
+  color: var(--color-text);
+}
+
+.lm-thermal__label {
+  font-size: 11px;
+  color: var(--color-text-subtle);
+}
+
+.lm-thermal__gauge {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  bottom: 8px;
+  width: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-bg);
+  overflow: hidden;
+}
+
+.lm-thermal__gauge-fill {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  background: linear-gradient(180deg, var(--color-warning), var(--color-primary));
+  transition: height 0.2s linear;
+}
+
+.lm-thermal__heater {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  width: 96px;
+}
+
+.lm-thermal__heater-label {
+  font-size: 11px;
+  color: var(--color-text-subtle);
+}
+
+.lm-thermal__heater-track {
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-2);
+  overflow: hidden;
+}
+
+.lm-thermal__heater-fill {
+  display: block;
+  height: 100%;
+  background: var(--color-warning);
+  transition: width 0.2s linear;
+}
+
+.lm-thermal__heater-value {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+@keyframes lm-thermal-pulse {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 1; }
+}
+
+@media (max-width: 720px) {
+  .lm-plant--thermal {
+    flex-direction: column;
+  }
+
+  .lm-thermal__heater {
+    width: 100%;
   }
 }

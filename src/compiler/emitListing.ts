@@ -92,6 +92,9 @@ export function renderOperands(instr: Instr, ctx: EmitContext): string {
     if (!operand) return;
     parts.push(`${names[index] ?? defaults[index]}=${renderOperand(operand, ctx)}`);
   });
+  (instr.extra ?? []).forEach((operand, index) => {
+    parts.push(`${index === 0 ? 'auto' : index === 1 ? 'manual' : `x${index}`}=${renderOperand(operand, ctx)}`);
+  });
   return parts.join(', ');
 }
 
@@ -271,6 +274,13 @@ function normalizeInstr(instr: Instr): unknown[] {
     accessKey(instr.access),
     // 梯级身份已在 block 上，指令只保留元件级定位
     instr.loc?.elementId ?? null,
+    // v2 块扩展：额外操作数与整定参数必须参与指纹，否则改 PID 参数不会重编译
+    (instr.extra ?? []).map((operand) => operandKey(operand)),
+    instr.params
+      ? Object.keys(instr.params)
+          .sort()
+          .map((key) => [key, instr.params![key]])
+      : null,
   ];
 }
 
@@ -321,6 +331,17 @@ function normalizeMemoryMap(memoryMap: MemoryMap): unknown {
       instance.symbolId,
       instance.sizeBytes,
       instance.fbTypeId,
+      instance.pid
+        ? [
+            instance.pid.kp,
+            instance.pid.ki,
+            instance.pid.kd,
+            instance.pid.sampleMs,
+            instance.pid.outMin,
+            instance.pid.outMax,
+            instance.pid.hasAutoInput,
+          ]
+        : null,
     ]),
     areaPolicies: memoryMap.areaPolicies.map((policy) => [
       policy.area,

@@ -2,7 +2,7 @@ import type { CompareOperator, ElementKind, MathOperator, VariableArea, WordArea
 
 export type { VariableArea, WordArea };
 
-export const AREA_ORDER: VariableArea[] = ['X', 'Y', 'M', 'T', 'C', 'IW', 'MW', 'QW'];
+export const AREA_ORDER: VariableArea[] = ['X', 'Y', 'M', 'T', 'C', 'PID', 'IW', 'MW', 'QW'];
 
 /** 位 / 实例区容量（锁定，见 docs/design.md §4.4） */
 export const ADDRESS_RANGES: Record<VariableArea, number> = {
@@ -11,6 +11,7 @@ export const ADDRESS_RANGES: Record<VariableArea, number> = {
   M: 32,
   T: 16,
   C: 16,
+  PID: 8,
   IW: 8,
   QW: 8,
   MW: 32,
@@ -59,6 +60,7 @@ const IEC_AREA_LETTERS: Record<VariableArea, string> = {
   M: 'M',
   T: 'T',
   C: 'C',
+  PID: 'PID',
   IW: 'IW',
   QW: 'QW',
   MW: 'MW',
@@ -76,9 +78,10 @@ const IEC_TO_AREA: Record<string, VariableArea> = {
   MW: 'MW',
 };
 
-/** 解析地址区（首字母，兼容 I/Q 写法与字区 IW/QW/MW） */
+/** 解析地址区（首字母，兼容 I/Q 写法与字区 IW/QW/MW、PID 实例区） */
 export function parseArea(address: string): VariableArea | null {
   const text = address.trim().toUpperCase();
+  if (/^PID\d/.test(text)) return 'PID';
   if (/^(IW|QW|MW)\d/.test(text)) return text.slice(0, 2) as WordArea;
   const head = text.charAt(0);
   if (head === 'X' || head === 'Y' || head === 'M' || head === 'T' || head === 'C') return head;
@@ -86,7 +89,7 @@ export function parseArea(address: string): VariableArea | null {
 }
 
 export interface ParsedAddress {
-  /** 内部规范区：X / Y / M / T / C / IW / QW / MW */
+  /** 内部规范区：X / Y / M / T / C / PID / IW / QW / MW */
   area: VariableArea;
   /** 内部序号：X0 → 0；I0.2 → 2；I1.0 → 8；字区为字序号 */
   index: number;
@@ -108,6 +111,10 @@ export function parseAddress(raw: string): ParsedAddress | null {
 
   const word = /^(IW|QW|MW)(\d{1,3})$/.exec(text);
   if (word) return { area: word[1] as WordArea, index: Number(word[2]), width: 'WORD' };
+
+  // PID 功能块实例（v2）：PID0 ~ PID7，不与 P/I/D 位地址混淆
+  const pid = /^PID(\d{1,2})$/.exec(text);
+  if (pid) return { area: 'PID', index: Number(pid[1]), width: 'INSTANCE' };
 
   const counterMember = /^C(\d{1,3})\.(Q|CV)$/.exec(text);
   if (counterMember) {
@@ -163,7 +170,7 @@ export function formatAddress(address: string, convention: AddressConvention = D
   if (parsed.area === 'C' && parsed.member) return `C${parsed.index}.${parsed.member}`;
   if (convention === 'legacy') return `${parsed.area}${parsed.index}`;
   const letter = IEC_AREA_LETTERS[parsed.area];
-  if (parsed.area === 'T' || parsed.area === 'C') return `${letter}${parsed.index}`;
+  if (parsed.area === 'T' || parsed.area === 'C' || parsed.area === 'PID') return `${letter}${parsed.index}`;
   return `${letter}${Math.floor(parsed.index / 8)}.${parsed.index % 8}`;
 }
 
@@ -194,9 +201,13 @@ const KIND_AREA_RULES: Partial<Record<ElementKind, { areas: VariableArea[]; mess
   SET: { areas: ['Y', 'M'], message: '置位线圈只能写 Q 或 M，例如 Q0.0 / M0.0' },
   RESET: { areas: ['Y', 'M'], message: '复位线圈只能写 Q 或 M，例如 Q0.0 / M0.0' },
   TON: { areas: ['T'], message: 'TON 的输出位必须是 T 区，例如 T0' },
+  TOF: { areas: ['T'], message: 'TOF 的输出位必须是 T 区，例如 T1' },
+  TP: { areas: ['T'], message: 'TP 的输出位必须是 T 区，例如 T2' },
+  TONR: { areas: ['T'], message: 'TONR 的输出位必须是 T 区，例如 T3' },
   CTU: { areas: ['C'], message: '计数器实例必须是 C 区，例如 C0' },
   CTD: { areas: ['C'], message: '计数器实例必须是 C 区，例如 C0' },
   CTUD: { areas: ['C'], message: '计数器实例必须是 C 区，例如 C0' },
+  PID: { areas: ['PID'], message: 'PID 实例必须是 PID 区，例如 PID0' },
 };
 
 /** 无地址元件（按各自参数校验，不走地址归一化） */
@@ -425,15 +436,52 @@ export const COMPARE_OPERATOR_LABELS: Record<CompareOperator, string> = {
   '<=': '小于等于 <=',
 };
 
-export const MATH_OPERATORS: MathOperator[] = ['ADD', 'SUB', 'MUL', 'DIV', 'MOV'];
+export const MATH_OPERATORS: MathOperator[] = [
+  'ADD',
+  'SUB',
+  'MUL',
+  'DIV',
+  'MOD',
+  'NEG',
+  'ABS',
+  'CONV',
+  'SHL',
+  'SHR',
+  'ROL',
+  'ROR',
+  'MOV',
+];
 
 export const MATH_OPERATOR_LABELS: Record<MathOperator, string> = {
   ADD: '加法 ADD',
   SUB: '减法 SUB',
   MUL: '乘法 MUL',
   DIV: '除法 DIV',
+  MOD: '取余 MOD',
+  NEG: '取负 NEG',
+  ABS: '绝对值 ABS',
+  CONV: '类型转换 CONV',
+  SHL: '左移 SHL',
+  SHR: '右移 SHR',
+  ROL: '循环左移 ROL',
+  ROR: '循环右移 ROR',
   MOV: '传送 MOV',
 };
+
+/** 只使用 a 一个源操作数的运算（b 不参与） */
+export function isUnaryMathOperator(op: MathOperator): boolean {
+  return op === 'MOV' || op === 'NEG' || op === 'ABS' || op === 'CONV';
+}
+
+/** 移位类运算（字级 16 位） */
+export function isShiftMathOperator(op: MathOperator): boolean {
+  return op === 'SHL' || op === 'SHR' || op === 'ROL' || op === 'ROR';
+}
+
+/** 需要整数操作数的运算（MOD / 移位） */
+export function isIntegerMathOperator(op: MathOperator): boolean {
+  return op === 'MOD' || isShiftMathOperator(op);
+}
 
 export function isCompareOperator(value: string): value is CompareOperator {
   return (COMPARE_OPERATORS as string[]).includes(value);

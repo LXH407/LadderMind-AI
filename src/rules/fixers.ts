@@ -21,6 +21,7 @@ const AREA_NAMES: Record<VariableArea, string> = {
   M: '中间继电器',
   T: '定时器',
   C: '计数器',
+  PID: 'PID 实例',
   IW: '输入字',
   QW: '输出字',
   MW: '中间字',

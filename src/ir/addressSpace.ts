@@ -70,7 +70,7 @@ export function isBitArea(area: AreaCode): area is BitAreaCode {
 }
 
 export function isInstanceArea(area: AreaCode): area is InstanceAreaCode {
-  return area === 'T' || area === 'C' || area === 'FB';
+  return area === 'T' || area === 'C' || area === 'FB' || area === 'PID';
 }
 
 /** 位数 → 字节数（向上取整到偶数字节，保持 16 位字对齐） */
@@ -104,7 +104,7 @@ export function resolveAddress(raw: string): ResolvedAddress | null {
       index: parsed.index,
     };
   }
-  if (parsed.area === 'T' || parsed.area === 'C') {
+  if (parsed.area === 'T' || parsed.area === 'C' || parsed.area === 'PID') {
     return {
       ref: { area: parsed.area, offset: parsed.index, width: 'INSTANCE' },
       canonical: `${parsed.area}${parsed.index}`,

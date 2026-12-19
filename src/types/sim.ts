@@ -14,13 +14,15 @@ export type PlcMode = 'mock' | 'gateway';
 export type SimSpeed = 1 | 2 | 5 | 10;
 
 /** 被控对象场景 */
-export type PlantScene = 'motor' | 'conveyor' | 'trafficLight' | 'generic';
+export type PlantScene = 'motor' | 'conveyor' | 'trafficLight' | 'thermal' | 'generic';
 
 /** 定时器运行时快照 */
 export interface SimTimerRuntime {
   address: string;
   /** 关联元件 id，用于在梯形图上标记计时中的 TON */
   elementId: string;
+  /** 定时器种类（TON / TOF / TP / TONR） */
+  kind?: 'TON' | 'TOF' | 'TP' | 'TONR';
   presetMs: number;
   elapsedMs: number;
   /** 剩余时间（ms） */
@@ -28,6 +30,35 @@ export interface SimTimerRuntime {
   done: boolean;
   /** 输入条件是否成立（计时中） */
   timing: boolean;
+  /** 上一扫描输入电平（TOF / TP 的边沿判定依赖它，不能从 timing 推断） */
+  lastInput?: boolean;
+  /** TONR 复位输入当前电平 */
+  reset?: boolean;
+}
+
+/** PID 运行时快照（v2） */
+export interface SimPidRuntime {
+  address: string;
+  elementId: string;
+  /** 设定值 SP / 过程值 PV / 输出 MV */
+  sp: number;
+  pv: number;
+  mv: number;
+  error: number;
+  p: number;
+  i: number;
+  d: number;
+  mode: 'auto' | 'manual';
+  /** 输出是否被限幅 */
+  saturated: boolean;
+  /** 本扫描是否执行了采样 */
+  sampled: boolean;
+  /** 内部状态（跨扫描保持，UI 不直接展示） */
+  integralState?: number;
+  lastError?: number;
+  lastMv?: number;
+  initialized?: boolean;
+  sampleAccMs?: number;
 }
 
 /** 计数器运行时快照（CTU / CTD / CTUD） */
@@ -78,6 +109,10 @@ export interface PlantState {
   trafficLight: 'red' | 'yellow' | 'green';
   /** 交通灯剩余秒（视觉倒计时） */
   trafficRemainMs: number;
+  /** 恒温箱：当前温度（℃，PID 演示用一阶模型） */
+  temperature: number;
+  /** 恒温箱：加热功率（0~100，来自 PID 的 MV） */
+  heaterPower: number;
 }
 
 /**
@@ -106,6 +141,8 @@ export interface SimState {
   timers: SimTimerRuntime[];
   /** 计数器运行时（按项目中的 CTU/CTD/CTUD 元件顺序） */
   counters: SimCounterRuntime[];
+  /** PID 运行时（按项目中的 PID 元件顺序） */
+  pids: SimPidRuntime[];
   /** 字区映像（MW / IW / QW） */
   words: WordImages;
   /** 梯级通断结果：rungId → 是否导电 */
@@ -135,6 +172,7 @@ export interface ScanResult {
   values: Record<string, boolean | number>;
   timers: SimTimerRuntime[];
   counters: SimCounterRuntime[];
+  pids: SimPidRuntime[];
   words: WordImages;
   rungStates: Record<string, boolean>;
   elementStates: Record<string, boolean>;

@@ -10,7 +10,7 @@
  * - INTERLOCK 是标注元件，编译成 `NOP` 只携带源码位置，不参与求值，也不产生交叉引用读写。
  */
 import type { LadderElement, LadderProject, Rung, Variable, WordArea } from '../types';
-import { formatAddress, parseWordOperand, type AddressConvention } from '../utils/address';
+import { formatAddress, isUnaryMathOperator, parseWordOperand, type AddressConvention } from '../utils/address';
 import { isBitArea, resolveAddress } from '../ir/addressSpace';
 import { OP } from '../ir/opcodes';
 import type {
@@ -65,6 +65,7 @@ function typeOfVariable(variable: Variable | undefined): TypeRef {
   if (variable?.type === 'REAL') return { kind: 'elementary', id: 'REAL' };
   if (variable?.type === 'TIMER') return { kind: 'fb', fbTypeId: 'TON' };
   if (variable?.type === 'COUNTER') return { kind: 'fb', fbTypeId: 'CTU' };
+  if (variable?.type === 'PID') return { kind: 'fb', fbTypeId: 'PID' };
   return TYPE_BOOL;
 }
 
@@ -387,6 +388,14 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
     SUB: OP.SUB,
     MUL: OP.MUL,
     DIV: OP.DIV,
+    MOD: OP.MOD,
+    NEG: OP.NEG,
+    ABS: OP.ABS,
+    CONV: OP.CONV,
+    SHL: OP.SHL,
+    SHR: OP.SHR,
+    ROL: OP.ROL,
+    ROR: OP.ROR,
     MOV: OP.MOV,
   };
 
@@ -403,9 +412,18 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
     const canonical = `${area}${word}`;
     const variable = ctx.variableByAddress.get(canonical);
     const dstType: TypeRef = variable ? typeOfVariable(variable) : { kind: 'elementary', id: 'DINT' };
+    const unary = isUnaryMathOperator(spec.op);
     const a = lowerWordOperand(spec.a, element);
-    const b = spec.op === 'MOV' ? null : lowerWordOperand(spec.b, element);
-    const type = b ? promoteNumeric(a.type, b.type, dstType) : a.type;
+    const b = unary ? null : lowerWordOperand(spec.b, element);
+    // CONV 的结果类型由目标地址声明类型决定；移位结果固定 WORD（16 位）
+    const isShift = spec.op === 'SHL' || spec.op === 'SHR' || spec.op === 'ROL' || spec.op === 'ROR';
+    const type: TypeRef = isShift
+      ? { kind: 'elementary', id: 'WORD' }
+      : spec.op === 'CONV'
+        ? dstType
+        : b
+          ? promoteNumeric(a.type, b.type, dstType)
+          : a.type;
     const index = push({
       op: MATH_OPS[spec.op] ?? OP.MOV,
       dst: { k: 'word', area, word },
@@ -422,7 +440,9 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
       comment:
         spec.op === 'MOV'
           ? `${canonical} := ${spec.a}（母线导通时执行）`
-          : `${canonical} := ${spec.a} ${spec.op} ${spec.b}（母线导通时执行）`,
+          : unary
+            ? `${canonical} := ${spec.op}(${spec.a})（母线导通时执行）`
+            : `${canonical} := ${spec.a} ${spec.op} ${spec.b}（母线导通时执行）`,
     });
     if (ctx.symbols.has(canonical)) {
       xrefAccOf(ctx, canonical).writes.push(buildRef(locOf(element), index, '运算块写目标字'));
@@ -592,23 +612,99 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
     const resolved = resolveAddress(element.address);
     const canonical = resolved?.canonical ?? element.address;
     const symbol = ctx.symbols.get(canonical);
-    if (!symbol || symbol.slot === undefined || symbol.fbTypeId !== 'TON') {
-      fail(`第 ${rung.order} 梯级的 TON「${canonical}」没有可用的实例槽位，lowering 失败。`, element);
+    if (!symbol || symbol.slot === undefined || symbol.area !== 'T') {
+      fail(`第 ${rung.order} 梯级的 ${element.kind}「${canonical}」没有可用的实例槽位，lowering 失败。`, element);
       return;
     }
     const variable = ctx.variableByAddress.get(canonical);
     const preset = element.presetMs ?? variable?.presetMs ?? 0;
+    const op = element.kind === 'TOF' ? OP.TOF : element.kind === 'TP' ? OP.TP : element.kind === 'TONR' ? OP.TONR : OP.TON;
+    let reset: Operand | undefined;
+    if (element.kind === 'TONR' && element.resetInput?.trim()) {
+      const resetAddress = element.resetInput.trim();
+      const resetSymbol = ctx.symbols.get(resolveAddress(resetAddress)?.canonical ?? resetAddress);
+      reset = bitOperandOf(resetSymbol, { ...element, address: resetAddress }) ?? undefined;
+    }
     const index = push({
-      op: OP.TON,
+      op,
       dst: { k: 'slot', slot: symbol.slot },
       a: value,
       b: { k: 'const', type: TYPE_TIME, value: preset },
-      type: { kind: 'fb', fbTypeId: 'TON' },
+      c: reset,
+      type: { kind: 'fb', fbTypeId: element.kind },
       loc: locOf(element),
       access: { area: 'T', mode: 'write', visibility: 'IMMEDIATE' },
-      comment: `TON ${symbol.displayName} PT=${preset}ms（实例 #${symbol.slot}）`,
+      comment: `${element.kind} ${symbol.displayName} PT=${preset}ms${reset ? ` RESET=${element.resetInput}` : ''}（实例 #${symbol.slot}）`,
     });
-    xrefAccOf(ctx, canonical).writes.push(buildRef(locOf(element), index, 'TON 写实例（Q/ET）'));
+    xrefAccOf(ctx, canonical).writes.push(buildRef(locOf(element), index, `${element.kind} 写实例（Q/ET）`));
+  };
+
+  /** PID 功能块：PV/SP/MV 为字操作数，自动/手动位与手动值放在 extra */
+  const lowerPid = (element: LadderElement): void => {
+    const resolved = resolveAddress(element.address);
+    const canonical = resolved?.canonical ?? element.address;
+    const symbol = ctx.symbols.get(canonical);
+    if (!symbol || symbol.slot === undefined || symbol.area !== 'PID') {
+      fail(`第 ${rung.order} 梯级的 PID「${canonical}」没有可用的实例槽位，lowering 失败。`, element);
+      return;
+    }
+    const spec = element.pid ?? {
+      kp: 1,
+      ki: 0,
+      kd: 0,
+      sampleMs: 200,
+      outMin: 0,
+      outMax: 100,
+      pv: 'IW0',
+      sp: 'MW0',
+      mv: 'QW0',
+      autoInput: '',
+      manual: '0',
+    };
+    const mvParsed = parseWordOperand(spec.mv);
+    if (!mvParsed || mvParsed.kind !== 'word') {
+      fail(`第 ${rung.order} 梯级的 PID 输出「${spec.mv}」不是可写字节地址，lowering 失败。`, element);
+      return;
+    }
+    const mvArea = mvParsed.area as WordArea;
+    const mvWord = mvParsed.index ?? 0;
+    const pv = lowerWordOperand(spec.pv, element);
+    const sp = lowerWordOperand(spec.sp, element);
+    const autoBit = spec.autoInput.trim()
+      ? bitOperandOf(ctx.symbols.get(resolveAddress(spec.autoInput)?.canonical ?? spec.autoInput), {
+          ...element,
+          address: spec.autoInput,
+        })
+      : null;
+    const manual = lowerWordOperand(spec.manual || '0', element);
+    const autoOperand = autoBit ?? constBool(true);
+    const index = push({
+      op: OP.PID,
+      dst: { k: 'slot', slot: symbol.slot },
+      a: pv.operand,
+      b: sp.operand,
+      c: { k: 'word', area: mvArea, word: mvWord },
+      type: { kind: 'fb', fbTypeId: 'PID' },
+      extra: [autoOperand, manual.operand],
+      params: {
+        kp: spec.kp,
+        ki: spec.ki,
+        kd: spec.kd,
+        sampleMs: spec.sampleMs,
+        outMin: spec.outMin,
+        outMax: spec.outMax,
+        hasAutoInput: Boolean(autoBit),
+      },
+      loc: locOf(element),
+      access: { area: 'PID', mode: 'write', visibility: 'IMMEDIATE' },
+      comment: `PID ${symbol.displayName} PV=${spec.pv} SP=${spec.sp} MV=${spec.mv} Kp=${spec.kp} Ki=${spec.ki} Kd=${spec.kd} Ts=${spec.sampleMs}ms 限幅[${spec.outMin},${spec.outMax}]${autoBit ? ` 自动位=${spec.autoInput}` : ' 始终自动'}（实例 #${symbol.slot}）`,
+    });
+    xrefAccOf(ctx, canonical).writes.push(buildRef(locOf(element), index, 'PID 写实例（积分/输出）'));
+    if (ctx.symbols.has(`${mvArea}${mvWord}`)) {
+      xrefAccOf(ctx, `${mvArea}${mvWord}`).writes.push(buildRef(locOf(element), index, 'PID 写输出 MV'));
+    }
+    noteWordRead(pv.operand, element, index, 'PID 过程值 PV 读');
+    noteWordRead(sp.operand, element, index, 'PID 设定值 SP 读');
   };
 
   if (rung.disabled) {
@@ -686,7 +782,12 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
       cursor += 1;
       continue;
     }
-    if (element.kind === 'TON') {
+    if (
+      element.kind === 'TON' ||
+      element.kind === 'TOF' ||
+      element.kind === 'TP' ||
+      element.kind === 'TONR'
+    ) {
       lowerTimer(element, busValue);
       cursor += 1;
       continue;
@@ -698,6 +799,11 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
     }
     if (element.kind === 'MATH') {
       lowerMath(element, busValue);
+      cursor += 1;
+      continue;
+    }
+    if (element.kind === 'PID') {
+      lowerPid(element);
       cursor += 1;
       continue;
     }
@@ -747,7 +853,7 @@ function sortXref(
   symbols: Map<string, MemSymbol>,
   pouId: string,
 ): CrossRefEntry[] {
-  const areaOrder: MemSymbol['area'][] = ['I', 'Q', 'M', 'R', 'S', 'IW', 'QW', 'MW', 'T', 'C', 'FB', 'L'];
+  const areaOrder: MemSymbol['area'][] = ['I', 'Q', 'M', 'R', 'S', 'IW', 'QW', 'MW', 'T', 'C', 'PID', 'FB', 'L'];
   const entries: CrossRefEntry[] = [];
   for (const [canonical, acc] of xref) {
     const symbol = symbols.get(canonical);

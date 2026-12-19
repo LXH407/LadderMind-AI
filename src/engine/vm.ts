@@ -15,12 +15,14 @@
  * 扫描期只做数值读写，不解析地址字符串、不分配 IR 对象。
  */
 import { LIMITS } from '../constants/limits';
-import type { SimCounterRuntime, SimTimerRuntime, WordImages } from '../types';
-import type { CompileResult, IRModule, Instr, InstanceSlot, Operand } from '../ir/types';
+import type { SimCounterRuntime, SimPidRuntime, SimTimerRuntime, WordImages } from '../types';
+import type { CompileResult, IRModule, Instr, InstanceSlot, Operand, PidInstanceConfig } from '../ir/types';
 import { OP } from '../ir/opcodes';
 import { INPUT_COUNT, OUTPUT_COUNT, INTERNAL_COUNT } from './memory';
-import { stepTon, type TimerMemory } from './timers';
+import { stepTimer, type TimerKind, type TimerMemory } from './timers';
 import { clampPreset, createCounter, stepCtd, stepCtu, stepCtud, type CounterMemory } from './counters';
+import { createPidMemory, stepPid, type PidMemory } from './pid';
+import { clampInteger, convertValue, modValue, shiftWord, type NumericTypeId } from './wordMath';
 
 /** R / S 为 IR 层保留区：P1 不发射任何访问指令，这里只保留等长存储以避免越界 */
 const RESERVED_R_BITS = 128;
@@ -46,11 +48,15 @@ export interface VmProgram {
   fingerprint: string;
   module: IRModule;
   pou: PreparedPou;
-  /** 槽位 → T 地址（如 T0），用于跨扫描快照存取 */
+  /** 槽位 → T / C / PID 地址（如 T0 / PID0），用于跨扫描快照存取 */
   slotAddress: string[];
-  /** 槽位 → 该 TON / 计数器的预设值（首次执行前的默认值） */
+  /** 槽位 → 该定时器 / 计数器的预设值（首次执行前的默认值） */
   slotPreset: number[];
   slotArea: string[];
+  /** 槽位 → 定时器种类（T 区） */
+  slotKind: TimerKind[];
+  /** 槽位 → PID 整定参数（PID 区） */
+  slotPid: Array<PidInstanceConfig | undefined>;
   instrCount: number;
 }
 
@@ -65,6 +71,8 @@ export interface VmScanInput {
   prevTimers: SimTimerRuntime[];
   /** 上一扫描末的计数器快照 */
   prevCounters?: SimCounterRuntime[];
+  /** 上一扫描末的 PID 快照 */
+  prevPids?: SimPidRuntime[];
   /** 上一扫描末的字区映像（MW / IW / QW） */
   prevWords?: WordImages;
   /** 逻辑步长（ms） */
@@ -84,6 +92,8 @@ export interface VmScanOutcome {
   timers: Record<string, TimerMemory>;
   /** C 地址 → 计数器状态 */
   counters: Record<string, CounterMemory>;
+  /** PID 地址 → PID 运行时快照 */
+  pids: SimPidRuntime[];
   /** 字区映像（MW 单映像、QW 本扫描写映像） */
   words: WordImages;
   rungStates: Record<string, boolean>;
@@ -107,8 +117,14 @@ export function prepareProgram(result: CompileResult): VmProgram | null {
   const slotAddress = new Array<string>(maxSlots).fill('');
   const slotPreset = new Array<number>(maxSlots).fill(0);
   const slotArea = new Array<string>(maxSlots).fill('');
+  const slotKind = new Array<TimerKind>(maxSlots).fill('TON');
+  const slotPid = new Array<PidInstanceConfig | undefined>(maxSlots).fill(undefined);
   for (const instance of module.memMap.instances) {
     applyInstance(instance, slotAddress, slotArea);
+    if (instance.fbTypeId === 'TOF' || instance.fbTypeId === 'TP' || instance.fbTypeId === 'TONR') {
+      slotKind[instance.slot] = instance.fbTypeId;
+    }
+    if (instance.area === 'PID' && instance.pid) slotPid[instance.slot] = instance.pid;
   }
 
   let instrCount = 0;
@@ -125,14 +141,14 @@ export function prepareProgram(result: CompileResult): VmProgram | null {
     };
   });
 
-  // 槽位预设值：实例初值（CTUD 的 PV）与 TON / CTU / CTD 指令的常量操作数
+  // 槽位预设值：实例初值（CTUD 的 PV）与定时器 / 计数器指令的常量操作数
   for (const instance of module.memMap.instances) {
     if (typeof instance.initial === 'number') slotPreset[instance.slot] = instance.initial;
   }
   for (const block of blocks) {
     for (const instr of block.instrs) {
       if (!instr.dst || instr.dst.k !== 'slot') continue;
-      if (instr.op === OP.TON) {
+      if (instr.op === OP.TON || instr.op === OP.TOF || instr.op === OP.TP || instr.op === OP.TONR) {
         const preset = instr.b && instr.b.k === 'const' && typeof instr.b.value === 'number' ? instr.b.value : 0;
         slotPreset[instr.dst.slot] = preset;
       } else if (instr.op === OP.CTU || instr.op === OP.CTD) {
@@ -149,6 +165,8 @@ export function prepareProgram(result: CompileResult): VmProgram | null {
     slotAddress,
     slotPreset,
     slotArea,
+    slotKind,
+    slotPid,
     instrCount,
   };
 }
@@ -172,6 +190,9 @@ function blockResultOperand(instrs: Instr[]): Operand | null {
         instr.op === OP.SET_BIT ||
         instr.op === OP.RST_BIT ||
         instr.op === OP.TON ||
+        instr.op === OP.TOF ||
+        instr.op === OP.TP ||
+        instr.op === OP.TONR ||
         instr.op === OP.CTU ||
         instr.op === OP.CTD ||
         instr.op === OP.CTUD) &&
@@ -181,10 +202,26 @@ function blockResultOperand(instrs: Instr[]): Operand | null {
     }
     // 运算块：母线使能承载值（c）；没有母线条件时恒为 TRUE
     if (
-      (instr.op === OP.ADD || instr.op === OP.SUB || instr.op === OP.MUL || instr.op === OP.DIV || instr.op === OP.MOV) &&
+      (instr.op === OP.ADD ||
+        instr.op === OP.SUB ||
+        instr.op === OP.MUL ||
+        instr.op === OP.DIV ||
+        instr.op === OP.MOD ||
+        instr.op === OP.NEG ||
+        instr.op === OP.ABS ||
+        instr.op === OP.CONV ||
+        instr.op === OP.SHL ||
+        instr.op === OP.SHR ||
+        instr.op === OP.ROL ||
+        instr.op === OP.ROR ||
+        instr.op === OP.MOV) &&
       instr.dst?.k === 'word'
     ) {
       return instr.c ?? instr.a ?? null;
+    }
+    // PID 功能块不串接母线，但所在梯级执行到即视为有电（与旧引擎一致）
+    if (instr.op === OP.PID) {
+      return { k: 'const', type: { kind: 'elementary', id: 'BOOL' }, value: true };
     }
   }
   return null;
@@ -246,22 +283,27 @@ function readSlotSeed(
   prevTimers: SimTimerRuntime[],
 ): TimerMemory {
   const address = program.slotAddress[slot] ?? '';
+  const kind = program.slotKind[slot] ?? 'TON';
   let presetMs = program.slotPreset[slot] ?? 0;
   let elapsedMs = 0;
   let done = false;
   let lastInput = false;
+  let active = false;
+  let reset = false;
   if (address) {
     for (const timer of prevTimers) {
       if (timer.address !== address) continue;
       presetMs = timer.presetMs;
       elapsedMs = timer.elapsedMs;
       done = timer.done;
-      // 快照的 timing = lastInput && !done；与旧引擎 createMemory 的映射保持一致
-      lastInput = timer.timing;
+      // 快照必须保留真实输入电平：TOF / TP 的边沿判定不能从 timing 推断
+      lastInput = timer.lastInput ?? timer.timing;
+      active = timer.timing;
+      reset = Boolean(timer.reset);
       break;
     }
   }
-  return { presetMs, elapsedMs, done, lastInput };
+  return { presetMs, elapsedMs, done, lastInput, kind, active, reset };
 }
 
 /** 读计数器种子：优先用上一扫描快照（含边沿电平），否则用实例初值 */
@@ -286,6 +328,25 @@ function readCounterSeed(
     }
   }
   return createCounter(preset);
+}
+
+/** 读 PID 种子：优先上一扫描快照的内部状态，否则用空状态 */
+function readPidSeed(program: VmProgram, slot: number, prevPids: SimPidRuntime[] | undefined): PidMemory {
+  const address = program.slotAddress[slot] ?? '';
+  const memory = createPidMemory();
+  if (!address || program.slotArea[slot] !== 'PID' || !prevPids) return memory;
+  const previous = prevPids.find((item) => item.address === address);
+  if (!previous) return memory;
+  return {
+    ...memory,
+    integral: previous.integralState ?? 0,
+    lastError: previous.lastError ?? 0,
+    lastMv: previous.lastMv ?? previous.mv ?? 0,
+    initialized: Boolean(previous.initialized),
+    sampleAccMs: previous.sampleAccMs ?? 0,
+    lastAuto: previous.mode !== 'manual',
+    autoSeen: previous.mode === 'auto',
+  };
 }
 
 /** 读位：I 读锁存映像、Q 读上一扫描末映像、M 读单映像 */
@@ -323,14 +384,17 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
 
   const timersBucket: TimerMemory[] = new Array(program.slotAddress.length);
   const countersBucket: CounterMemory[] = new Array(program.slotAddress.length);
+  const pidsBucket: PidMemory[] = new Array(program.slotAddress.length);
   for (let slot = 0; slot < program.slotAddress.length; slot += 1) {
     timersBucket[slot] = readSlotSeed(program, slot, input.prevTimers);
     countersBucket[slot] = readCounterSeed(program, slot, input.prevCounters);
+    pidsBucket[slot] = readPidSeed(program, slot, input.prevPids);
   }
 
   const temps = new Float64Array(program.pou.tempSlots);
   const rungStates: Record<string, boolean> = {};
   const elementStates: Record<string, boolean> = {};
+  const pidsRuntime: Array<SimPidRuntime | undefined> = new Array(program.slotAddress.length);
   const diagnostics: VmRuntimeDiagnostic[] = [];
   const diagnosticCodes = new Set<string>();
   let executed = 0;
@@ -467,11 +531,17 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
           pc += 1;
           break;
         }
-        case OP.TON: {
-          if (!instr.dst || instr.dst.k !== 'slot') throw new Error(`TON 缺少实例槽位（指令 #${instr.id}）`);
+        case OP.TON:
+        case OP.TOF:
+        case OP.TP:
+        case OP.TONR: {
+          if (!instr.dst || instr.dst.k !== 'slot') throw new Error(`定时器缺少实例槽位（指令 #${instr.id}）`);
           const slot = instr.dst.slot;
+          const kind: TimerKind =
+            instr.op === OP.TOF ? 'TOF' : instr.op === OP.TP ? 'TP' : instr.op === OP.TONR ? 'TONR' : 'TON';
           const preset = instr.b && instr.b.k === 'const' && typeof instr.b.value === 'number' ? instr.b.value : 0;
-          const next = stepTon(timersBucket[slot], readOperand(instr.a) !== 0, input.stepMs, preset);
+          const reset = instr.c ? readOperand(instr.c) !== 0 : false;
+          const next = stepTimer(kind, timersBucket[slot], readOperand(instr.a) !== 0, reset, input.stepMs, preset);
           timersBucket[slot] = next;
           note(instr, next.done ? 1 : 0);
           pc += 1;
@@ -543,6 +613,54 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
           pc += 1;
           break;
         }
+        case OP.PID: {
+          if (!instr.dst || instr.dst.k !== 'slot') throw new Error(`PID 缺少实例槽位（指令 #${instr.id}）`);
+          const slot = instr.dst.slot;
+          const config = program.slotPid[slot] ?? {
+            kp: 1,
+            ki: 0,
+            kd: 0,
+            sampleMs: 200,
+            outMin: 0,
+            outMax: 100,
+            hasAutoInput: false,
+          };
+          const pv = readNumeric(instr.a);
+          const sp = readNumeric(instr.b);
+          const auto = instr.extra?.[0] ? readOperand(instr.extra[0]) !== 0 : true;
+          const manual = instr.extra?.[1] ? readNumeric(instr.extra[1]) : 0;
+          const result = stepPid(config, pidsBucket[slot], {
+            pv,
+            sp,
+            auto,
+            manual,
+            dtMs: input.stepMs,
+          });
+          pidsBucket[slot] = result.memory;
+          if (instr.c) writeWordOperand(instr.c, result.mv);
+          pidsRuntime[slot] = {
+            address: program.slotAddress[slot] || `PID#${slot}`,
+            elementId: instr.loc?.elementId ?? '',
+            sp,
+            pv,
+            mv: result.mv,
+            error: result.error,
+            p: result.p,
+            i: result.i,
+            d: result.d,
+            mode: result.mode,
+            saturated: result.saturated,
+            sampled: result.sampled,
+            integralState: result.memory.integral,
+            lastError: result.memory.lastError,
+            lastMv: result.memory.lastMv,
+            initialized: result.memory.initialized,
+            sampleAccMs: result.memory.sampleAccMs,
+          };
+          note(instr, 1);
+          pc += 1;
+          break;
+        }
         case OP.EQ:
         case OP.NE:
         case OP.LT:
@@ -571,7 +689,15 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
         case OP.ADD:
         case OP.SUB:
         case OP.MUL:
-        case OP.DIV: {
+        case OP.DIV:
+        case OP.MOD:
+        case OP.NEG:
+        case OP.ABS:
+        case OP.CONV:
+        case OP.SHL:
+        case OP.SHR:
+        case OP.ROL:
+        case OP.ROR: {
           const enabled = instr.c ? readOperand(instr.c) !== 0 : true;
           if (!enabled) {
             note(instr, 0);
@@ -580,33 +706,51 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
           }
           const left = readNumeric(instr.a);
           const right = readNumeric(instr.b);
-          let value =
-            instr.op === OP.ADD
-              ? left + right
-              : instr.op === OP.SUB
-                ? left - right
-                : instr.op === OP.MUL
-                  ? left * right
-                  : left / right;
-          if (instr.op === OP.DIV && right === 0) {
+          const typeId = instr.type.kind === 'elementary' ? (instr.type.id as NumericTypeId) : 'DINT';
+          let value: number;
+          if (instr.op === OP.ADD) value = left + right;
+          else if (instr.op === OP.SUB) value = left - right;
+          else if (instr.op === OP.MUL) value = left * right;
+          else if (instr.op === OP.DIV) value = right === 0 ? 0 : left / right;
+          else if (instr.op === OP.MOD) value = modValue(left, right);
+          else if (instr.op === OP.NEG) value = -left;
+          else if (instr.op === OP.ABS) value = Math.abs(left);
+          else if (instr.op === OP.CONV) value = left;
+          else if (instr.op === OP.SHL) value = shiftWord(left, right, 'SHL');
+          else if (instr.op === OP.SHR) value = shiftWord(left, right, 'SHR');
+          else if (instr.op === OP.ROL) value = shiftWord(left, right, 'ROL');
+          else value = shiftWord(left, right, 'ROR');
+
+          if ((instr.op === OP.DIV || instr.op === OP.MOD) && right === 0) {
             reportDiagnostic(
               'R1001',
               `运算块 ${instr.comment ?? ''} 出现除零（除数 = 0），本次结果为 0；请在程序中先判断除数非零。`,
             );
             value = 0;
           }
-          const typeId = instr.type.kind === 'elementary' ? instr.type.id : null;
-          if (typeId === 'INT' || typeId === 'DINT') {
-            const range = typeId === 'INT' ? { min: -32768, max: 32767 } : { min: -2147483648, max: 2147483647 };
-            if (!Number.isFinite(value) || value < range.min || value > range.max) {
+
+          if (instr.op === OP.CONV) {
+            const converted = convertValue(value, typeId);
+            if (converted.clamped) {
+              reportDiagnostic(
+                'R1006',
+                `CONV ${instr.comment ?? ''} 的源值 ${value} 超出目标类型 ${typeId} 范围，运行期已截断 / 钳制为 ${converted.value}。`,
+              );
+            }
+            value = converted.value;
+          } else if (instr.op === OP.SHL || instr.op === OP.SHR || instr.op === OP.ROL || instr.op === OP.ROR) {
+            // 16 位字级移位，结果天然在 0 ~ 65535
+            value = Math.trunc(value);
+          } else if (typeId === 'INT' || typeId === 'DINT' || typeId === 'WORD') {
+            const clamped = clampInteger(value, typeId);
+            if (clamped.clamped) {
+              const range = typeId === 'INT' ? '-32768 ~ 32767' : typeId === 'WORD' ? '0 ~ 65535' : '-2147483648 ~ 2147483647';
               reportDiagnostic(
                 'R1002',
-                `运算块 ${instr.comment ?? ''} 结果 ${value} 超出 ${typeId} 范围 ${range.min} ~ ${range.max}，运行期已钳制到边界。`,
+                `运算块 ${instr.comment ?? ''} 结果 ${value} 超出 ${typeId} 范围 ${range}，运行期已钳制到边界。`,
               );
-              value = Number.isFinite(value) ? Math.max(range.min, Math.min(range.max, Math.round(value))) : 0;
-            } else {
-              value = Math.trunc(value);
             }
+            value = clamped.value;
           }
           writeWordOperand(instr.dst, value);
           note(instr, 1);
@@ -674,11 +818,16 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
 
   const timers: Record<string, TimerMemory> = {};
   const counters: Record<string, CounterMemory> = {};
+  const pids: SimPidRuntime[] = [];
   for (let slot = 0; slot < program.slotAddress.length; slot += 1) {
     const address = program.slotAddress[slot];
     if (!address) continue;
     if (program.slotArea[slot] === 'T') timers[address] = timersBucket[slot];
     else if (program.slotArea[slot] === 'C') counters[address] = countersBucket[slot];
+    else if (program.slotArea[slot] === 'PID') {
+      const runtime = pidsRuntime[slot];
+      if (runtime) pids.push(runtime);
+    }
   }
 
   const words: WordImages = {
@@ -687,5 +836,5 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
     MW: Array.from(images.mw),
   };
 
-  return { outputs, internal, timers, counters, words, rungStates, elementStates, diagnostics, executed };
+  return { outputs, internal, timers, counters, pids, words, rungStates, elementStates, diagnostics, executed };
 }

@@ -2,7 +2,7 @@
  * 仿真引擎入口：纯 TS，不 import React / store / DOM。
  * 输入 (project, prevSimState) → 输出 SimState，UI 与 store 只消费结果。
  */
-import type { LadderProject, PLCConnectionState, SimCounterRuntime, SimState, SimTimerRuntime, VariableArea, WordImages } from '../types';
+import type { LadderProject, PLCConnectionState, SimCounterRuntime, SimPidRuntime, SimState, SimTimerRuntime, VariableArea, WordImages } from '../types';
 import { parseAddress, WORD_AREA_RANGES } from '../utils/address';
 import { createPlantState, resolveScene } from './plantModels';
 import { scanOnce, getEngineDiagnostics, SIM_STEP_MS, type ScanOptions } from './scanCycle';
@@ -12,8 +12,10 @@ import { createWordImages } from './memory';
 export { evaluateRung, contactOn, isContactKind, isCoilKind } from './evaluate';
 export { derivePlant, createPlantState, resolveScene } from './plantModels';
 export { readBit, writeBit, padBits, INPUT_COUNT, OUTPUT_COUNT, INTERNAL_COUNT } from './memory';
-export { stepTon, createTimer } from './timers';
+export { stepTon, stepTof, stepTp, stepTonr, stepTimer, createTimer } from './timers';
 export { stepCtu, stepCtd, stepCtud, createCounter, clampPreset } from './counters';
+export { stepPid, createPidMemory } from './pid';
+export type { PidConfig, PidMemory } from './pid';
 export type { CounterMemory } from './counters';
 export {
   scanOnce,
@@ -89,12 +91,21 @@ function collectTimers(project: LadderProject): SimTimerRuntime[] {
   const seen = new Set<string>();
   project.rungs.forEach((rung) => {
     rung.elements.forEach((element) => {
-      if (element.kind !== 'TON' || !element.address || seen.has(element.address)) return;
+      if (
+        element.kind !== 'TON' &&
+        element.kind !== 'TOF' &&
+        element.kind !== 'TP' &&
+        element.kind !== 'TONR'
+      ) {
+        return;
+      }
+      if (!element.address || seen.has(element.address)) return;
       seen.add(element.address);
       const presetMs = element.presetMs ?? 0;
       timers.push({
         address: element.address,
         elementId: element.id,
+        kind: element.kind,
         presetMs,
         elapsedMs: 0,
         remainMs: presetMs,
@@ -104,6 +115,33 @@ function collectTimers(project: LadderProject): SimTimerRuntime[] {
     });
   });
   return timers;
+}
+
+/** PID 复位态：SP / PV / MV 取操作数初值，模式按自动位推断 */
+function collectPids(project: LadderProject): SimPidRuntime[] {
+  const pids: SimPidRuntime[] = [];
+  const seen = new Set<string>();
+  project.rungs.forEach((rung) => {
+    rung.elements.forEach((element) => {
+      if (element.kind !== 'PID' || !element.address || seen.has(element.address)) return;
+      seen.add(element.address);
+      pids.push({
+        address: element.address,
+        elementId: element.id,
+        sp: 0,
+        pv: 0,
+        mv: 0,
+        error: 0,
+        p: 0,
+        i: 0,
+        d: 0,
+        mode: 'auto',
+        saturated: false,
+        sampled: false,
+      });
+    });
+  });
+  return pids;
 }
 
 /**
@@ -128,6 +166,10 @@ export function createInitialSimState(project: LadderProject, options: InitialSi
     if (parsed.area === 'M' && parsed.index < internal.length) internal[parsed.index] = bit;
   });
 
+  const scene = resolveScene(project.meta.templateId);
+  const words = initialWords(project);
+  // 恒温箱：箱内初始温度 25℃，作为模拟量输入 IW0（下一个扫描由 PID 读取）
+  if (scene === 'thermal') words.IW[0] = 25;
   return {
     status: 'idle',
     plcMode: 'mock',
@@ -141,12 +183,13 @@ export function createInitialSimState(project: LadderProject, options: InitialSi
     forced: {},
     timers: collectTimers(project),
     counters: collectCounters(project),
-    words: initialWords(project),
+    pids: collectPids(project),
+    words,
     rungStates: {},
     elementStates: {},
     activeRungId: null,
     io: { inputs, outputs, internal },
-    plant: createPlantState(resolveScene(project.meta.templateId)),
+    plant: createPlantState(scene),
     lastScanAt: null,
     lastScanDurationMs: 0,
   };
@@ -164,6 +207,7 @@ export function stepSimState(project: LadderProject, state: SimState, options: S
     values: result.values,
     timers: result.timers,
     counters: result.counters,
+    pids: result.pids,
     words: result.words,
     rungStates: result.rungStates,
     elementStates: result.elementStates,

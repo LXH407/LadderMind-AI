@@ -190,16 +190,16 @@ export function SimulationPanel() {
 
         <div className="lm-sim__timers">
           <h3 className="lm-sim__io-title">
-            定时器 TON
+            定时器 TON / TOF / TP / TONR
             <span className="lm-sim__io-hint">
               {sim.status === 'running' ? '计时中' : sim.status === 'paused' ? '已暂停（定时器冻结）' : '未运行'}
             </span>
           </h3>
           {sim.timers.length === 0 ? (
-            <p className="lm-sim__empty">当前项目没有 TON 定时器</p>
+            <p className="lm-sim__empty">当前项目没有定时器</p>
           ) : (
             sim.timers.map((timer) => (
-              <div key={timer.address} className={`lm-timer${timer.done ? ' is-done' : ''}`}>
+              <div key={timer.address} className={`lm-timer${timer.done ? ' is-done' : ''}`} data-timer-kind={timer.kind}>
                 <span className="lm-timer__addr">{format(timer.address)}</span>
                 <span className="lm-timer__track" aria-hidden="true">
                   <span
@@ -208,11 +208,72 @@ export function SimulationPanel() {
                   />
                 </span>
                 <span className="lm-timer__value">
-                  剩余 {formatDuration(timer.remainMs)} / {formatDuration(timer.presetMs)}
+                  {timer.kind ?? 'TON'} · 剩余 {formatDuration(timer.remainMs)} / {formatDuration(timer.presetMs)}
                 </span>
                 <span className={`lm-timer__flag${timer.done ? ' is-done' : timer.timing ? ' is-timing' : ''}`}>
-                  {timer.done ? '已完成' : timer.timing ? '计时中' : '未计时'}
+                  {timer.kind === 'TP'
+                    ? timer.done
+                      ? '脉冲中'
+                      : '待触发'
+                    : timer.kind === 'TONR'
+                      ? timer.reset
+                        ? '复位中'
+                        : timer.timing
+                          ? '累计中'
+                          : timer.done
+                            ? '已保持'
+                            : '保持'
+                      : timer.kind === 'TOF'
+                        ? timer.timing
+                          ? '延时中断电'
+                          : timer.done
+                            ? '输出中'
+                            : '已断开'
+                        : timer.done
+                          ? '已完成'
+                          : timer.timing
+                            ? '计时中'
+                            : '未计时'}
                 </span>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="lm-sim__timers" data-panel="pid">
+          <h3 className="lm-sim__io-title">
+            PID 功能块
+            <span className="lm-sim__io-hint">
+              {sim.pids.length === 0 ? '当前项目没有 PID' : '条件积分抗饱和 · 输出限幅'}
+            </span>
+          </h3>
+          {sim.pids.length === 0 ? (
+            <p className="lm-sim__empty">从元件库插入 PID，或载入「恒温箱 PID 调温」模板</p>
+          ) : (
+            sim.pids.map((pid) => (
+              <div key={pid.address} className={`lm-pid${pid.mode === 'manual' ? ' is-manual' : ''}`} data-pid={pid.address}>
+                <div className="lm-pid__head">
+                  <span className="lm-pid__addr">{pid.address}</span>
+                  <span className={`lm-pid__mode${pid.mode === 'auto' ? ' is-auto' : ''}`}>
+                    {pid.mode === 'auto' ? '自动' : '手动'}
+                  </span>
+                  {pid.saturated ? <span className="lm-pid__sat">限幅</span> : null}
+                </div>
+                <div className="lm-pid__row">
+                  <span>SP {pid.sp}</span>
+                  <span>PV {pid.pv}</span>
+                  <span>误差 {pid.error}</span>
+                  <span>MV {pid.mv}</span>
+                </div>
+                <div className="lm-pid__track" aria-hidden="true">
+                  <span className="lm-pid__fill" style={{ width: `${toPercent(pid.mv, 100)}%` }} />
+                </div>
+                <div className="lm-pid__row lm-pid__row--muted">
+                  <span>P {pid.p.toFixed(2)}</span>
+                  <span>I {pid.i.toFixed(2)}</span>
+                  <span>D {pid.d.toFixed(2)}</span>
+                  <span>{pid.sampled ? '本拍采样' : '保持输出'}</span>
+                </div>
               </div>
             ))
           )}

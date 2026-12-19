@@ -21,6 +21,7 @@ import type {
   MemSection,
   MemSymbol,
   MemoryMap,
+  PidInstanceConfig,
   TypeRef,
 } from '../ir/types';
 import { ELEMENTARY_BITS, TYPE_BOOL } from '../ir/types';
@@ -28,6 +29,8 @@ import type { TypecheckResult } from './typecheck';
 
 /** 定时器/计数器实例大小（字节，16 字节对齐） */
 export const INSTANCE_BYTES = 16;
+/** PID 实例大小（字节）：整定参数 + 积分/微分状态，独立实例区 */
+export const PID_INSTANCE_BYTES = 32;
 /** 临时槽大小（字节）：容纳 DINT / REAL / TIME */
 export const TEMP_SLOT_BYTES = 8;
 /** 临时栈上限（E4003 判定） */
@@ -45,6 +48,18 @@ const CTU_FIELDS: InstanceField[] = [
   { name: 'preset', offset: 0, bits: 32, typeId: 'DINT' },
   { name: 'current', offset: 4, bits: 32, typeId: 'DINT' },
   { name: 'flags', offset: 8, bits: 8, typeId: 'WORD' },
+];
+
+/** PID 实例字段布局（Kp/Ki/Kd/采样时间/输出限幅/积分与微分状态，32 字节） */
+const PID_FIELDS: InstanceField[] = [
+  { name: 'kp', offset: 0, bits: 32, typeId: 'REAL' },
+  { name: 'ki', offset: 4, bits: 32, typeId: 'REAL' },
+  { name: 'kd', offset: 8, bits: 32, typeId: 'REAL' },
+  { name: 'sampleMs', offset: 12, bits: 32, typeId: 'TIME' },
+  { name: 'outMin', offset: 16, bits: 32, typeId: 'REAL' },
+  { name: 'outMax', offset: 20, bits: 32, typeId: 'REAL' },
+  { name: 'integral', offset: 24, bits: 32, typeId: 'REAL' },
+  { name: 'lastError', offset: 28, bits: 32, typeId: 'REAL' },
 ];
 
 /** 位区顺序固定：I → Q → M → R → S（与文档布局表一致） */
@@ -65,6 +80,7 @@ const AREA_NAME: Record<AreaCode, string> = {
   S: '系统位 S',
   T: '定时器 T',
   C: '计数器 C',
+  PID: 'PID 实例',
   FB: '功能块实例 FB',
   L: '临时区 L',
   IW: '输入字 IW',
@@ -92,6 +108,7 @@ function typeOfVariable(variable: Variable | undefined, instanceFb?: string): Ty
   if (variable?.type === 'REAL') return { kind: 'elementary', id: 'REAL' };
   if (variable?.type === 'TIMER') return { kind: 'fb', fbTypeId: 'TON' };
   if (variable?.type === 'COUNTER') return { kind: 'fb', fbTypeId: 'CTU' };
+  if (variable?.type === 'PID') return { kind: 'fb', fbTypeId: 'PID' };
   return TYPE_BOOL;
 }
 
@@ -108,13 +125,15 @@ export interface AllocationOptions {
 
 interface PendingSymbol {
   canonical: string;
-  area: BitAreaCode | 'T' | 'C' | WordArea;
+  area: BitAreaCode | 'T' | 'C' | 'PID' | WordArea;
   offset: number;
   variable?: Variable;
   declared: boolean;
   fbTypeId?: string;
   /** 计数器常数预设值（CTUD 的 PV 由实例初值提供） */
   counterPreset?: number;
+  /** PID 整定参数 */
+  pidConfig?: PidInstanceConfig;
 }
 
 /**
@@ -142,14 +161,20 @@ export function allocate(
     pending.set(canonical, {
       canonical,
       area: isInstance
-        ? (resolved.ref.area as 'T' | 'C')
+        ? (resolved.ref.area as 'T' | 'C' | 'PID')
         : isWord
           ? (resolved.ref.area as WordArea)
           : (resolved.ref.area as BitAreaCode),
       offset: resolved.index,
       variable,
       declared: true,
-      fbTypeId: isInstance ? (resolved.ref.area === 'T' ? 'TON' : 'CTU') : undefined,
+      fbTypeId: isInstance
+        ? resolved.ref.area === 'T'
+          ? 'TON'
+          : resolved.ref.area === 'PID'
+            ? 'PID'
+            : 'CTU'
+        : undefined,
     });
   }
 
@@ -157,19 +182,26 @@ export function allocate(
   for (const [canonical, info] of typecheck.referenced) {
     const existing = pending.get(canonical);
     if (existing) {
-      // 变量表已声明：用元件信息补齐实例类型 / 计数器预设
+      // 变量表已声明：用元件信息补齐实例类型 / 计数器预设 / PID 参数
+      if (info.variableArea === 'T' && info.fbTypeId) {
+        existing.fbTypeId = info.fbTypeId;
+      }
       if (info.variableArea === 'C') {
         existing.fbTypeId = info.fbTypeId ?? existing.fbTypeId;
         if (info.counterPreset !== undefined) existing.counterPreset = info.counterPreset;
       }
+      if (info.variableArea === 'PID' && info.pidConfig) {
+        existing.fbTypeId = info.fbTypeId ?? 'PID';
+        existing.pidConfig = info.pidConfig;
+      }
       continue;
     }
     const variable = typecheck.variableByAddress.get(canonical);
-    const isInstance = info.variableArea === 'T' || info.variableArea === 'C';
+    const isInstance = info.variableArea === 'T' || info.variableArea === 'C' || info.variableArea === 'PID';
     pending.set(canonical, {
       canonical,
       area: isInstance
-        ? (info.variableArea as 'T' | 'C')
+        ? (info.variableArea as 'T' | 'C' | 'PID')
         : info.variableArea === 'X'
           ? 'I'
           : info.variableArea === 'Y'
@@ -178,8 +210,11 @@ export function allocate(
       offset: info.index,
       variable,
       declared: false,
-      fbTypeId: isInstance ? (info.fbTypeId ?? (info.variableArea === 'T' ? 'TON' : 'CTU')) : undefined,
+      fbTypeId: isInstance
+        ? (info.fbTypeId ?? (info.variableArea === 'T' ? 'TON' : info.variableArea === 'PID' ? 'PID' : 'CTU'))
+        : undefined,
       counterPreset: info.variableArea === 'C' ? info.counterPreset : undefined,
+      pidConfig: info.variableArea === 'PID' ? info.pidConfig : undefined,
     });
   }
 
@@ -245,12 +280,13 @@ export function allocate(
     cursor += byteLength;
   }
 
-  const instanceSpecs: Array<{ area: 'T' | 'C'; count: number; note: string }> = [
-    { area: 'T', count: ADDRESS_RANGES.T, note: '定时器实例区（每实例 16B）' },
-    { area: 'C', count: ADDRESS_RANGES.C, note: '计数器实例区（每实例 16B：preset / current / flags）' },
+  const instanceSpecs: Array<{ area: 'T' | 'C' | 'PID'; count: number; bytes: number; note: string }> = [
+    { area: 'T', count: ADDRESS_RANGES.T, bytes: INSTANCE_BYTES, note: '定时器实例区（每实例 16B）' },
+    { area: 'C', count: ADDRESS_RANGES.C, bytes: INSTANCE_BYTES, note: '计数器实例区（每实例 16B：preset / current / flags）' },
+    { area: 'PID', count: ADDRESS_RANGES.PID, bytes: PID_INSTANCE_BYTES, note: 'PID 实例区（每实例 32B：整定参数 + 积分/微分状态）' },
   ];
   for (const spec of instanceSpecs) {
-    const byteLength = spec.count * INSTANCE_BYTES;
+    const byteLength = spec.count * spec.bytes;
     sections.push({
       area: spec.area,
       width: 'INSTANCE',
@@ -266,7 +302,7 @@ export function allocate(
   }
 
   // 5. 符号 + 实例槽（顺序固定：区序 → 序号，保证产物稳定）
-  const areaOrder: AreaCode[] = ['I', 'Q', 'M', 'R', 'S', 'IW', 'QW', 'MW', 'T', 'C', 'FB', 'L'];
+  const areaOrder: AreaCode[] = ['I', 'Q', 'M', 'R', 'S', 'IW', 'QW', 'MW', 'T', 'C', 'PID', 'FB', 'L'];
   const sorted = [...pending.values()].sort((left, right) => {
     const areaDiff = areaOrder.indexOf(left.area) - areaOrder.indexOf(right.area);
     return areaDiff !== 0 ? areaDiff : left.offset - right.offset;
@@ -292,8 +328,9 @@ export function allocate(
     // used 记录区高水位（最大序号 + 1），比"符号个数"更能反映实际占用
     section.used = Math.max(section.used, entry.offset + 1);
 
-    if (entry.area === 'T' || entry.area === 'C') {
-      const fbTypeId = entry.fbTypeId ?? (entry.area === 'T' ? 'TON' : 'CTU');
+    if (entry.area === 'T' || entry.area === 'C' || entry.area === 'PID') {
+      const fbTypeId = entry.fbTypeId ?? (entry.area === 'T' ? 'TON' : entry.area === 'PID' ? 'PID' : 'CTU');
+      const sizeBytes = entry.area === 'PID' ? PID_INSTANCE_BYTES : INSTANCE_BYTES;
       const slot = nextSlot;
       nextSlot += 1;
       instances.push({
@@ -302,18 +339,19 @@ export function allocate(
         index: entry.offset,
         symbolId: entry.canonical,
         displayName: formatAddress(entry.canonical, convention),
-        byteOffset: section.baseByte + entry.offset * INSTANCE_BYTES,
-        sizeBytes: INSTANCE_BYTES,
+        byteOffset: section.baseByte + entry.offset * sizeBytes,
+        sizeBytes,
         fbTypeId,
-        fields: fbTypeId === 'TON' ? TON_FIELDS : CTU_FIELDS,
+        fields: fbTypeId === 'TON' ? TON_FIELDS : fbTypeId === 'PID' ? PID_FIELDS : CTU_FIELDS,
         initial: entry.area === 'C' ? entry.counterPreset : undefined,
+        pid: entry.area === 'PID' ? entry.pidConfig : undefined,
       });
       const symbol: MemSymbol = {
         symbolId: entry.canonical,
         displayName: formatAddress(entry.canonical, convention),
         area: entry.area,
         offset: entry.offset,
-        bits: INSTANCE_BYTES * 8,
+        bits: sizeBytes * 8,
         type: typeOfVariable(entry.variable, fbTypeId),
         retain: false,
         slot,
@@ -395,6 +433,13 @@ export function allocate(
       write: 'IMMEDIATE',
       writable: false,
       note: '计数器实例区：CTU / CTD / CTUD 写实例，CV 与完成位可直接监视',
+    },
+    {
+      area: 'PID',
+      read: 'IMMEDIATE',
+      write: 'IMMEDIATE',
+      writable: false,
+      note: 'PID 实例区：整定参数与积分状态跨扫描保持，同址多实例报 E2011',
     },
     {
       area: 'IW',

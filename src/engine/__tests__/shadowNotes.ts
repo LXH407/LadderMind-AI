@@ -32,7 +32,17 @@ export const OBJECTIVE_SEMANTIC_NOTES: SemanticNote[] = [
     verdict:
       '旧引擎的结构缺陷。VM 的槽位化本身不改变单 TON 程序的任何数值：编译期 E2007 保证每个 T 地址只绑定一处 TON，因此两者在合法程序上完全等价。',
     evidence:
-      '微场景 timer-instance-isolation：T0（1s）与 T1（3s）互不污染；重复绑定场景：编译报 E2007 且 ir=null、VM 拒绝执行（运行期不可能互相覆盖）；四个模板的 T 区对拍差异为 0。',
+      '微场景 timer-instance-isolation：T0（1s）与 T1（3s）互不污染；重复绑定场景：编译报 E2007 且 ir=null、VM 拒绝执行（运行期不可能互相覆盖）；单 TON 模板（motor-forward-reverse / traffic-light）的 T 区差异为 0，含 TOF 的模板见 T-02。',
+  },
+  {
+    id: 'T-02',
+    title: 'TOF / TONR 的输入来自 M 时的差异（M-01 的下游）',
+    symptom:
+      'TOF 的输入是同一扫描内先被 SET、随后又被 RESET 的 M（例如 conveyor-tof 第 1 与第 10 梯级都写 M0）；VM 在 TOF 梯级按单映像读到 M=TRUE，重新开始断电延时并把 ET 清 0，旧引擎读到上一扫描的 M=FALSE，继续累加 ET。',
+    verdict:
+      '旧引擎的错（M 双缓冲的下游）。TOF / TONR 自身的 ET 与 Q 语义已由微场景 tof-off-delay、tonr-hold-reset 证明与目标语义一致，差异只来自喂给定时器的 M 值新旧。',
+    evidence:
+      'conveyor-tof 第 28 / 47 扫描：VM 的 T0=0ms/Q=1，旧引擎 1200ms / 1000ms 且 Q=1；换成「旧引擎 + M 单映像」参照后该模板 T 类差异 0 条。box-counting 第 122 扫描的 T0 / MW0、第 137 扫描的 C0 差异同理（M0 / M1 在同扫描被改写），参照差异同样为 0 条。',
   },
   {
     id: 'Q-01',

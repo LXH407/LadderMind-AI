@@ -13,10 +13,14 @@ const WRITE_KINDS: ReadonlyArray<LadderElement['kind']> = [
   'SET',
   'RESET',
   'TON',
+  'TOF',
+  'TP',
+  'TONR',
   'CTU',
   'CTD',
   'CTUD',
   'MATH',
+  'PID',
 ];
 
 /** ST 中的地址写法（IEC） */
@@ -113,10 +117,58 @@ function mathStatement(element: LadderElement): string {
   const spec = element.math ?? { op: 'MOV', dst: 'MW0', a: '0', b: '' };
   const dst = spec.dst.trim().toUpperCase();
   const a = spec.a.trim().toUpperCase();
-  if (spec.op === 'MOV') return `${dst} := ${a};`;
   const b = spec.b.trim().toUpperCase();
-  const operator = spec.op === 'ADD' ? '+' : spec.op === 'SUB' ? '-' : spec.op === 'MUL' ? '*' : '/';
-  return `${dst} := ${a} ${operator} ${b};`;
+  switch (spec.op) {
+    case 'MOV':
+      return `${dst} := ${a};`;
+    case 'NEG':
+      return `${dst} := -${a};`;
+    case 'ABS':
+      return `${dst} := ABS(${a});`;
+    case 'CONV':
+      return `${dst} := CONV(${a});  (* 按 ${dst} 的声明类型转换 *)`;
+    case 'MOD':
+      return `${dst} := ${a} MOD ${b};`;
+    case 'SHL':
+    case 'SHR':
+    case 'ROL':
+    case 'ROR':
+      return `${dst} := ${spec.op}(${a}, ${b});`;
+    case 'ADD':
+      return `${dst} := ${a} + ${b};`;
+    case 'SUB':
+      return `${dst} := ${a} - ${b};`;
+    case 'MUL':
+      return `${dst} := ${a} * ${b};`;
+    default:
+      return `${dst} := ${a} / ${b};`;
+  }
+}
+
+function timerSeconds(presetMs: number): string {
+  const seconds = Math.round(presetMs / 100) / 10;
+  return `T#${seconds}s`;
+}
+
+/** 定时器调用：TOF(T1, IN := Q0.0, PT := T#3s); TONR 额外带 RESET */
+function timerCall(element: LadderElement, expression: string): string {
+  const address = stAddress(element.address);
+  const preset = timerSeconds(element.presetMs ?? 3000);
+  if (element.kind === 'TONR') {
+    const reset = element.resetInput ? memberAddress(element.resetInput) : 'FALSE';
+    return `TONR(${address}, IN := ${expression}, RESET := ${reset}, PT := ${preset});`;
+  }
+  return `${element.kind}(${address}, IN := ${expression}, PT := ${preset});`;
+}
+
+/** PID 调用：整定参数、手动/自动、输出限幅都显式列出，便于对照文档 §5.6 */
+function pidCall(element: LadderElement, expression: string): string {
+  const spec = element.pid;
+  if (!spec) return '';
+  const address = stAddress(element.address);
+  const auto = spec.autoInput ? memberAddress(spec.autoInput) : expression === 'TRUE' ? 'TRUE' : expression;
+  const manual = spec.manual.trim().toUpperCase() || '0';
+  return `PID(${address}, PV := ${spec.pv.toUpperCase()}, SP := ${spec.sp.toUpperCase()}, MV := ${spec.mv.toUpperCase()}, Kp := ${spec.kp}, Ki := ${spec.ki}, Kd := ${spec.kd}, Ts := T#${spec.sampleMs}ms, OUT_MIN := ${spec.outMin}, OUT_MAX := ${spec.outMax}, AUTO := ${auto}, MANUAL := ${manual});`;
 }
 
 function writeStatement(write: LadderElement, expression: string): string {
@@ -128,17 +180,19 @@ function writeStatement(write: LadderElement, expression: string): string {
       return `${address} := TRUE;`;
     case 'RESET':
       return `${address} := FALSE;`;
-    case 'TON': {
-      const presetMs = write.presetMs ?? 3000;
-      const seconds = Math.round((presetMs / 1000) * 10) / 10;
-      return `${address}(IN := ${expression}, PT := T#${seconds}s);`;
-    }
+    case 'TON':
+    case 'TOF':
+    case 'TP':
+    case 'TONR':
+      return timerCall(write, expression);
     case 'CTU':
     case 'CTD':
     case 'CTUD':
       return counterCall(write, expression);
     case 'MATH':
       return mathStatement(write);
+    case 'PID':
+      return pidCall(write, expression);
     default:
       return '';
   }
@@ -156,6 +210,10 @@ function rungLines(rung: Rung, index: number): string[] {
   const needsIf =
     expression !== 'TRUE' &&
     write.kind !== 'TON' &&
+    write.kind !== 'TOF' &&
+    write.kind !== 'TP' &&
+    write.kind !== 'TONR' &&
+    write.kind !== 'PID' &&
     (hasCompare || write.kind === 'SET' || write.kind === 'RESET' || write.kind === 'MATH');
   if (needsIf) {
     const condition = expression.startsWith('(') && expression.endsWith(')') ? expression.slice(1, -1) : expression;
@@ -187,6 +245,7 @@ function programName(project: LadderProject): string {
 function stType(variable: LadderProject['variables'][number]): string {
   if (variable.type === 'TIMER') return 'TON';
   if (variable.type === 'COUNTER') return 'CTU';
+  if (variable.type === 'PID') return 'PID';
   if (variable.type === 'WORD') return 'WORD';
   if (variable.type === 'INT') return 'INT';
   if (variable.type === 'DINT') return 'DINT';

@@ -62,6 +62,8 @@ export const OP = {
   // 组 0x06：位运算
   SHL: 0x0601,
   SHR: 0x0602,
+  ROL: 0x0603,
+  ROR: 0x0604,
   BAND: 0x0610,
   BOR: 0x0611,
   BXOR: 0x0612,
@@ -79,6 +81,9 @@ export const OP = {
   RET: 0x0805,
   LOOP_BEGIN: 0x0810,
   LOOP_END: 0x0811,
+
+  // 组 0x09：功能块
+  PID: 0x0901,
 } as const satisfies Record<string, Opcode>;
 
 export type OpName = keyof typeof OP;
@@ -114,6 +119,7 @@ export const OP_META: Record<number, OpMeta> = {
   [OP.TON]: { mnemonic: 'TON', group: 'TIMER', operands: 'inst,a,b', touchesMemory: true },
   [OP.TOF]: { mnemonic: 'TOF', group: 'TIMER', operands: 'inst,a,b', touchesMemory: true },
   [OP.TP]: { mnemonic: 'TP', group: 'TIMER', operands: 'inst,a,b', touchesMemory: true },
+  [OP.TONR]: { mnemonic: 'TONR', group: 'TIMER', operands: 'inst,a,b,reset', touchesMemory: true },
   [OP.TIMER_Q]: { mnemonic: 'TIMER_Q', group: 'TIMER', operands: 'dst,inst', touchesMemory: true },
   [OP.TIMER_ET]: { mnemonic: 'TIMER_ET', group: 'TIMER', operands: 'dst,inst', touchesMemory: true },
   [OP.CTU]: { mnemonic: 'CTU', group: 'COUNTER', operands: 'inst,a,b,c', touchesMemory: true },
@@ -131,7 +137,16 @@ export const OP_META: Record<number, OpMeta> = {
   [OP.SUB]: { mnemonic: 'SUB', group: 'ARITH', operands: 'dst,a,b,en', touchesMemory: true },
   [OP.MUL]: { mnemonic: 'MUL', group: 'ARITH', operands: 'dst,a,b,en', touchesMemory: true },
   [OP.DIV]: { mnemonic: 'DIV', group: 'ARITH', operands: 'dst,a,b,en', touchesMemory: true },
+  [OP.MOD]: { mnemonic: 'MOD', group: 'ARITH', operands: 'dst,a,b,en', touchesMemory: true },
+  [OP.NEG]: { mnemonic: 'NEG', group: 'ARITH', operands: 'dst,a,en', touchesMemory: true },
+  [OP.ABS]: { mnemonic: 'ABS', group: 'ARITH', operands: 'dst,a,en', touchesMemory: true },
+  [OP.CONV]: { mnemonic: 'CONV', group: 'ARITH', operands: 'dst,a,en', touchesMemory: true },
+  [OP.SHL]: { mnemonic: 'SHL', group: 'BITWISE', operands: 'dst,a,b,en', touchesMemory: true },
+  [OP.SHR]: { mnemonic: 'SHR', group: 'BITWISE', operands: 'dst,a,b,en', touchesMemory: true },
+  [OP.ROL]: { mnemonic: 'ROL', group: 'BITWISE', operands: 'dst,a,b,en', touchesMemory: true },
+  [OP.ROR]: { mnemonic: 'ROR', group: 'BITWISE', operands: 'dst,a,b,en', touchesMemory: true },
   [OP.MOV]: { mnemonic: 'MOV', group: 'MOVE', operands: 'dst,a,en', touchesMemory: true },
+  [OP.PID]: { mnemonic: 'PID', group: 'MISC', operands: 'inst,pv,sp,mv', touchesMemory: true },
   [OP.JMP]: { mnemonic: 'JMP', group: 'CONTROL', operands: 'label', touchesMemory: false },
   [OP.JMPC]: { mnemonic: 'JMPC', group: 'CONTROL', operands: 'label,a', touchesMemory: false },
   [OP.RET]: { mnemonic: 'RET', group: 'CONTROL', operands: '-', touchesMemory: false },

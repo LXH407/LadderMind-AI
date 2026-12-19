@@ -1,7 +1,7 @@
 import { createStore } from './createStore';
 import type { ElementKind, LadderElement, LadderProject, Rung, Variable } from '../types';
 import { buildTemplateProject } from '../templates';
-import { DEFAULT_ELEMENT_ADDRESS } from '../constants/addresses';
+import { DEFAULT_ELEMENT_ADDRESS, DEFAULT_TIMER_PRESET } from '../constants/addresses';
 import { LIMITS } from '../constants/limits';
 import { normalizeAddress, parseArea, parseWordOperand } from '../utils/address';
 import { createId } from '../utils/id';
@@ -138,24 +138,29 @@ function ensureVariable(project: LadderProject, address: string): LadderProject 
   const isCounter = area === 'C' && !normalized.includes('.');
   const isCounterMember = area === 'C' && normalized.includes('.Q');
   const isWord = area === 'IW' || area === 'QW' || area === 'MW';
+  const isPid = area === 'PID';
   const type = isTimer
     ? 'TIMER'
     : isCounter
       ? 'COUNTER'
-      : isWord
-        ? area === 'MW'
-          ? 'DINT'
-          : 'INT'
-        : 'BOOL';
+      : isPid
+        ? 'PID'
+        : isWord
+          ? area === 'MW'
+            ? 'DINT'
+            : 'INT'
+          : 'BOOL';
   const name = isTimer
     ? `${normalized} 定时器`
     : isCounter
       ? `${normalized} 计数器`
-      : isCounterMember
-        ? `${normalized} 完成位`
-        : isWord
-          ? `${normalized} 字变量`
-          : `${normalized}（自动创建）`;
+      : isPid
+        ? `${normalized} PID 实例`
+        : isCounterMember
+          ? `${normalized} 完成位`
+          : isWord
+            ? `${normalized} 字变量`
+            : `${normalized}（自动创建）`;
   const variable: Variable = {
     id: `var-${normalized.toLowerCase().replace('.', '-')}`,
     address: normalized,
@@ -179,7 +184,17 @@ function ensureWordOperands(project: LadderProject, element: LadderElement): Lad
   }
   if (element.kind === 'MATH' && element.math) {
     addresses.push(element.math.dst, element.math.a);
-    if (element.math.op !== 'MOV') addresses.push(element.math.b);
+    if (
+      element.math.op !== 'MOV' &&
+      element.math.op !== 'NEG' &&
+      element.math.op !== 'ABS' &&
+      element.math.op !== 'CONV'
+    ) {
+      addresses.push(element.math.b);
+    }
+  }
+  if (element.kind === 'PID' && element.pid) {
+    addresses.push(element.pid.pv, element.pid.sp, element.pid.mv, element.pid.manual);
   }
   return addresses.reduce((next, raw) => {
     const parsed = parseWordOperand(raw);
@@ -318,15 +333,33 @@ export function projectReducer(state: ProjectState, action: ProjectAction): Proj
       if (rung.elements.length >= LIMITS.maxElementsPerRung) return state;
       const isInterlock = action.kind === 'INTERLOCK';
       const isCounter = action.kind === 'CTU' || action.kind === 'CTD' || action.kind === 'CTUD';
+      const isTimer = action.kind === 'TON' || action.kind === 'TOF' || action.kind === 'TP' || action.kind === 'TONR';
       const element: LadderElement = {
         id: createId('el'),
         kind: action.kind,
         address: DEFAULT_ADDRESS[action.kind],
-        presetMs: action.kind === 'TON' ? 3000 : undefined,
+        presetMs: isTimer ? DEFAULT_TIMER_PRESET[action.kind as 'TON' | 'TOF' | 'TP' | 'TONR'] : undefined,
+        resetInput: action.kind === 'TONR' ? '' : undefined,
         interlock: isInterlock ? { targetAddress: 'Y1', note: '互锁标注' } : undefined,
         counter: isCounter ? { preset: 10, reset: '' } : undefined,
         compare: action.kind === 'CMP' ? { op: '>=', left: 'MW0', right: '10' } : undefined,
         math: action.kind === 'MATH' ? { op: 'ADD', dst: 'MW1', a: 'MW0', b: '1' } : undefined,
+        pid:
+          action.kind === 'PID'
+            ? {
+                kp: 2,
+                ki: 0.5,
+                kd: 0.1,
+                sampleMs: 200,
+                outMin: 0,
+                outMax: 100,
+                pv: 'IW0',
+                sp: 'MW0',
+                mv: 'QW0',
+                autoInput: '',
+                manual: '0',
+              }
+            : undefined,
       };
       const next = updateRung(project, action.rungId, (item) => ({ ...item, elements: [...item.elements, element] }));
       const withVars = isInterlock

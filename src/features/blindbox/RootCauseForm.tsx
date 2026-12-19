@@ -3,6 +3,8 @@ import type { FaultCategory, RootCauseHypothesis } from '../../types/faults';
 import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
 import { blindBoxStore, submitRootCause } from '../../store/blindBoxStore';
+import { useAddressConvention, useFormatAddress } from '../../hooks/useAddressDisplay';
+import { normalizeAddress } from '../../utils/address';
 
 const CATEGORY_OPTIONS: Array<{ value: FaultCategory | 'unknown'; label: string }> = [
   { value: 'sensor-jitter', label: '传感器信号抖动' },
@@ -34,14 +36,28 @@ export function RootCauseForm() {
   const [narrative, setNarrative] = useState('');
   const [fixClaim, setFixClaim] = useState<RootCauseHypothesis['fixClaim']>('other');
   const [verdict, setVerdict] = useState<'correct' | 'partial' | 'wrong' | null>(null);
+  const convention = useAddressConvention();
+  const format = useFormatAddress();
 
   const addresses = useMemo(() => project.variables.map((variable) => variable.address), [project]);
-  const addressValid = addresses.map((item) => item.toUpperCase()).includes(address.trim().toUpperCase());
+  const addressSet = useMemo(() => new Set(addresses.map((item) => item.toUpperCase())), [addresses]);
+  // 输入既可写 I0.0（IEC）也可写 X0（legacy），统一归一化后再查变量表
+  const normalize = (raw: string): string => {
+    const check = normalizeAddress(raw, convention);
+    return check.ok ? check.normalized : raw.trim().toUpperCase();
+  };
+  const addressValid = addressSet.has(normalize(address));
 
   if (!session) return null;
 
   const submit = () => {
-    const result = submitRootCause({ category, address, rungId: rungId || null, narrative, fixClaim });
+    const result = submitRootCause({
+      category,
+      address: normalize(address),
+      rungId: rungId || null,
+      narrative,
+      fixClaim,
+    });
     setVerdict(result);
   };
 
@@ -81,15 +97,23 @@ export function RootCauseForm() {
           className="lm-rootcause__input"
           list="lm-rootcause-addresses"
           value={address}
-          placeholder="例如 T0 / Y1"
+          placeholder={`例如 ${format('T0')} / ${format('Y1')}（I0.0 与 X0 均可）`}
           onChange={(event) => setAddress(event.target.value.toUpperCase())}
+          onBlur={() => {
+            // 归一化后按当前显示约定回显：I0.0 / X0 都接受，但显示跟随顶栏开关
+            if (address && addressValid) setAddress(format(normalize(address)));
+          }}
         />
         <datalist id="lm-rootcause-addresses">
           {addresses.map((item) => (
-            <option key={item} value={item} />
+            <option key={item} value={format(item)} />
           ))}
         </datalist>
-        {address && !addressValid ? <span className="lm-rootcause__error">该地址不在变量表中</span> : null}
+        {address && !addressValid ? (
+          <span className="lm-rootcause__error">
+            该地址不在变量表中（I0.0 与 X0 等写法会自动归一化，可直接填 {format('X0')}）
+          </span>
+        ) : null}
       </label>
 
       <label className="lm-rootcause__field">

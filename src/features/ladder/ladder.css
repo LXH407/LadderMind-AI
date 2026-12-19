@@ -30,23 +30,47 @@
 /* 元件调色板 */
 .lm-palette {
   display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lm-palette__group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.lm-palette__group-title {
+  font-size: 11px;
+  color: var(--color-text-subtle);
+  letter-spacing: 0.02em;
+}
+
+.lm-palette__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(62px, 1fr));
+  gap: 4px;
+  min-width: 0;
 }
 
 .lm-palette__item {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
   height: 30px;
-  padding: 0 8px;
+  min-width: 0;
+  padding: 0 6px;
   border: 1px dashed var(--color-border-strong);
   border-radius: var(--radius-sm);
   background: var(--color-bg);
   color: var(--color-text-muted);
   font-size: var(--font-12);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .lm-palette__item:hover:not(:disabled) {
@@ -619,8 +643,13 @@
 
   .lm-palette {
     flex-wrap: nowrap;
-    overflow-x: auto;
+    overflow-x: hidden;
     padding-bottom: 2px;
+  }
+
+  .lm-palette__grid {
+    grid-template-columns: repeat(auto-fill, minmax(70px, 1fr));
+    gap: 6px;
   }
 
   .lm-palette__item {

@@ -7,6 +7,7 @@ export const AREA_LABELS: Record<VariableArea, string> = {
   M: '中间继电器',
   T: '定时器',
   C: '计数器',
+  PID: 'PID 实例',
   IW: '输入字',
   QW: '输出字',
   MW: '中间字',
@@ -58,11 +59,15 @@ export const ELEMENT_KIND_LABELS: Record<ElementKind, string> = {
   SET: '置位',
   RESET: '复位',
   TON: 'TON',
+  TOF: 'TOF',
+  TP: 'TP',
+  TONR: 'TONR',
   CTU: 'CTU',
   CTD: 'CTD',
   CTUD: 'CTUD',
   CMP: '比较',
   MATH: '运算',
+  PID: 'PID',
   INTERLOCK: '互锁',
 };
 
@@ -74,11 +79,15 @@ export const ELEMENT_GLYPHS: Record<ElementKind, string> = {
   SET: '(S)',
   RESET: '(R)',
   TON: 'TON',
+  TOF: 'TOF',
+  TP: 'TP',
+  TONR: 'TONR',
   CTU: 'CTU',
   CTD: 'CTD',
   CTUD: 'CTUD',
   CMP: '>=',
   MATH: ':=',
+  PID: 'PID',
   INTERLOCK: '锁',
 };
 
@@ -90,12 +99,24 @@ export const DEFAULT_ELEMENT_ADDRESS: Record<ElementKind, string> = {
   SET: 'Y0',
   RESET: 'Y0',
   TON: 'T0',
+  TOF: 'T1',
+  TP: 'T2',
+  TONR: 'T3',
   CTU: 'C0',
   CTD: 'C0',
   CTUD: 'C0',
   CMP: '',
   MATH: '',
+  PID: 'PID0',
   INTERLOCK: '',
+};
+
+/** 新增定时器时的默认预设（ms） */
+export const DEFAULT_TIMER_PRESET: Record<'TON' | 'TOF' | 'TP' | 'TONR', number> = {
+  TON: 3000,
+  TOF: 3000,
+  TP: 1000,
+  TONR: 2000,
 };
 
 /** TON 预设快捷档（ms） */

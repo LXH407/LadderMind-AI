@@ -52,7 +52,17 @@ function buildStages(elements: LadderElement[]): Stage[] {
 }
 
 function elementConductive(element: LadderElement, elementStates: Record<string, boolean>): boolean {
-  if (element.kind === 'TON' || element.kind === 'INTERLOCK' || element.kind === 'MATH') return true;
+  if (
+    element.kind === 'TON' ||
+    element.kind === 'TOF' ||
+    element.kind === 'TP' ||
+    element.kind === 'TONR' ||
+    element.kind === 'PID' ||
+    element.kind === 'INTERLOCK' ||
+    element.kind === 'MATH'
+  ) {
+    return true;
+  }
   return Boolean(elementStates[element.id]);
 }
 
@@ -79,13 +89,19 @@ function ElementNode({ element, energized, selected, names, timer, counter, onSe
   const isCompare = element.kind === 'CMP';
   const isMath = element.kind === 'MATH';
   const isCounter = element.kind === 'CTU' || element.kind === 'CTD' || element.kind === 'CTUD';
+  const isTimer =
+    element.kind === 'TON' || element.kind === 'TOF' || element.kind === 'TP' || element.kind === 'TONR';
   const compare = element.compare;
   const math = element.math;
+  const unaryMath =
+    math?.op === 'MOV' || math?.op === 'NEG' || math?.op === 'ABS' || math?.op === 'CONV';
   const label = isCompare
     ? `${compare?.left ?? 'MW0'} ${compare?.op ?? '>='} ${compare?.right ?? '0'}`
     : isMath
-      ? `${math?.dst ?? 'MW0'} := ${math?.a ?? '0'}${math?.op === 'MOV' ? '' : ` ${math?.op ?? 'ADD'} ${math?.b ?? '0'}`}`
-      : format(element.address);
+      ? `${math?.dst ?? 'MW0'} := ${math?.a ?? '0'}${unaryMath ? '' : ` ${math?.op ?? 'ADD'} ${math?.b ?? '0'}`}`
+      : element.kind === 'PID'
+        ? `${format(element.address)} ${element.pid?.pv ?? 'IW0'}/SP${element.pid?.sp ?? 'MW0'}→${element.pid?.mv ?? 'QW0'}`
+        : format(element.address);
   const interlockTarget = element.interlock?.targetAddress ? format(element.interlock.targetAddress) : '';
   const name = isInterlock
     ? element.interlock?.note ?? '互锁标注'
@@ -103,6 +119,7 @@ function ElementNode({ element, energized, selected, names, timer, counter, onSe
     <button
       type="button"
       className={classes}
+      data-element-kind={element.kind}
       data-address={element.address || undefined}
       data-display-address={label || undefined}
       aria-pressed={selected}
@@ -111,7 +128,7 @@ function ElementNode({ element, energized, selected, names, timer, counter, onSe
       }`}
       title={`${ELEMENT_KIND_LABELS[element.kind]} ${isInterlock ? `互锁 ${interlockTarget}` : label}${
         name ? ` · ${name}` : ''
-      }${element.kind === 'TON' && element.presetMs ? ` · 预设 ${formatDuration(element.presetMs)}` : ''}`}
+      }${isTimer && element.presetMs ? ` · 预设 ${formatDuration(element.presetMs)}` : ''}`}
       onClick={(event) => {
         event.stopPropagation();
         onSelect();
@@ -130,8 +147,8 @@ function ElementNode({ element, energized, selected, names, timer, counter, onSe
           {counter?.current ?? 0}/{counter?.preset ?? 0}
         </span>
       ) : null}
-      {element.kind === 'TON' && timer ? (
-        <span className="lm-el__timer">
+      {isTimer && timer ? (
+        <span className="lm-el__timer" data-timer-kind={timer.kind ?? element.kind}>
           <span className="lm-el__timer-track" aria-hidden="true">
             <span
               className={`lm-el__timer-fill${timer.done ? ' is-done' : ''}`}
@@ -139,7 +156,27 @@ function ElementNode({ element, energized, selected, names, timer, counter, onSe
             />
           </span>
           <span className="lm-el__timer-text">
-            {timer.done ? '已完成' : `${formatDuration(timer.remainMs)}`}
+            {timer.kind === 'TOF'
+              ? timer.timing
+                ? `延时 ${formatDuration(timer.remainMs)}`
+                : timer.done
+                  ? '输出中'
+                  : '已断开'
+              : timer.kind === 'TP'
+                ? timer.done
+                  ? `脉冲 ${formatDuration(timer.remainMs)}`
+                  : `待触发 ${formatDuration(timer.presetMs)}`
+                : timer.kind === 'TONR'
+                  ? timer.reset
+                    ? '复位中'
+                    : timer.done
+                      ? `已保持 ${formatDuration(timer.elapsedMs)}`
+                      : timer.timing
+                        ? `累计 ${formatDuration(timer.remainMs)}`
+                        : `保持 ${formatDuration(timer.elapsedMs)}`
+                  : timer.done
+                    ? '已完成'
+                    : formatDuration(timer.remainMs)}
           </span>
         </span>
       ) : null}
@@ -378,7 +415,14 @@ function areEqual(previous: RungRowProps, next: RungRowProps): boolean {
   }
   if (previous.timers !== next.timers) {
     for (const element of next.rung.elements) {
-      if (element.kind !== 'TON') continue;
+      if (
+        element.kind !== 'TON' &&
+        element.kind !== 'TOF' &&
+        element.kind !== 'TP' &&
+        element.kind !== 'TONR'
+      ) {
+        continue;
+      }
       const before = previous.timers.find((timer) => timer.elementId === element.id || timer.address === element.address);
       const after = next.timers.find((timer) => timer.elementId === element.id || timer.address === element.address);
       if (before?.elapsedMs !== after?.elapsedMs || before?.done !== after?.done) return false;

@@ -18,6 +18,7 @@ import type {
   LadderProject,
   ScanResult,
   SimCounterRuntime,
+  SimPidRuntime,
   SimSpeed,
   SimState,
   SimTimerRuntime,
@@ -26,12 +27,12 @@ import type {
 import type { CompileError, CompileResult } from '../ir/types';
 import { compileProject } from '../compiler';
 import { parseAddress } from '../utils/address';
-import { evaluateRung } from './evaluate';
+import { evaluateRung, collectPidRuntime } from './evaluate';
 import { createMemory, buildInputImage, padBits, INTERNAL_COUNT, OUTPUT_COUNT } from './memory';
 import { derivePlant } from './plantModels';
 import { getEngineMode, type EngineMode } from './engineMode';
 import { prepareProgram, runVm, type VmProgram, type VmRuntimeDiagnostic } from './vm';
-import type { TimerMemory } from './timers';
+import type { TimerMemory, TimerKind } from './timers';
 import type { CounterMemory } from './counters';
 
 /** 模拟时间步长（ms）：与墙钟解耦，速度只改扫描间隔 */
@@ -53,6 +54,11 @@ export interface ScanOptions {
   forced?: Record<string, boolean>;
   /** 执行路径：true = VM（默认，跟随引擎模式开关），false = 旧解释执行（对拍 / 回退） */
   useVm?: boolean;
+  /**
+   * 独立编译上下文：不读写主编译缓存、不触发回退提示、不更新全局诊断。
+   * 盲盒候选生成等「旁路判定」必须用它，避免污染正常扫描的编译产物。
+   */
+  isolated?: boolean;
 }
 
 export interface EngineNotice {
@@ -146,6 +152,12 @@ function compiledFor(project: LadderProject): CompiledEntry {
   return cache;
 }
 
+/** 独立编译：返回一次性产物，不触碰主编译缓存与提示通道（盲盒影子工程专用） */
+function compileIsolated(project: LadderProject): CompiledEntry {
+  const compile = compileProject(project);
+  return { project, compile, program: prepareProgram(compile), compileMs: 0 };
+}
+
 /** 当前项目的编译产物（UI / 验收可直接读取，不触发额外编译） */
 export function getCompileResult(project: LadderProject): CompileResult {
   return compiledFor(project).compile;
@@ -192,19 +204,37 @@ function toRuntimeTimers(project: LadderProject, memoryTimers: Record<string, Ti
   const seen = new Set<string>();
   project.rungs.forEach((rung) => {
     rung.elements.forEach((element) => {
-      if (element.kind !== 'TON' || !element.address || seen.has(element.address)) return;
+      if (
+        element.kind !== 'TON' &&
+        element.kind !== 'TOF' &&
+        element.kind !== 'TP' &&
+        element.kind !== 'TONR'
+      ) {
+        return;
+      }
+      if (!element.address || seen.has(element.address)) return;
       seen.add(element.address);
       const memory = memoryTimers[element.address];
       const presetMs = memory?.presetMs ?? element.presetMs ?? 0;
       const elapsedMs = memory?.elapsedMs ?? 0;
+      const kind = (memory?.kind ?? element.kind) as TimerKind;
+      const timing =
+        kind === 'TP' || kind === 'TONR'
+          ? Boolean(memory?.active)
+          : kind === 'TOF'
+            ? Boolean(memory?.active)
+            : Boolean(memory?.lastInput) && !memory?.done;
       timers.push({
         address: element.address,
         elementId: element.id,
+        kind,
         presetMs,
         elapsedMs,
         remainMs: Math.max(0, presetMs - elapsedMs),
         done: Boolean(memory?.done),
-        timing: Boolean(memory?.lastInput) && !memory?.done,
+        timing,
+        lastInput: Boolean(memory?.lastInput),
+        reset: Boolean(memory?.reset),
       });
     });
   });
@@ -299,6 +329,7 @@ interface EvalOutcome {
   internal: boolean[];
   timers: Record<string, TimerMemory>;
   counters: Record<string, CounterMemory>;
+  pids: SimPidRuntime[];
   words: WordImages;
   rungStates: Record<string, boolean>;
   elementStates: Record<string, boolean>;
@@ -329,11 +360,15 @@ function evaluateLegacy(
     Object.assign(elementStates, result.elementStates);
   });
 
+  // PID 运行时快照：直接读求值时缓存的结果，不重复积分
+  const pids = collectPidRuntime(project, memory);
+
   return {
     outputs: padBits(memory.writeOutputs, OUTPUT_COUNT),
     internal: padBits(memory.writeInternal, INTERNAL_COUNT),
     timers: memory.timers,
     counters: memory.counters,
+    pids,
     words: memory.words,
     rungStates,
     elementStates,
@@ -365,14 +400,18 @@ export function scanOnce(project: LadderProject, prev: SimState, options: ScanOp
   let engine: EngineMode = 'legacy';
 
   if (useVm) {
-    const entry = compiledFor(project);
+    // 旁路判定（盲盒候选 / 对拍）走独立编译上下文：不替换主编译缓存，
+    // 因此影子工程即使编译失败也不会让正常扫描弹出「已回退旧引擎」。
+    const entry = options.isolated ? compileIsolated(project) : compiledFor(project);
     if (!entry.program) {
-      notifyOnce({
-        kind: 'compile-error',
-        message: `编译未通过（${entry.compile.errors.length} 条错误），已回退旧执行引擎，仿真继续可用。`,
-        errors: entry.compile.errors,
-        fingerprint: entry.compile.fingerprint,
-      });
+      if (!options.isolated) {
+        notifyOnce({
+          kind: 'compile-error',
+          message: `编译未通过（${entry.compile.errors.length} 条错误），已回退旧执行引擎，仿真继续可用。`,
+          errors: entry.compile.errors,
+          fingerprint: entry.compile.fingerprint,
+        });
+      }
     } else {
       try {
         const vm = runVm(entry.program, {
@@ -381,6 +420,7 @@ export function scanOnce(project: LadderProject, prev: SimState, options: ScanOp
           prevInternal: padBits(prev.io.internal, INTERNAL_COUNT),
           prevTimers: prev.timers,
           prevCounters: prev.counters,
+          prevPids: prev.pids,
           prevWords: prev.words,
           stepMs,
         });
@@ -390,27 +430,32 @@ export function scanOnce(project: LadderProject, prev: SimState, options: ScanOp
           internal: vm.internal,
           timers: vm.timers,
           counters: vm.counters,
+          pids: vm.pids,
           words: vm.words,
           rungStates: vm.rungStates,
           elementStates: vm.elementStates,
           diagnostics: vm.diagnostics,
         };
         engine = 'vm';
-        diagnostics.vmScans += 1;
-        lastRuntimeCodes = vm.diagnostics.map((diagnostic) => diagnostic.code);
-        vm.diagnostics.forEach((diagnostic) => {
-          if (warnedRuntimeCodes.has(diagnostic.code)) return;
-          warnedRuntimeCodes.add(diagnostic.code);
-          console.warn(`[engine] ${diagnostic.code} ${diagnostic.message}`);
-        });
+        if (!options.isolated) {
+          diagnostics.vmScans += 1;
+          lastRuntimeCodes = vm.diagnostics.map((diagnostic) => diagnostic.code);
+          vm.diagnostics.forEach((diagnostic) => {
+            if (warnedRuntimeCodes.has(diagnostic.code)) return;
+            warnedRuntimeCodes.add(diagnostic.code);
+            console.warn(`[engine] ${diagnostic.code} ${diagnostic.message}`);
+          });
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        notifyOnce({
-          kind: 'vm-error',
-          message: `VM 执行异常（${message}），本扫描已回退旧执行引擎。`,
-          errors: [],
-          fingerprint: entry.compile.fingerprint,
-        });
+        if (!options.isolated) {
+          notifyOnce({
+            kind: 'vm-error',
+            message: `VM 执行异常（${message}），本扫描已回退旧执行引擎。`,
+            errors: [],
+            fingerprint: entry.compile.fingerprint,
+          });
+        }
       }
     }
   }
@@ -418,7 +463,7 @@ export function scanOnce(project: LadderProject, prev: SimState, options: ScanOp
   if (!outcome) {
     outcome = evaluateLegacy(project, prev, inputs, stepMs);
     engine = 'legacy';
-    diagnostics.legacyScans += 1;
+    if (!options.isolated) diagnostics.legacyScans += 1;
   }
   diagnostics.lastEngine = engine;
 
@@ -431,7 +476,12 @@ export function scanOnce(project: LadderProject, prev: SimState, options: ScanOp
   const timers = toRuntimeTimers(project, outcome.timers);
   const counters = toRuntimeCounters(project, outcome.counters);
   const values = buildValues(project, io.inputs, io.outputs, io.internal, outcome.timers, outcome.counters, outcome.words);
-  const plant = derivePlant(prev.plant.scene, io, timers, prev.plant);
+  const plant = derivePlant(prev.plant.scene, io, timers, prev.plant, outcome.words, stepMs);
+  // 恒温箱模型：把温度作为「模拟量输入」写到 IW0，下一个扫描由 PID 的 PV 读取
+  if (plant.scene === 'thermal') {
+    outcome.words.IW[0] = Math.round(plant.temperature * 10) / 10;
+    values.IW0 = outcome.words.IW[0];
+  }
 
   // ④ 扫描计数
   const scanCount = prev.scanCount + 1;
@@ -447,6 +497,7 @@ export function scanOnce(project: LadderProject, prev: SimState, options: ScanOp
     values,
     timers,
     counters,
+    pids: outcome.pids,
     words: outcome.words,
     rungStates: outcome.rungStates,
     elementStates: outcome.elementStates,

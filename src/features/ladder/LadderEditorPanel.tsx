@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ElementKind } from '../../types';
+import type { ElementKind, MathOperator } from '../../types';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import Panel from '../../components/layout/Panel';
@@ -51,7 +51,7 @@ export function LadderEditorPanel() {
     if (next && !next.elements.some((item) => item.id === selectedElementId)) setSelectedElementId(null);
   };
 
-  const insertElement = (kind: ElementKind) => {
+  const insertElement = (kind: ElementKind, mathOp?: MathOperator) => {
     if (!rung) {
       toast('warning', '请先新增一个梯级');
       return;
@@ -63,7 +63,24 @@ export function LadderEditorPanel() {
     addElement(rung.id, kind);
     const next = projectStore.getState().project.rungs.find((item) => item.id === rung.id);
     const added = next?.elements[next.elements.length - 1];
-    if (added) setSelectedElementId(added.id);
+    if (added) {
+      if (mathOp && added.kind === 'MATH') {
+        projectStore.dispatch({
+          type: 'element/update',
+          rungId: rung.id,
+          elementId: added.id,
+          patch: {
+            math: {
+              op: mathOp,
+              dst: added.math?.dst ?? 'MW0',
+              a: added.math?.a ?? '0',
+              b: added.math?.b ?? '0',
+            },
+          },
+        });
+      }
+      setSelectedElementId(added.id);
+    }
   };
 
   return (

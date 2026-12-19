@@ -72,7 +72,10 @@ export function VariableTablePanel() {
       if (area !== 'all' && area !== 'WORD' && variableArea !== area) return false;
       if (onlyForced && !row.forced) return false;
       if (!keyword) return true;
-      const haystack = `${row.variable.address} ${formatAddress(row.variable.address, convention)} ${row.variable.name} ${
+      const haystack = `${row.variable.address} ${formatAddress(row.variable.address, 'iec')} ${formatAddress(
+        row.variable.address,
+        'legacy',
+      )} ${formatAddress(row.variable.address, convention)} ${row.variable.name} ${
         row.variable.comment ?? ''
       }`.toLowerCase();
       return haystack.includes(keyword);

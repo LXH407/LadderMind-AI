@@ -13,10 +13,10 @@
 import type { Rung } from '../types';
 
 /** 产物格式版本：结构变化时 +1，缓存键随之变化 */
-export const IR_VERSION = 1;
+export const IR_VERSION = 2;
 
 /** 编译器版本：任何影响产物的改动都要 +1（指纹缓存的安全边界） */
-export const COMPILER_VERSION = '0.2.0-ir-counters';
+export const COMPILER_VERSION = '0.3.0-ir-v2-instructions';
 
 /* ---------------- 类型系统 ---------------- */
 
@@ -58,7 +58,7 @@ export const TYPE_VOID: TypeRef = { kind: 'void' };
  */
 export type BitAreaCode = 'I' | 'Q' | 'M' | 'R' | 'S';
 export type WordAreaCode = 'IW' | 'QW' | 'MW';
-export type InstanceAreaCode = 'T' | 'C' | 'FB';
+export type InstanceAreaCode = 'T' | 'C' | 'FB' | 'PID';
 export type AreaCode = BitAreaCode | WordAreaCode | InstanceAreaCode | 'L';
 
 export type AddressWidth = 'BIT' | 'WORD' | 'INSTANCE';
@@ -173,6 +173,13 @@ export interface Instr {
   access?: AreaAccess;
   /** 可读注释（发射阶段写入指令表，不参与指纹） */
   comment?: string;
+  /**
+   * 第 5 个及以后的操作数（v2 块调用扩展：PID 的自动/手动位与手动值）。
+   * 三地址数据流仍是 dst / a / b / c，`extra` 只承载不属于数据流的控制参数。
+   */
+  extra?: Operand[];
+  /** 块属性（PID 的 Kp/Ki/Kd/采样时间/输出限幅），运行期只读、参与指纹 */
+  params?: Record<string, number | boolean>;
 }
 
 export interface IrLabel {
@@ -256,6 +263,18 @@ export interface InstanceField {
   typeId: ElementaryTypeId;
 }
 
+/** PID 实例的整定参数（与 PV/SP/MV 的操作数分开存放，保证产物可哈希） */
+export interface PidInstanceConfig {
+  kp: number;
+  ki: number;
+  kd: number;
+  sampleMs: number;
+  outMin: number;
+  outMax: number;
+  /** 自动/手动选择位由指令 extra 操作数给出，这里只记录是否启用切换 */
+  hasAutoInput: boolean;
+}
+
 export interface InstanceSlot {
   slot: number;
   area: InstanceAreaCode;
@@ -268,6 +287,8 @@ export interface InstanceSlot {
   fields: InstanceField[];
   /** 实例初值（计数器预设值等常量参数；字地址预设由指令操作数运行期给出） */
   initial?: number;
+  /** PID 整定参数（area === 'PID' 时存在） */
+  pid?: PidInstanceConfig;
 }
 
 export interface AreaPolicy {
@@ -364,6 +385,8 @@ export interface CompileStats {
   timerInstances: number;
   /** 计数器实例数（CTU / CTD / CTUD） */
   counterInstances: number;
+  /** PID 实例数 */
+  pidInstances: number;
 }
 
 export interface CompileResult {

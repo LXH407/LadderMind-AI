@@ -8,6 +8,9 @@ export {
 } from './registry';
 export { motorForwardReverse } from './motorForwardReverse';
 export { conveyorDelayStop } from './conveyorDelayStop';
+export { conveyorTof } from './conveyorTof';
+export { pidThermal } from './pidThermal';
+export { instructionLab } from './instructionLab';
 export { trafficLight } from './trafficLight';
 export { brokenInterlockExample } from './brokenInterlockExample';
 export { buildProject } from './factory';

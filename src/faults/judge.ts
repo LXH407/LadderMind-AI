@@ -3,11 +3,19 @@
  * 四项检查逐项给分：类别 10 / 地址 15 / 梯级 10 / 触发条件 5。
  */
 import type { FaultInstance, JudgeCheck, JudgeResult, RootCauseHypothesis } from '../types/faults';
+import { normalizeAddress } from '../utils/address';
 
 const POINTS = { category: 10, address: 15, rung: 10, trigger: 5 } as const;
 
-function normalizeAddress(text: string): string {
-  return (text ?? '').trim().toUpperCase().replace(/\s+/g, '');
+/**
+ * 地址归一化：I0.0 / X0 / Q0.1 / Y1 都落到项目规范地址（X0 / Y1）。
+ * 判定只比较规范地址，因此顶栏显示约定（I/Q ↔ X/Y）不影响判卷。
+ */
+function canonicalAddress(text: string): string {
+  const compact = (text ?? '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!compact) return '';
+  const check = normalizeAddress(compact);
+  return check.ok ? check.normalized : compact;
 }
 
 export function judgeRootCause(
@@ -30,8 +38,8 @@ export function judgeRootCause(
     points: categoryAccepted ? POINTS.category : 0,
   });
 
-  const gotAddress = normalizeAddress(hypothesis.address);
-  const addressPool = [key.address, ...(key.acceptAddresses ?? [])].map(normalizeAddress);
+  const gotAddress = canonicalAddress(hypothesis.address);
+  const addressPool = [key.address, ...(key.acceptAddresses ?? [])].map(canonicalAddress);
   const addressOk = gotAddress.length > 0 && addressPool.includes(gotAddress);
   checks.push({
     key: 'address',

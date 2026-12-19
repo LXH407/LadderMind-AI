@@ -5,6 +5,7 @@ import type {
   LadderElement,
   LadderProject,
   MathSpec,
+  PidSpec,
   Rung,
   Variable,
   VariableOrigin,
@@ -21,6 +22,8 @@ export interface ElementSpec {
   address: string;
   label?: string;
   presetMs?: number;
+  /** TONR 复位输入 */
+  resetInput?: string;
   /** 互锁组标记，用于规则检查与梯形图着色 */
   group?: string;
   /** 并联分组：同组连续元件构成并联支路 */
@@ -35,6 +38,8 @@ export interface ElementSpec {
   compare?: CompareSpec;
   /** 运算块参数（MATH） */
   math?: MathSpec;
+  /** PID 参数（PID） */
+  pid?: PidSpec;
   comment?: string;
 }
 
@@ -92,6 +97,7 @@ export function buildProject(spec: ProjectSpec): LadderProject {
       address: normalizeAddress(elementSpec.address).normalized || elementSpec.address.toUpperCase(),
       label: elementSpec.label,
       presetMs: elementSpec.presetMs,
+      resetInput: elementSpec.resetInput,
       group: elementSpec.group,
       parallelGroup: elementSpec.parallelGroup,
       parallelBranch: elementSpec.parallelBranch,
@@ -99,6 +105,7 @@ export function buildProject(spec: ProjectSpec): LadderProject {
       counter: elementSpec.counter,
       compare: elementSpec.compare,
       math: elementSpec.math,
+      pid: elementSpec.pid,
       comment: elementSpec.comment,
     }));
     return {

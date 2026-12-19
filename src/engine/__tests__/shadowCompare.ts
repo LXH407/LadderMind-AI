@@ -2,7 +2,7 @@
  * 影子对拍：VM 路径 vs 旧解释执行 vs 「旧引擎 + M 单映像」参考模型。
  *
  * 目的（docs/vm-shadow-report.md 的数据来源）：
- * 1. 四个模板各跑固定种子的随机输入序列（≥200 次扫描），逐扫描比对 Y / M / T 全部值；
+ * 1. 八个模板各跑固定种子的随机输入序列（≥200 次扫描），逐扫描比对 Y / M / T / C / 字区 / PID 全部值；
  * 2. 用「旧引擎 + M 单映像」作为第三个参考，证明 VM 与旧引擎的差异**只**来自
  *    docs §4.2 要求修正的 M 区双缓冲，而不是 VM 实现错误；
  * 3. 覆盖单步 / 复位 / 暂停 / 急停锁存的行为，以及定时器实例互不覆盖（E2007）；
@@ -14,7 +14,7 @@ import type { LadderProject, ScanResult, SimState, Rung } from '../../types';
 import { buildProject, buildTemplateProject, listTemplates } from '../../templates';
 import { compileProject } from '../../compiler';
 import { createMemory, buildInputImage, padBits, INPUT_COUNT, OUTPUT_COUNT, INTERNAL_COUNT } from '../memory';
-import { evaluateRung } from '../evaluate';
+import { evaluateRung, collectPidRuntime } from '../evaluate';
 import { derivePlant } from '../plantModels';
 import { scanOnce, getCompileResult, getEngineDiagnostics } from '../scanCycle';
 import { createInitialSimState } from '../index';
@@ -27,6 +27,9 @@ import { OBJECTIVE_SEMANTIC_NOTES } from './shadowNotes';
 const TEMPLATE_IDS = [
   'motor-forward-reverse',
   'conveyor-delay-stop',
+  'conveyor-tof',
+  'pid-thermal',
+  'instruction-lab',
   'traffic-light',
   'box-counting',
   'broken-interlock',
@@ -86,24 +89,44 @@ function areaIndexOf(address: string): { area: string; index: number } | null {
   return parsed ? { area: parsed.area, index: parsed.index } : null;
 }
 
-function runtimeTimers(project: LadderProject, memoryTimers: Record<string, { presetMs: number; elapsedMs: number; done: boolean; lastInput: boolean }>) {
+function runtimeTimers(
+  project: LadderProject,
+  memoryTimers: Record<
+    string,
+    { presetMs: number; elapsedMs: number; done: boolean; lastInput: boolean; kind?: string; active?: boolean; reset?: boolean }
+  >,
+) {
   const timers: SimState['timers'] = [];
   const seen = new Set<string>();
   project.rungs.forEach((rung: Rung) => {
     rung.elements.forEach((element) => {
-      if (element.kind !== 'TON' || !element.address || seen.has(element.address)) return;
+      if (
+        element.kind !== 'TON' &&
+        element.kind !== 'TOF' &&
+        element.kind !== 'TP' &&
+        element.kind !== 'TONR'
+      ) {
+        return;
+      }
+      if (!element.address || seen.has(element.address)) return;
       seen.add(element.address);
       const memory = memoryTimers[element.address];
       const presetMs = memory?.presetMs ?? element.presetMs ?? 0;
       const elapsedMs = memory?.elapsedMs ?? 0;
+      const kind = (memory?.kind ?? element.kind) as 'TON' | 'TOF' | 'TP' | 'TONR';
+      const timing =
+        kind === 'TON' ? Boolean(memory?.lastInput) && !memory?.done : Boolean(memory?.active);
       timers.push({
         address: element.address,
         elementId: element.id,
+        kind,
         presetMs,
         elapsedMs,
         remainMs: Math.max(0, presetMs - elapsedMs),
         done: Boolean(memory?.done),
-        timing: Boolean(memory?.lastInput) && !memory?.done,
+        timing,
+        lastInput: Boolean(memory?.lastInput),
+        reset: Boolean(memory?.reset),
       });
     });
   });
@@ -214,6 +237,12 @@ function oracleScan(project: LadderProject, prev: SimState, inputs: boolean[], s
   const values = scanValues(project, io.inputs, io.outputs, io.internal, memory.timers, memory.counters, memory.words);
   const scanCount = prev.scanCount + 1;
   const activeRungId = project.rungs.length > 0 ? project.rungs[(scanCount - 1) % project.rungs.length].id : null;
+  const plant = derivePlant(prev.plant.scene, io, timers, prev.plant, memory.words, stepMs);
+  // 与 scanCycle 的恒温箱注入保持一致：温度写回 IW0，作为下一扫描的模拟量输入
+  if (plant.scene === 'thermal') {
+    memory.words.IW[0] = Math.round(plant.temperature * 10) / 10;
+    values.IW0 = memory.words.IW[0];
+  }
   const changed = Object.keys(values).filter((address) => !Object.is(prev.values[address], values[address]));
   return {
     scanCount,
@@ -223,11 +252,12 @@ function oracleScan(project: LadderProject, prev: SimState, inputs: boolean[], s
     values,
     timers,
     counters,
+    pids: collectPidRuntime(project, memory),
     words: memory.words,
     rungStates,
     elementStates,
     activeRungId,
-    plant: derivePlant(prev.plant.scene, io, timers, prev.plant),
+    plant,
     changed,
   };
 }
@@ -239,6 +269,7 @@ function applyScan(state: SimState, scan: ScanResult): SimState {
     values: scan.values,
     timers: scan.timers,
     counters: scan.counters,
+    pids: scan.pids,
     words: scan.words,
     rungStates: scan.rungStates,
     elementStates: scan.elementStates,
@@ -347,6 +378,31 @@ function compareScan(scan: number, left: SimState, right: SimState, bucket: Map<
       key: address,
       vm: `${mine.current}/${mine.preset}/${mine.done ? 'Q=1' : 'Q=0'}`,
       reference: `${counter.current}/${counter.preset}/${counter.done ? 'Q=1' : 'Q=0'}`,
+    });
+  });
+  // PID 区：SP / PV / MV / 模式逐实例比对
+  const leftPids = new Map(left.pids.map((pid) => [pid.address, pid]));
+  const rightPids = new Map(right.pids.map((pid) => [pid.address, pid]));
+  rightPids.forEach((pid, address) => {
+    const mine = leftPids.get(address);
+    if (!mine) {
+      pushDiff(bucket, { scan, category: 'PID', key: address, vm: '缺失', reference: '存在' });
+      return;
+    }
+    if (
+      mine.sp === pid.sp &&
+      mine.pv === pid.pv &&
+      mine.mv === pid.mv &&
+      mine.mode === pid.mode
+    ) {
+      return;
+    }
+    pushDiff(bucket, {
+      scan,
+      category: 'PID',
+      key: address,
+      vm: `SP=${fmt(mine.sp)} PV=${fmt(mine.pv)} MV=${fmt(mine.mv)} ${mine.mode}`,
+      reference: `SP=${fmt(pid.sp)} PV=${fmt(pid.pv)} MV=${fmt(pid.mv)} ${pid.mode}`,
     });
   });
   // 字区：MW / IW / QW 逐字比对
@@ -768,6 +824,146 @@ function microCases(): MicroCase[] {
         return null;
       },
     },
+    {
+      id: 'tof-off-delay',
+      title: 'TOF 断电延时：输入断开后输出再保持 PT',
+      project: fixtureProject(
+        'tof-off-delay',
+        [
+          { comment: 'X0 → TOF T0（200ms）', elements: [{ kind: 'NO', address: 'X0' }, { kind: 'TOF', address: 'T0', presetMs: 200 }] },
+          { comment: 'T0 → Y0', elements: [{ kind: 'NO', address: 'T0' }, { kind: 'COIL', address: 'Y0' }] },
+        ],
+        [
+          { address: 'X0', name: '输入' },
+          { address: 'Y0', name: '延时输出' },
+          { address: 'T0', name: 'TOF', type: 'TIMER', presetMs: 200 },
+        ],
+      ),
+      scans: 6,
+      inputs: [true, true, false, false, false, false].map((value) => [value, ...new Array<boolean>(17).fill(false)]),
+      expectation: (vm, _legacy, scan) => {
+        if (scan === 0 && !vm.values.Y0) return 'TOF 输入接通时 Q 应为 TRUE';
+        if (scan === 2 && !vm.values.Y0) return 'TOF 输入断开第一拍仍应在延时窗口内（Q=TRUE）';
+        if (scan === 3 && vm.values.Y0) return 'TOF 延时 200ms 到达后 Q 应断开';
+        return null;
+      },
+    },
+    {
+      id: 'tp-single-pulse',
+      title: 'TP 单脉冲：输入断开后脉冲仍保持 PT 宽度',
+      project: fixtureProject(
+        'tp-single-pulse',
+        [
+          { comment: 'X0 → TP T1（200ms）', elements: [{ kind: 'NO', address: 'X0' }, { kind: 'TP', address: 'T1', presetMs: 200 }] },
+          { comment: 'T1 → Y0', elements: [{ kind: 'NO', address: 'T1' }, { kind: 'COIL', address: 'Y0' }] },
+        ],
+        [
+          { address: 'X0', name: '触发' },
+          { address: 'Y0', name: '脉冲输出' },
+          { address: 'T1', name: 'TP', type: 'TIMER', presetMs: 200 },
+        ],
+      ),
+      scans: 5,
+      inputs: [true, false, false, false, false].map((value) => [value, ...new Array<boolean>(17).fill(false)]),
+      expectation: (vm, _legacy, scan) => {
+        if (scan === 1 && !vm.values.Y0) return 'TP 脉冲在输入断开后仍应继续（宽度 200ms）';
+        if (scan === 2 && vm.values.Y0) return 'TP 脉冲 200ms 后应自动结束';
+        return null;
+      },
+    },
+    {
+      id: 'tonr-hold-reset',
+      title: 'TONR 保持型：断电保持累计，复位清零',
+      project: fixtureProject(
+        'tonr-hold-reset',
+        [
+          { comment: 'X1 → M0（复位）', elements: [{ kind: 'NO', address: 'X1' }, { kind: 'COIL', address: 'M0' }] },
+          {
+            comment: 'X0 → TONR T2（200ms，RESET M0）',
+            elements: [{ kind: 'NO', address: 'X0' }, { kind: 'TONR', address: 'T2', presetMs: 200, resetInput: 'M0' }],
+          },
+          { comment: 'T2 → Y0', elements: [{ kind: 'NO', address: 'T2' }, { kind: 'COIL', address: 'Y0' }] },
+        ],
+        [
+          { address: 'X0', name: '累计输入' },
+          { address: 'X1', name: '复位输入' },
+          { address: 'M0', name: '复位标志' },
+          { address: 'Y0', name: '完成输出' },
+          { address: 'T2', name: 'TONR', type: 'TIMER', presetMs: 200 },
+        ],
+      ),
+      scans: 6,
+      inputs: [
+        [true, false],
+        [false, false],
+        [true, false],
+        [false, false],
+        [false, true],
+        [false, false],
+      ].map(([x0, x1]) => [Boolean(x0), Boolean(x1), ...new Array<boolean>(16).fill(false)]),
+      expectation: (vm, _legacy, scan) => {
+        if (scan === 1 && Number(vm.values.T2) !== 100) return 'TONR 断电后应保持累计 100ms';
+        if (scan === 3 && !vm.values.Y0) return 'TONR 累计到 200ms 后 Q 应保持 TRUE';
+        if (scan === 4 && vm.values.Y0) return 'TONR RESET 后 Q 应立即清零';
+        if (scan === 4 && Number(vm.values.T2) !== 0) return 'TONR RESET 后累计时间应清零';
+        return null;
+      },
+    },
+    {
+      id: 'pid-auto-converge',
+      title: 'PID 闭环：一阶对象跟随设定值，自动/手动切换无扰',
+      project: fixtureProject(
+        'pid-closed-loop',
+        [
+          {
+            comment: 'PID0：PV=IW0，SP=MW1，MV=QW0',
+            elements: [
+              {
+                kind: 'PID',
+                address: 'PID0',
+                pid: {
+                  kp: 2,
+                  ki: 0.6,
+                  kd: 0.05,
+                  sampleMs: 100,
+                  outMin: 0,
+                  outMax: 100,
+                  pv: 'IW0',
+                  sp: 'MW1',
+                  mv: 'QW0',
+                  autoInput: '',
+                  manual: '0',
+                },
+              },
+            ],
+          },
+        ],
+        [
+          { address: 'IW0', name: 'PV', type: 'INT' },
+          { address: 'QW0', name: 'MV', type: 'INT' },
+          { address: 'MW1', name: 'SP', type: 'DINT' },
+          { address: 'PID0', name: 'PID', type: 'PID' },
+        ],
+      ),
+      scans: 120,
+      inputs: new Array(120).fill(new Array<boolean>(18).fill(false)),
+      // 用外部一阶对象更新 PV：PV += (MV - PV) * 0.12（每扫描 100ms）；SP 固定 60
+      setup: (state) => {
+        const words = { ...state.words, IW: [...state.words.IW], MW: [...state.words.MW] };
+        words.MW[1] = 60;
+        const mv = Number(state.words.QW[0]) || 0;
+        const pv = Number(state.words.IW[0]) || 25;
+        const next = Math.min(100, Math.max(0, pv + (mv - pv) * 0.12));
+        words.IW[0] = Math.round(next * 10) / 10;
+        return { ...state, words };
+      },
+      expectation: (vm, _legacy, scan) => {
+        if (scan !== 119) return null;
+        if (Math.abs(Number(vm.values.IW0) - 60) > 4) return `PID 未收敛：PV=${vm.values.IW0}，期望接近 60`;
+        if (Number(vm.values.QW0) < 0 || Number(vm.values.QW0) > 100) return 'PID 输出超出限幅';
+        return null;
+      },
+    },
   ];
 }
 
@@ -1025,6 +1221,31 @@ function buildPerfProject(): LadderProject {
     }
     rungs.push({ comment: `性能梯级 ${index + 1}`, elements });
   }
+  // 追加 2 个 PID 实例（验收要求：64 梯级 + 2 PID 的单扫描性能）
+  for (let index = 0; index < 2; index += 1) {
+    rungs.push({
+      comment: `PID 性能梯级 ${index + 1}`,
+      elements: [
+        {
+          kind: 'PID',
+          address: `PID${index}`,
+          pid: {
+            kp: 1.5,
+            ki: 0.3,
+            kd: 0.05,
+            sampleMs: 200,
+            outMin: 0,
+            outMax: 100,
+            pv: `IW${index}`,
+            sp: `MW${index + 2}`,
+            mv: `QW${index}`,
+            autoInput: '',
+            manual: '0',
+          },
+        },
+      ],
+    });
+  }
   const variables: Array<Record<string, unknown>> = [];
   for (let index = 0; index < 8; index += 1) variables.push({ address: `X${index}`, name: `输入 ${index}` });
   for (let index = 0; index < 18; index += 1) variables.push({ address: `Y${index}`, name: `输出 ${index}` });
@@ -1034,11 +1255,19 @@ function buildPerfProject(): LadderProject {
   }
   variables.push({ address: 'MW0', name: '中间字 0', type: 'DINT' });
   variables.push({ address: 'MW1', name: '中间字 1', type: 'DINT' });
+  variables.push({ address: 'MW2', name: 'PID0 SP', type: 'DINT' });
+  variables.push({ address: 'MW3', name: 'PID1 SP', type: 'DINT' });
+  variables.push({ address: 'IW0', name: 'PID0 PV', type: 'INT' });
+  variables.push({ address: 'IW1', name: 'PID1 PV', type: 'INT' });
+  variables.push({ address: 'QW0', name: 'PID0 MV', type: 'INT' });
+  variables.push({ address: 'QW1', name: 'PID1 MV', type: 'INT' });
+  variables.push({ address: 'PID0', name: 'PID0', type: 'PID' });
+  variables.push({ address: 'PID1', name: 'PID1', type: 'PID' });
   return buildProject({
     id: 'perf-64x16-mixed',
     templateId: 'perf-64x16-mixed',
-    name: '性能夹具（含计数器 / 比较 / 运算）',
-    description: '64 梯级 × 8 触点 + 比较 + 运算 + 16 个计数器',
+    name: '性能夹具（含计数器 / 比较 / 运算 / 2 PID）',
+    description: '64 梯级 × 8 触点 + 比较 + 运算 + 16 个计数器 + 2 个 PID 实例',
     rungs: rungs as never,
     variables: variables as never,
   });
@@ -1212,9 +1441,19 @@ function exampleLines(bucket: Map<string, DiffBucket>): string[] {
   return lines;
 }
 
-/** 差异类 → 判定条目（判定表里每一行都要能追到 §4 的结论与依据） */
-function judgementOf(category: string): { verdict: string; note: string } {
+/**
+ * 差异类 → 判定条目（判定表里每一行都要能追到 §4 的结论与依据）。
+ * `downstreamOfM`：该差异类在「旧引擎 + M 单映像」参照下已经归零，
+ * 说明它是 M-01 的下游（定时器 / 计数器 / 字区读到的 M 值新旧不同），不是 VM 缺陷。
+ */
+function judgementOf(category: string, downstreamOfM: boolean): { verdict: string; note: string } {
   if (category === 'T' || category === 'C' || category.startsWith('W-')) {
+    if (downstreamOfM) {
+      return {
+        verdict: '旧引擎的错（M 双缓冲的下游）',
+        note: 'M-01：定时器 / 计数器 / 字区的输入在同一扫描内被 M 的单映像改变；换成 M 单映像参照后该差异类归零',
+      };
+    }
     return { verdict: '需排查：疑似 VM 缺陷', note: '定时器 / 计数器 / 字区语义，不允许出现差异' };
   }
   if (category === 'Y' || category === 'M' || category === 'rungStates' || category === 'elementStates') {
@@ -1248,7 +1487,7 @@ function buildReport(input: {
   lines.push('- **对拍对象**：`vm`（编译产物 + 虚拟机，默认路径） / `legacy`（旧解释执行） / `legacy-m1`（旧求值函数 + M 单映像，测试内构造的第三参照）。');
   lines.push('- **零偏差目标**：VM 与 `legacy-m1` 在 Y / M / T / 监视层上逐扫描完全一致 → 说明 VM 没有引入任何额外语义。');
   lines.push('- **有意的语义修正**：M 区单映像（docs §4.2 明确要求）与定时器实例化。前者会让 VM 与旧引擎出现差异，属于**旧引擎的语义债**；后者在"每个 T 地址只绑定一个 TON"（E2007 强制）时与旧引擎等价，差异必须为 0。');
-  lines.push('- **输入序列**：固定种子（mulberry32）随机翻转 X0..X5，"以保持为主、偶尔翻转"，四个模板种子互不相同，可原样复现。');
+  lines.push('- **输入序列**：固定种子（mulberry32）随机翻转 X0..X5，"以保持为主、偶尔翻转"，每个模板种子互不相同，可原样复现。');
   lines.push('');
   lines.push('## 2. 模板随机对拍');
   lines.push('');
@@ -1279,7 +1518,7 @@ function buildReport(input: {
       return;
     }
     [...run.vmVsLegacy.values()].forEach((item) => {
-      const judge = judgementOf(item.category);
+      const judge = judgementOf(item.category, !run.vmVsOracle.has(item.category));
       const keys = [...new Set(item.examples.map((example) => example.key))].slice(0, 4).join('、');
       lines.push(
         `| ${run.templateId} | ${item.category} | ${keys} | ${item.examples[0]?.scan ?? '-'} | ${item.count} | ${judge.verdict}（${judge.note}） |`,
@@ -1343,7 +1582,7 @@ function buildReport(input: {
   });
   lines.push('');
   lines.push(
-    `- 夹具：${perf.rungs} 梯级 × ${perf.elementsPerRung} 元件（${perf.instrCount} 条 IR 指令）；编译一次 ${perf.compileMs.toFixed(2)} ms（编译产物按项目引用缓存，扫描期不重编译），指纹 \`${perf.fingerprint}\`。`,
+    `- 夹具：${perf.rungs} 梯级 × ${perf.elementsPerRung} 元件 + 2 个 PID 实例（${perf.instrCount} 条 IR 指令）；编译一次 ${perf.compileMs.toFixed(2)} ms（编译产物按项目引用缓存，扫描期不重编译），指纹 \`${perf.fingerprint}\`。`,
   );
   lines.push(`- 预算：VM 单次扫描 ≤ 8 ms；实测 avg ${perf.vm.avg.toFixed(3)} ms / p95 ${perf.vm.p95.toFixed(3)} ms / max ${perf.vm.max.toFixed(3)} ms。`);
   lines.push('');
@@ -1356,7 +1595,9 @@ function buildReport(input: {
   );
   lines.push('- 与旧引擎的全部差异均归类为 M 区单映像修正（旧引擎双缓冲），没有为了让对拍"全绿"而把旧语义带回 VM。');
   lines.push('- 单步 / 复位 / 暂停 / 急停锁存的行为在两条路径上完全一致；急停锁存不会被 RUN / STEP / RESET 解除。');
-  lines.push('- 定时器（T 区）在整个对拍中差异为 0：实例槽与旧的地址键在合法程序上等价，重复绑定由 E2007 拦截。');
+  lines.push(
+    '- 定时器 / 计数器 / 字区（T / C / MW）与旧引擎的差异全部出现在「同一扫描内 M 被改写」之后：VM 按单映像把新值喂给 TOF/TONR/PID，旧引擎仍读到上一扫描的旧值；换成 M 单映像参照后这些差异类全部归零，重复绑定由 E2007 / E2010 / E2011 在编译期拦截。',
+  );
   lines.push('');
   return lines.join('\n');
 }

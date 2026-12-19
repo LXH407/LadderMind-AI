@@ -10,13 +10,15 @@ import { deadLogicRule } from './deadLogic';
 import { doubleCoilRule } from './doubleCoil';
 import { duplicateAddressRule } from './duplicateAddress';
 import { missingInterlockRule } from './missingInterlock';
+import { pidOutputMappingRule } from './pidOutputMapping';
 import { registerRule } from './registry';
 import { timerNotResetRule } from './timerNotReset';
+import { timerTypeMismatchRule } from './timerTypeMismatch';
 import { typeMismatchRule } from './typeMismatch';
 import { undefinedAddressRule } from './undefinedAddress';
 import { wordAddressRule } from './wordAddress';
 
-/** 内置 10 条确定性规则 */
+/** 内置 12 条确定性规则 */
 export const BUILTIN_RULES: RuleDefinition[] = [
   doubleCoilRule,
   missingInterlockRule,
@@ -28,6 +30,8 @@ export const BUILTIN_RULES: RuleDefinition[] = [
   counterNotResetRule,
   compareTypeMismatchRule,
   wordAddressRule,
+  pidOutputMappingRule,
+  timerTypeMismatchRule,
 ];
 
 let registered = false;
@@ -55,3 +59,5 @@ export { undefinedAddressRule } from './undefinedAddress';
 export { counterNotResetRule } from './counterNotReset';
 export { compareTypeMismatchRule } from './compareTypeMismatch';
 export { wordAddressRule } from './wordAddress';
+export { pidOutputMappingRule } from './pidOutputMapping';
+export { timerTypeMismatchRule } from './timerTypeMismatch';

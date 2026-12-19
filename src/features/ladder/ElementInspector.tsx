@@ -4,10 +4,12 @@ import type {
   ElementKind,
   LadderElement,
   MathOperator,
+  PidSpec,
   Rung,
 } from '../../types';
 import {
   DEFAULT_ELEMENT_ADDRESS,
+  DEFAULT_TIMER_PRESET,
   ELEMENT_KIND_LABELS,
   PRESET_SHORTCUTS,
 } from '../../constants/addresses';
@@ -22,6 +24,7 @@ import {
   COMPARE_OPERATOR_LABELS,
   MATH_OPERATORS,
   MATH_OPERATOR_LABELS,
+  isUnaryMathOperator,
   validateElementAddress,
   validateWordOperand,
   type WordOperandParsed,
@@ -36,15 +39,34 @@ const KINDS: ElementKind[] = [
   'SET',
   'RESET',
   'TON',
+  'TOF',
+  'TP',
+  'TONR',
   'CTU',
   'CTD',
   'CTUD',
   'CMP',
   'MATH',
+  'PID',
   'INTERLOCK',
 ];
 
+const TIMER_KINDS: ElementKind[] = ['TON', 'TOF', 'TP', 'TONR'];
 const COUNTER_KINDS: ElementKind[] = ['CTU', 'CTD', 'CTUD'];
+
+const DEFAULT_PID: PidSpec = {
+  kp: 1,
+  ki: 0,
+  kd: 0,
+  sampleMs: 200,
+  outMin: 0,
+  outMax: 100,
+  pv: 'IW0',
+  sp: 'MW0',
+  mv: 'QW0',
+  autoInput: '',
+  manual: '0',
+};
 
 interface ElementInspectorProps {
   rung: Rung;
@@ -58,6 +80,7 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
   const project = useStoreSelector(projectStore, (state) => state.project);
   const values = useStoreSelector(simStore, (state) => state.values);
   const counters = useStoreSelector(simStore, (state) => state.counters);
+  const pids = useStoreSelector(simStore, (state) => state.pids);
   const convention = useAddressConvention();
   const format = useFormatAddress();
   const placeholder = useAddressPlaceholder();
@@ -80,6 +103,12 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
   const [mathDst, setMathDst] = useState(element.math?.dst ?? 'MW1');
   const [mathA, setMathA] = useState(element.math?.a ?? 'MW0');
   const [mathB, setMathB] = useState(element.math?.b ?? '1');
+  const [pidDraft, setPidDraft] = useState<Record<string, string>>({});
+
+  const pidValue = (element.pid ?? DEFAULT_PID) as PidSpec;
+  const pidField = (key: keyof PidSpec): string => pidDraft[key] ?? String(pidValue[key] ?? '');
+  const setPidField = (key: keyof PidSpec, value: string) =>
+    setPidDraft((draft) => ({ ...draft, [key]: value }));
 
   useEffect(() => {
     setAddress(element.address ? format(element.address) : '');
@@ -95,6 +124,7 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
     setMathDst(element.math?.dst ?? 'MW1');
     setMathA(element.math?.a ?? 'MW0');
     setMathB(element.math?.b ?? '1');
+    setPidDraft({});
   }, [
     element.id,
     element.address,
@@ -116,8 +146,10 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
   const isInterlock = element.kind === 'INTERLOCK';
   const interlockCheck = validateElementAddress('NO', interlockTarget, convention);
   const isCounter = COUNTER_KINDS.includes(element.kind);
+  const isTimer = TIMER_KINDS.includes(element.kind);
   const isCompare = element.kind === 'CMP';
   const isMath = element.kind === 'MATH';
+  const isPid = element.kind === 'PID';
   const check = validateElementAddress(element.kind, address, convention);
   const variable = project.variables.find((item) => item.address === element.address.toUpperCase());
   const elementIndex = rung.elements.findIndex((item) => item.id === element.id);
@@ -229,13 +261,84 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
     dispatchUpdate({ math: next });
   };
 
+  /* ---------------- PID 功能块 ---------------- */
+  const pidRuntime = pids.find((item) => item.address === element.address);
+  const pidNumberFields: Array<{
+    key: keyof PidSpec;
+    label: string;
+    min: number;
+    max: number;
+    step: number;
+    hint: string;
+  }> = [
+    { key: 'kp', label: '比例系数 Kp', min: 0, max: 100000, step: 0.1, hint: '误差每 1 个单位贡献的输出的百分比' },
+    { key: 'ki', label: '积分系数 Ki', min: 0, max: 100000, step: 0.01, hint: '每秒积分增益，消除稳态误差' },
+    { key: 'kd', label: '微分系数 Kd', min: 0, max: 100000, step: 0.01, hint: '误差变化率的阻尼，抑制超调' },
+    { key: 'sampleMs', label: '采样时间 Ts（ms）', min: 10, max: 60000, step: 10, hint: 'PID 采样周期，与扫描速度无关' },
+    { key: 'outMin', label: '输出下限', min: -100000, max: 100000, step: 1, hint: 'MV 钳制下限（如 0）' },
+    { key: 'outMax', label: '输出上限', min: -100000, max: 100000, step: 1, hint: 'MV 钳制上限（如 100）' },
+  ];
+
+  const pidNumberError = (key: keyof PidSpec, min: number, max: number): string | null => {
+    const raw = pidField(key).trim();
+    if (raw === '') return `请填写${key === 'sampleMs' ? '采样时间' : key}，不能为空`;
+    const value = Number(raw);
+    if (!Number.isFinite(value)) return `「${raw}」不是有效数字，请输入 ${min} ~ ${max} 的数值`;
+    if (value < min || value > max) return `需要 ${min} ~ ${max} 的数值，当前「${raw}」超出范围`;
+    return null;
+  };
+
+  const commitPidNumber = (key: keyof PidSpec, min: number, max: number) => {
+    const raw = pidField(key).trim();
+    if (pidNumberError(key, min, max)) return;
+    const value = Number(raw);
+    setPidDraft((draft) => ({ ...draft, [key]: String(value) }));
+    const next = { ...pidValue, [key]: value } as PidSpec;
+    if (next.outMin >= next.outMax) return;
+    dispatchUpdate({ pid: next });
+  };
+
+  const pidOperandChecks = {
+    pv: validateWordOperand(pidField('pv'), { allowConst: true }),
+    sp: validateWordOperand(pidField('sp'), { allowConst: true }),
+    mv: validateWordOperand(pidField('mv'), { allowConst: false, writable: true, allowCounterCv: false }),
+    manual: validateWordOperand(pidField('manual') || '0', { allowConst: true }),
+    auto: pidField('autoInput').trim()
+      ? validateElementAddress('NO', pidField('autoInput'), convention)
+      : ({ ok: true, normalized: '', display: '' } as const),
+  };
+
+  const commitPidOperand = (key: 'pv' | 'sp' | 'mv' | 'manual' | 'autoInput') => {
+    if (key === 'autoInput') {
+      const raw = pidField('autoInput').trim();
+      if (!raw) {
+        setPidDraft((draft) => ({ ...draft, autoInput: '' }));
+        dispatchUpdate({ pid: { ...pidValue, autoInput: '' } });
+        return;
+      }
+      const check = pidOperandChecks.auto;
+      if (!check.ok) return;
+      setPidDraft((draft) => ({ ...draft, autoInput: format(check.normalized) }));
+      dispatchUpdate({ pid: { ...pidValue, autoInput: check.normalized } });
+      return;
+    }
+    const check =
+      key === 'pv' ? pidOperandChecks.pv : key === 'sp' ? pidOperandChecks.sp : key === 'mv' ? pidOperandChecks.mv : pidOperandChecks.manual;
+    if (!check.ok) return;
+    const normalized = check.parsed?.normalized ?? pidField(key);
+    setPidDraft((draft) => ({ ...draft, [key]: normalized }));
+    dispatchUpdate({ pid: { ...pidValue, [key]: normalized } });
+  };
+
   const title = isInterlock
     ? `互锁 ${element.interlock?.targetAddress ? format(element.interlock.targetAddress) : ''}`
     : isCompare
       ? `${compareLeft} ${compareOp} ${compareRight}`
       : isMath
-        ? `${mathDst} := ${mathA}${mathOp === 'MOV' ? '' : ` ${mathOp} ${mathB}`}`
-        : format(element.address);
+        ? `${mathDst} := ${mathA}${isUnaryMathOperator(mathOp) ? '' : ` ${mathOp} ${mathB}`}`
+        : isPid
+          ? `${element.address} · PV ${pidValue.pv} / SP ${pidValue.sp} / MV ${pidValue.mv}`
+          : format(element.address);
 
   return (
     <section className="lm-inspector" aria-label="元件属性">
@@ -262,7 +365,10 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
               dispatchUpdate({
                 kind,
                 address: nextCheck.ok ? element.address : DEFAULT_ELEMENT_ADDRESS[kind],
-                presetMs: kind === 'TON' ? element.presetMs ?? 3000 : element.presetMs,
+                presetMs: TIMER_KINDS.includes(kind)
+                  ? element.presetMs ?? DEFAULT_TIMER_PRESET[kind as 'TON' | 'TOF' | 'TP' | 'TONR']
+                  : element.presetMs,
+                resetInput: kind === 'TONR' ? element.resetInput ?? '' : element.resetInput,
                 interlock:
                   kind === 'INTERLOCK'
                     ? element.interlock ?? { targetAddress: 'Y1', note: '互锁标注' }
@@ -278,6 +384,7 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
                   kind === 'MATH'
                     ? element.math ?? { op: 'ADD', dst: 'MW1', a: 'MW0', b: '1' }
                     : element.math,
+                pid: kind === 'PID' ? element.pid ?? DEFAULT_PID : element.pid,
               });
             }}
           >
@@ -444,7 +551,7 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
               />
               {mathACheck.ok ? null : <span className="lm-field__error">{mathACheck.error}</span>}
             </label>
-            {mathOp === 'MOV' ? null : (
+            {isUnaryMathOperator(mathOp) ? null : (
               <label className="lm-field">
                 <span className="lm-field__label">操作数 b</span>
                 <input
@@ -491,7 +598,11 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
                   ? `CV ${counterRuntime?.current ?? 0} / PV ${counterRuntime?.preset ?? 0}${
                       counterRuntime?.done ? ' · Q=1' : ' · Q=0'
                     }`
-                  : formatValue(values[element.address], element.kind === 'TON' ? 'TIMER' : 'BOOL')}
+                  : isPid
+                    ? `SP ${pidRuntime?.sp ?? 0} · PV ${pidRuntime?.pv ?? 0} · MV ${pidRuntime?.mv ?? 0} · ${
+                        pidRuntime?.mode === 'manual' ? '手动' : '自动'
+                      }`
+                    : formatValue(values[element.address], isTimer ? 'TIMER' : 'BOOL')}
                 {check.normalized !== element.address ? ` · 将保存为 ${check.normalized}` : ''}
               </span>
             ) : (
@@ -500,9 +611,11 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
           </label>
         )}
 
-        {element.kind === 'TON' ? (
+        {isTimer ? (
           <label className="lm-field lm-field--wide">
-            <span className="lm-field__label">预设时间（ms）</span>
+            <span className="lm-field__label">
+              预设时间 PT（ms）· {element.kind === 'TOF' ? '断电后延时' : element.kind === 'TP' ? '脉冲宽度' : '接通延时'}
+            </span>
             <div className="lm-field__row">
               <input
                 className="lm-field__control lm-field__control--mono"
@@ -536,6 +649,35 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
                 </button>
               ))}
             </div>
+          </label>
+        ) : null}
+
+        {element.kind === 'TONR' ? (
+          <label className="lm-field">
+            <span className="lm-field__label">复位输入 RESET（建议填写）</span>
+            <input
+              className={`lm-field__control lm-field__control--mono${
+                validateElementAddress('NO', element.resetInput ?? '', convention).ok ? '' : ' is-invalid'
+              }`}
+              value={element.resetInput ?? ''}
+              disabled={locked}
+              placeholder={convention === 'iec' ? 'M0.1' : 'M1'}
+              onChange={(event) => dispatchUpdate({ resetInput: event.target.value })}
+              onBlur={() => {
+                const raw = (element.resetInput ?? '').trim();
+                if (!raw) return;
+                const check = validateElementAddress('NO', raw, convention);
+                if (check.ok) dispatchUpdate({ resetInput: check.normalized });
+              }}
+            />
+            {validateElementAddress('NO', element.resetInput ?? '', convention).ok ? (
+              <span className="lm-field__hint">RESET=1 时累计时间清零、Q 复位；留空会有编译警告 W3014</span>
+            ) : (
+              <span className="lm-field__error">
+                {validateElementAddress('NO', element.resetInput ?? '', convention).error ??
+                  '复位输入必须是 I/Q/M 位地址'}
+              </span>
+            )}
           </label>
         ) : null}
 
@@ -600,6 +742,125 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
               <span className="lm-field__hint" data-field="counter-runtime">
                 CV {counterRuntime?.current ?? 0} / PV {counterRuntime?.preset ?? 0} · Q{' '}
                 {counterRuntime?.done ? '1' : '0'} · 触点可读 C0.Q（完成位）与 C0.CV（当前值）
+              </span>
+            </div>
+          </>
+        ) : null}
+
+        {isPid ? (
+          <>
+            {pidNumberFields.map((field) => {
+              const error = pidNumberError(field.key, field.min, field.max);
+              return (
+                <label className="lm-field" key={field.key} data-field={`pid-${field.key}`}>
+                  <span className="lm-field__label">{field.label}</span>
+                  <input
+                    className={`lm-field__control lm-field__control--mono${error ? ' is-invalid' : ''}`}
+                    type="number"
+                    min={field.min}
+                    max={field.max}
+                    step={field.step}
+                    value={pidField(field.key)}
+                    disabled={locked}
+                    onChange={(event) => setPidField(field.key, event.target.value)}
+                    onBlur={() => commitPidNumber(field.key, field.min, field.max)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        commitPidNumber(field.key, field.min, field.max);
+                      }
+                    }}
+                  />
+                  {error ? <span className="lm-field__error">{error}</span> : <span className="lm-field__hint">{field.hint}</span>}
+                </label>
+              );
+            })}
+            <label className="lm-field" data-field="pid-pv">
+              <span className="lm-field__label">过程值 PV（字地址）</span>
+              <input
+                className={`lm-field__control lm-field__control--mono${pidOperandChecks.pv.ok ? '' : ' is-invalid'}`}
+                value={pidField('pv')}
+                disabled={locked}
+                placeholder="IW0"
+                onChange={(event) => setPidField('pv', event.target.value)}
+                onBlur={() => commitPidOperand('pv')}
+              />
+              {pidOperandChecks.pv.ok ? (
+                <span className="lm-field__hint">
+                  实际值 {formatValue(values[(pidOperandChecks.pv.parsed?.normalized ?? 'IW0').toUpperCase()], 'DINT')}
+                </span>
+              ) : (
+                <span className="lm-field__error">{pidOperandChecks.pv.error}</span>
+              )}
+            </label>
+            <label className="lm-field" data-field="pid-sp">
+              <span className="lm-field__label">设定值 SP（字地址或常数）</span>
+              <input
+                className={`lm-field__control lm-field__control--mono${pidOperandChecks.sp.ok ? '' : ' is-invalid'}`}
+                value={pidField('sp')}
+                disabled={locked}
+                placeholder="MW1"
+                onChange={(event) => setPidField('sp', event.target.value)}
+                onBlur={() => commitPidOperand('sp')}
+              />
+              {pidOperandChecks.sp.ok ? null : <span className="lm-field__error">{pidOperandChecks.sp.error}</span>}
+            </label>
+            <label className="lm-field" data-field="pid-mv">
+              <span className="lm-field__label">输出 MV（QW / MW）</span>
+              <input
+                className={`lm-field__control lm-field__control--mono${pidOperandChecks.mv.ok ? '' : ' is-invalid'}`}
+                value={pidField('mv')}
+                disabled={locked}
+                placeholder="QW0"
+                onChange={(event) => setPidField('mv', event.target.value)}
+                onBlur={() => commitPidOperand('mv')}
+              />
+              {pidOperandChecks.mv.ok ? (
+                <span className="lm-field__hint">
+                  当前输出 {pidRuntime?.mv ?? formatValue(values[(pidOperandChecks.mv.parsed?.normalized ?? 'QW0').toUpperCase()], 'DINT')}
+                </span>
+              ) : (
+                <span className="lm-field__error">{pidOperandChecks.mv.error}</span>
+              )}
+            </label>
+            <label className="lm-field" data-field="pid-auto">
+              <span className="lm-field__label">自动 / 手动切换位（可空）</span>
+              <input
+                className={`lm-field__control lm-field__control--mono${pidOperandChecks.auto.ok ? '' : ' is-invalid'}`}
+                value={pidField('autoInput')}
+                disabled={locked}
+                placeholder={convention === 'iec' ? 'M2.0' : 'M2'}
+                onChange={(event) => setPidField('autoInput', event.target.value)}
+                onBlur={() => commitPidOperand('autoInput')}
+              />
+              {pidOperandChecks.auto.ok ? (
+                <span className="lm-field__hint">位为 1 = 自动 PID；为 0 = 手动输出下方设定值；留空始终自动</span>
+              ) : (
+                <span className="lm-field__error">{pidOperandChecks.auto.error}</span>
+              )}
+            </label>
+            <label className="lm-field" data-field="pid-manual">
+              <span className="lm-field__label">手动输出值（常数或字地址）</span>
+              <input
+                className={`lm-field__control lm-field__control--mono${pidOperandChecks.manual.ok ? '' : ' is-invalid'}`}
+                value={pidField('manual')}
+                disabled={locked}
+                placeholder="20"
+                onChange={(event) => setPidField('manual', event.target.value)}
+                onBlur={() => commitPidOperand('manual')}
+              />
+              {pidOperandChecks.manual.ok ? null : (
+                <span className="lm-field__error">{pidOperandChecks.manual.error}</span>
+              )}
+            </label>
+            <div className="lm-field lm-field--wide">
+              <span className="lm-field__label">PID 运行时</span>
+              <span className="lm-field__hint" data-field="pid-runtime">
+                {pidRuntime
+                  ? `${pidRuntime.mode === 'manual' ? '手动' : '自动'} · SP ${pidRuntime.sp} · PV ${pidRuntime.pv} · 误差 ${pidRuntime.error} · MV ${pidRuntime.mv}${
+                      pidRuntime.saturated ? '（限幅中）' : ''
+                    } · 积分 ${pidRuntime.i.toFixed(2)}`
+                  : '启动仿真后显示 SP / PV / MV 与积分项；抗积分饱和采用条件积分法'}
               </span>
             </div>
           </>

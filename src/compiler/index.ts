@@ -47,8 +47,9 @@ function failed(
   rungCount: number,
   timerInstances: number,
   counterInstances = 0,
+  pidInstances = 0,
 ): CompileResult {
-  const stats: CompileStats = { rungCount, instrCount: 0, tempSlots: 0, timerInstances, counterInstances };
+  const stats: CompileStats = { rungCount, instrCount: 0, tempSlots: 0, timerInstances, counterInstances, pidInstances };
   return {
     listing: EMPTY_LISTING,
     memoryMap: EMPTY_MEMORY_MAP,
@@ -69,7 +70,15 @@ function failed(
 export function compileProject(project: LadderProject, options: CompileOptions = {}): CompileResult {
   const convention = options.convention ?? 'iec';
   const timerInstanceCount = project.rungs.reduce(
-    (count, rung) => count + rung.elements.filter((element) => element.kind === 'TON').length,
+    (count, rung) =>
+      count +
+      rung.elements.filter(
+        (element) =>
+          element.kind === 'TON' ||
+          element.kind === 'TOF' ||
+          element.kind === 'TP' ||
+          element.kind === 'TONR',
+      ).length,
     0,
   );
   const counterInstanceCount = project.rungs.reduce(
@@ -77,17 +86,21 @@ export function compileProject(project: LadderProject, options: CompileOptions =
       count + rung.elements.filter((element) => element.kind === 'CTU' || element.kind === 'CTD' || element.kind === 'CTUD').length,
     0,
   );
+  const pidInstanceCount = project.rungs.reduce(
+    (count, rung) => count + rung.elements.filter((element) => element.kind === 'PID').length,
+    0,
+  );
 
   // ②③ 语义 + 类型
   const typecheck = typecheckProject(project);
   if (hasErrors(typecheck.errors)) {
-    return failed(typecheck.errors, project.rungs.length, timerInstanceCount, counterInstanceCount);
+    return failed(typecheck.errors, project.rungs.length, timerInstanceCount, counterInstanceCount, pidInstanceCount);
   }
 
   // ④ 内存布局
   const allocation = allocate(project, typecheck, { convention });
   if (hasErrors(allocation.errors)) {
-    return failed([...typecheck.errors, ...allocation.errors], project.rungs.length, timerInstanceCount, counterInstanceCount);
+    return failed([...typecheck.errors, ...allocation.errors], project.rungs.length, timerInstanceCount, counterInstanceCount, pidInstanceCount);
   }
 
   // ⑤ 降级到 IR
@@ -98,6 +111,7 @@ export function compileProject(project: LadderProject, options: CompileOptions =
       project.rungs.length,
       timerInstanceCount,
       counterInstanceCount,
+      pidInstanceCount,
     );
   }
 
@@ -107,7 +121,7 @@ export function compileProject(project: LadderProject, options: CompileOptions =
       severity: 'error',
       message: `指令数 ${lowered.instrCount} 超过上限 ${MAX_INSTRUCTIONS}。请拆分程序。`,
     };
-    return failed([...typecheck.errors, ...allocation.errors, error], project.rungs.length, timerInstanceCount, counterInstanceCount);
+    return failed([...typecheck.errors, ...allocation.errors, error], project.rungs.length, timerInstanceCount, counterInstanceCount, pidInstanceCount);
   }
 
   if (lowered.tempSlots > MAX_TEMP_SLOTS) {
@@ -116,7 +130,7 @@ export function compileProject(project: LadderProject, options: CompileOptions =
       severity: 'error',
       message: `临时变量区需要 ${lowered.tempSlots} 个槽位，超过上限 ${MAX_TEMP_SLOTS}。请减少嵌套调用或拆分梯级。`,
     };
-    return failed([...typecheck.errors, ...allocation.errors, error], project.rungs.length, timerInstanceCount, counterInstanceCount);
+    return failed([...typecheck.errors, ...allocation.errors, error], project.rungs.length, timerInstanceCount, counterInstanceCount, pidInstanceCount);
   }
 
   // ⑧ 发射
@@ -152,6 +166,7 @@ export function compileProject(project: LadderProject, options: CompileOptions =
       tempSlots: lowered.tempSlots,
       timerInstances: memoryMap.instances.filter((instance) => instance.area === 'T').length,
       counterInstances: memoryMap.instances.filter((instance) => instance.area === 'C').length,
+      pidInstances: memoryMap.instances.filter((instance) => instance.area === 'PID').length,
     },
   };
 }

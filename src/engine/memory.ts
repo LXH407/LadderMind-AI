@@ -6,11 +6,14 @@
  * - 线圈写入的是「本扫描输出映像」，扫描末才整体刷新到 Y/M；
  * - 因此同一扫描内同时按下 X0 与 X1 时，Y0、Y1 可能同时亮一个扫描周期（互锁下一扫描生效）。
  */
-import type { LadderProject, SimState, WordImages } from '../types';
+import type { LadderProject, SimPidRuntime, SimState, WordImages } from '../types';
 import { parseAddress, WORD_AREA_RANGES } from '../utils/address';
 import type { CounterMemory } from './counters';
 import { createCounter } from './counters';
 import type { TimerMemory } from './timers';
+import { createTimer } from './timers';
+import type { PidMemory } from './pid';
+import { createPidMemory } from './pid';
 
 /** X 区长度（X0..X17） */
 export const INPUT_COUNT = 18;
@@ -46,6 +49,10 @@ export interface Memory {
   timers: Record<string, TimerMemory>;
   /** C 区：地址 → 计数器内存 */
   counters: Record<string, CounterMemory>;
+  /** PID 区：地址 → PID 内部状态 */
+  pids: Record<string, PidMemory>;
+  /** PID 区：地址 → 本扫描运行时快照（旧引擎监视用，避免重复积分） */
+  pidRuntime: Record<string, SimPidRuntime>;
   /** 字区映像（MW 单映像，QW 扫描末提交） */
   words: WordImages;
 }
@@ -139,14 +146,18 @@ export function createMemory(
   const readInternal = padBits(prev.io.internal, INTERNAL_COUNT);
   const timers: Record<string, TimerMemory> = {};
   const counters: Record<string, CounterMemory> = {};
+  const pids: Record<string, PidMemory> = {};
 
-  // 先继承上一扫描的定时器，再按项目 TON 补齐（预设改动由 TON 求值时复位）
+  // 先继承上一扫描的定时器，再按项目定时器元件补齐（预设改动由求值时复位）
   prev.timers.forEach((timer) => {
     timers[timer.address] = {
       presetMs: timer.presetMs,
       elapsedMs: timer.elapsedMs,
       done: timer.done,
-      lastInput: timer.timing,
+      lastInput: timer.lastInput ?? timer.timing,
+      kind: timer.kind ?? 'TON',
+      active: timer.timing,
+      reset: Boolean(timer.reset),
     };
   });
   prev.counters?.forEach((counter) => {
@@ -159,15 +170,25 @@ export function createMemory(
       lastCD: counter.lastCD ?? false,
     };
   });
+  prev.pids?.forEach((pid) => {
+    pids[pid.address] = {
+      integral: pid.integralState ?? 0,
+      lastError: pid.lastError ?? 0,
+      lastMv: pid.lastMv ?? pid.mv ?? 0,
+      initialized: Boolean(pid.initialized),
+      sampleAccMs: pid.sampleAccMs ?? 0,
+      lastAuto: pid.mode !== 'manual',
+      autoSeen: pid.mode === 'auto',
+    };
+  });
   project.rungs.forEach((rung) => {
     rung.elements.forEach((element) => {
-      if (element.kind === 'TON' && element.address && !timers[element.address]) {
-        timers[element.address] = {
-          presetMs: element.presetMs ?? 0,
-          elapsedMs: 0,
-          done: false,
-          lastInput: false,
-        };
+      if (
+        (element.kind === 'TON' || element.kind === 'TOF' || element.kind === 'TP' || element.kind === 'TONR') &&
+        element.address &&
+        !timers[element.address]
+      ) {
+        timers[element.address] = createTimer(element.presetMs ?? 0, element.kind);
       }
       if (
         (element.kind === 'CTU' || element.kind === 'CTD' || element.kind === 'CTUD') &&
@@ -176,6 +197,9 @@ export function createMemory(
       ) {
         const preset = typeof element.counter?.preset === 'number' ? element.counter.preset : 0;
         counters[element.address] = createCounter(preset);
+      }
+      if (element.kind === 'PID' && element.address && !pids[element.address]) {
+        pids[element.address] = createPidMemory();
       }
     });
   });
@@ -188,6 +212,8 @@ export function createMemory(
     writeInternal: [...readInternal],
     timers,
     counters,
+    pids,
+    pidRuntime: {},
     // QW 读上一扫描末映像、写本扫描映像；简化起见读写共用一份（扫描末以 write 映像提交）
     words: createWordImages(prev.words),
   };

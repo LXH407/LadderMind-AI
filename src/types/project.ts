@@ -21,18 +21,38 @@ export type ElementKind =
   | 'SET'
   | 'RESET'
   | 'TON'
+  | 'TOF'
+  | 'TP'
+  | 'TONR'
   | 'CTU'
   | 'CTD'
   | 'CTUD'
   | 'CMP'
   | 'MATH'
+  | 'PID'
   | 'INTERLOCK';
+
+/** 定时器元件种类（v2 四种：TON / TOF / TP / TONR） */
+export type TimerElementKind = 'TON' | 'TOF' | 'TP' | 'TONR';
 
 /** 比较触点运算符（两侧可为字地址或整数常数） */
 export type CompareOperator = '==' | '<>' | '>' | '>=' | '<' | '<=';
 
-/** 运算块运算符；MOV 为单操作数传送 */
-export type MathOperator = 'ADD' | 'SUB' | 'MUL' | 'DIV' | 'MOV';
+/** 运算块运算符；MOV / NEG / ABS / CONV 为单操作数形式 */
+export type MathOperator =
+  | 'ADD'
+  | 'SUB'
+  | 'MUL'
+  | 'DIV'
+  | 'MOD'
+  | 'NEG'
+  | 'ABS'
+  | 'CONV'
+  | 'SHL'
+  | 'SHR'
+  | 'ROL'
+  | 'ROR'
+  | 'MOV';
 
 /** 计数器参数：预设值（整数常数或字地址）、复位输入（位地址，可空） */
 export interface CounterSpec {
@@ -47,12 +67,35 @@ export interface CompareSpec {
   right: string;
 }
 
-/** 运算块参数：`dst := a op b`（MOV 只用 a） */
+/** 运算块参数：`dst := a op b`（MOV / NEG / ABS / CONV 只用 a） */
 export interface MathSpec {
   op: MathOperator;
   dst: string;
   a: string;
   b: string;
+}
+
+/**
+ * PID 功能块参数（v2）。
+ * - PV / SP 为字操作数（MW / IW / QW / C0.CV / 常数）；
+ * - MV 必须写 QW 或 MW；
+ * - autoInput 为位地址（非空时：1 = 自动，0 = 手动），为空表示始终自动；
+ * - manual 为手动模式下的 MV 值（常数或字操作数）；
+ * - 抗积分饱和采用条件积分法（误差方向与饱和方向一致时冻结积分）。
+ */
+export interface PidSpec {
+  kp: number;
+  ki: number;
+  kd: number;
+  /** 采样时间（ms），与扫描步长解耦 */
+  sampleMs: number;
+  outMin: number;
+  outMax: number;
+  pv: string;
+  sp: string;
+  mv: string;
+  autoInput: string;
+  manual: string;
 }
 
 /** 单个梯形图元件（行为 + 地址 + 位置，不携带运行时值） */
@@ -63,14 +106,18 @@ export interface LadderElement {
   address: string;
   /** 元件显示别名（可选，缺省使用变量名称） */
   label?: string;
-  /** TON 预设时间（ms） */
+  /** TON / TOF / TP / TONR 预设时间（ms） */
   presetMs?: number;
+  /** TONR 复位输入（位地址，可空） */
+  resetInput?: string;
   /** 计数器参数（kind 为 CTU / CTD / CTUD 时填写） */
   counter?: CounterSpec;
   /** 比较触点参数（kind 为 CMP 时填写） */
   compare?: CompareSpec;
   /** 运算块参数（kind 为 MATH 时填写） */
   math?: MathSpec;
+  /** PID 参数（kind 为 PID 时填写） */
+  pid?: PidSpec;
   /** 互锁组标记，例如 'forward-reverse'（梯级级互锁分组） */
   group?: string;
   /**

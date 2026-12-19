@@ -42,6 +42,9 @@ interface FixRun {
 const TEMPLATE_IDS = [
   'motor-forward-reverse',
   'conveyor-delay-stop',
+  'conveyor-tof',
+  'pid-thermal',
+  'instruction-lab',
   'traffic-light',
   'box-counting',
   'broken-interlock',
@@ -200,7 +203,7 @@ export function runRuleChecks(): RuleCheckResult {
 
   check(
     '规则注册完整',
-    listRules().length === BUILTIN_RULES.length && listRules().length === 10,
+    listRules().length === BUILTIN_RULES.length && listRules().length >= 12,
     `注册 ${listRules().length} 条 / 内置 ${BUILTIN_RULES.length} 条`,
   );
 
@@ -235,10 +238,10 @@ export function runRuleChecks(): RuleCheckResult {
     .map((run) => ({ id: run.id, count: issuesOf(run.issues, 'undefined-address').length }))
     .filter((entry) => entry.count > 0);
   check(
-    '五类模板无未定义地址误报',
+    '模板无未定义地址误报',
     undefinedFalsePositives.length === 0,
     undefinedFalsePositives.length === 0
-      ? '5 / 5 模板 undefined-address = 0'
+      ? `${templates.length} / ${templates.length} 模板 undefined-address = 0`
       : undefinedFalsePositives.map((entry) => `${entry.id}:${entry.count}`).join('，'),
   );
   check('默认模板零问题', motor.issues.length === 0, `motor-forward-reverse 共 ${motor.issues.length} 条`);
@@ -335,8 +338,55 @@ export function runRuleChecks(): RuleCheckResult {
     [{ address: 'Y0', name: '输出' }],
   );
 
-  const ruleEvidence: Array<{ ruleId: string; source: string; issues: RuleIssue[] }> = [
-    { ruleId: 'double-coil', source: '模板 broken-interlock', issues: issuesOf(broken.issues, 'double-coil') },
+  // PID 输出写 IW（只读）且输出限幅非法
+  const pidFixture = fixture(
+    'fixture-pid-mapping',
+    [
+      {
+        comment: 'PID 输出写只读 IW，限幅倒置',
+        elements: [
+          {
+            kind: 'PID',
+            address: 'PID0',
+            pid: {
+              kp: 1,
+              ki: 0.2,
+              kd: 0,
+              sampleMs: 200,
+              outMin: 100,
+              outMax: 0,
+              pv: 'IW0',
+              sp: 'MW0',
+              mv: 'IW1',
+              autoInput: '',
+              manual: '0',
+            },
+          },
+        ],
+      },
+    ],
+    [
+      { address: 'IW0', name: 'PV', type: 'INT' },
+      { address: 'IW1', name: '只读输出', type: 'INT' },
+      { address: 'MW0', name: 'SP', type: 'DINT' },
+      { address: 'PID0', name: 'PID', type: 'PID' },
+    ],
+  );
+  // TOF 的完成位在驱动梯级之前被读取
+  const timerTypeFixture = fixture(
+    'fixture-timer-type',
+    [
+      { comment: '提前读取 TOF 完成位', elements: [{ kind: 'NO', address: 'T0' }, { kind: 'COIL', address: 'Y0' }] },
+      { comment: 'TOF 驱动在后面', elements: [{ kind: 'NO', address: 'X0' }, { kind: 'TOF', address: 'T0', presetMs: 1000 }] },
+    ],
+    [
+      { address: 'X0', name: '启动' },
+      { address: 'Y0', name: '输出' },
+      { address: 'T0', name: 'TOF', type: 'TIMER', presetMs: 1000 },
+    ],
+  );
+
+  const ruleEvidence: Array<{ ruleId: string; source: string; issues: RuleIssue[] }> = [    { ruleId: 'double-coil', source: '模板 broken-interlock', issues: issuesOf(broken.issues, 'double-coil') },
     { ruleId: 'missing-interlock', source: '模板 broken-interlock', issues: issuesOf(broken.issues, 'missing-interlock') },
     { ruleId: 'undefined-address', source: '夹具 fixture-undefined', issues: issuesOf(runRules(undefinedFixture), 'undefined-address') },
     { ruleId: 'duplicate-address', source: '夹具 fixture-duplicate', issues: issuesOf(runRules(duplicateFixture), 'duplicate-address') },
@@ -346,13 +396,15 @@ export function runRuleChecks(): RuleCheckResult {
     { ruleId: 'counter-not-reset', source: '夹具 fixture-counter-no-reset', issues: issuesOf(runRules(counterFixture), 'counter-not-reset') },
     { ruleId: 'compare-type-mismatch', source: '夹具 fixture-compare-type', issues: issuesOf(runRules(compareTypeFixture), 'compare-type-mismatch') },
     { ruleId: 'word-address-undeclared', source: '夹具 fixture-word-undeclared', issues: issuesOf(runRules(wordUndeclaredFixture), 'word-address-undeclared') },
+    { ruleId: 'pid-output-mapping', source: '夹具 fixture-pid-mapping', issues: issuesOf(runRules(pidFixture), 'pid-output-mapping') },
+    { ruleId: 'timer-type-mismatch', source: '夹具 fixture-timer-type', issues: issuesOf(runRules(timerTypeFixture), 'timer-type-mismatch') },
   ];
   const missingEvidence = ruleEvidence.filter((entry) => entry.issues.length === 0);
   check(
-    '十条规则均可检出',
+    '全部规则均可检出',
     missingEvidence.length === 0,
     missingEvidence.length === 0
-      ? '10 / 10 规则在模板或夹具上检出'
+      ? `${ruleEvidence.length} / ${ruleEvidence.length} 规则在模板或夹具上检出`
       : missingEvidence.map((entry) => entry.ruleId).join('，'),
   );
 
