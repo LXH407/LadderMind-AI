@@ -300,3 +300,74 @@ registerTransport({ id: 'webrtc', label: 'WebRTC 直连', availability: 'planned
 | Web Serial 不可用 | 非 Chromium / 非 HTTPS | 用 Chrome/Edge 桌面版 + HTTPS 或 localhost |
 | 二维码指向错误地址 | 硬编码域名 / base 不对 | 确认使用 `new URL(import.meta.env.BASE_URL, location.origin)` |
 | AI 卡片一直回「演示模式」 | 未配置 Key 或代理 | 运行时填写 Key，或配置 `VITE_AI_PROXY_URL` |
+
+---
+
+## 10. 网关适配器链路验证（不是厂商协议支持）
+
+> **边界先说清楚**：仓库里的 `ModbusGatewayAdapter` 只对接「Modbus → HTTP/WebSocket」的**网关接口**
+> （`/api/health`、`/api/coils`、`/api/inputs`、`/api/force` + WS 推送）。
+> `tools/gateway-stub/` 是这条链路的**本地替身**，用来在没有硬件的环境里做端到端验收。
+> 它**不解析 Modbus RTU/TCP 帧**，也**不支持西门子 / 三菱 / 欧姆龙等任何厂商协议**。
+> 接真实 PLC 仍需要厂商网关或协议转换器（例如 Modbus TCP 网关、OPC UA 网关），
+> 再把它的 HTTP/WS 接口按下面的契约暴露给前端。
+
+### 10.1 启动本地 stub
+
+```bash
+# 零第三方依赖，只用 Node 内置模块
+npm run gateway:stub                      # 默认 127.0.0.1:8080，WS 路径 /ws
+node tools/gateway-stub/gateway-stub.mjs --port 18081 --ws-path /ws --token <可选 Bearer>
+```
+
+stub 会把每次连接 / 读写 / 断线打印成 JSON 日志（stdout），便于和前端状态条同屏取证。
+
+### 10.2 接口契约
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/health` | 健康检查；返回 `{ ok, service, protocol, coils:{xBase,yBase,count} }`，供设置页连接测试判定「网关无响应 / 协议错误」 |
+| GET | `/api/inputs` | 读输入映像 `X0..X17` → `{ values: boolean[18] }` |
+| GET | `/api/coils?start=&count=` | 读统一线圈空间（`start=0` 读 X，`start=100` 回读 Y） |
+| POST | `/api/coils` | 写线圈，前端下发输出时 `{ start: 100, values: boolean[18] }` |
+| POST | `/api/force` | 强制输入：`{ address: "X0", value: true }` 或 `{ start, values }` |
+| GET | `/api/memory` | 调试：I/Q/M 三张表全量快照 + 最近日志 |
+| POST | `/api/admin/offline` | 模拟「网关断开」：`{ offline: true }` 关闭 WS 并对新请求返回 503 |
+| POST | `/api/admin/shutdown` | 进程退出（等价于网关掉电） |
+| WS | `/ws` | 服务端 100ms 推送 `{ type:'io', inputs, outputs, scanCount, ts }`；客户端可发 `{ type:'io', outputs }` 写输出 |
+
+地址映射（与 `src/adapters/gatewayConfig.ts` 默认值一致）：
+
+| 前端变量 | 网关线圈地址 | 说明 |
+| --- | --- | --- |
+| `X0..X17`（I0.0..I1.1） | `0..17` | 输入映像，`GET /api/coils?start=0&count=18` |
+| `Y0..Y17`（Q0.0..Q1.1） | `100..117` | 输出映像，前端 `POST /api/coils { start: 100 }` |
+| `M0..M31` | `200..231` | 中间继电器（stub 内保留，便于映射排障） |
+
+### 10.3 端到端验收
+
+```bash
+npm run build
+node scripts/gateway-e2e.mjs     # 等价 npm run gateway:e2e
+```
+
+脚本会自己起 stub + dist 静态服务 + 无头 Chrome，断言：
+
+1. 设置页可填地址与端口，连接测试能区分 **网关无响应** 与 **协议错误**；
+2. 连接后顶栏显示「真实 PLC 网关 · 已连接」；
+3. stub 强制 `X0` → 前端变量表读到 1；前端扫描写 `Q0.0` → stub 的线圈 100 读到 1；
+4. 杀掉 stub → 5s 内自动回退模拟 PLC、Toast 与设置页横幅给出原因、仿真继续扫描；
+5. 重启 stub → 手动「重新连接」成功，I/O 继续可用；
+6. 切到 WebSocket 传输后重连成功，WS 推送通道同样能读到输入（stub 日志出现 `ws:open` / `ws:write`）。
+
+结果：`docs/screenshots/gateway-e2e-result.json`；截图 `gateway-settings-connected.png`、`gateway-fallback.png`、
+`gateway-reconnect.png`、`gateway-stub-log-and-status.png`。
+
+### 10.4 生产环境注意事项
+
+- **CORS**：网关必须返回 `Access-Control-Allow-Origin`（stub 用 `*`；生产建议收敛到站点域名），
+  否则浏览器只会报「网关无响应」，因为 fetch 被 CORS 拦下。
+- **HTTPS 页面只能连 `wss://`**（或同源反代），`ws://` 会被浏览器按混合内容拦截。
+- `/api/admin/*` 仅用于本地演示，**不要暴露到公网**；真实网关请用只读 + 白名单鉴权。
+- 断线判定口径：连续 3 次 I/O 失败（默认 100ms 轮询、800ms 超时）后置为 `error`，
+  上层 `adapterStore` 立即回退模拟 PLC 并保留原因；逻辑始终在浏览器内扫描，回退不中断演示。

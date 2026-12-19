@@ -99,6 +99,7 @@ Copilot 的「教 AI」模式：AI 扮演一个学不懂的同学，让学习者
 ### 7. 适配器、设置与自动验收（阶段 5 / QA 线）
 
 - **适配器三态**：顶栏实时显示「模拟 PLC / 真实 PLC 网关（未连接）/ Web Serial（不支持）」，真实适配器连接失败会自动回退模拟 PLC，并显示警告色「已回退」小字（悬浮看原因）。安全默认是**启动一律先连模拟 PLC**，真实网关需在设置页二次确认后才连。
+- **网关链路已端到端跑通（本轮）**：`tools/gateway-stub/` 提供零依赖本地网关（HTTP + WebSocket + 断线开关），`node scripts/gateway-e2e.mjs` 用无头浏览器断言「连接 → 读输入 → 写输出 → 断线自动回退 → 重启手动重连 → 切 WS 通道」21 条全过；**它验证的是网关适配器契约，不是厂商协议**（详见 [§17](#17-网关适配器链路端到端本轮) 与 [docs/deployment.md §10](docs/deployment.md)）。
 - **设置页**：仿真面板「连接设置」、桌面右侧浮动页签、移动端 TabBar「设置」三个入口都打开同一个弹窗（适配器模式 / 网关与串口参数 / 连接测试 / 最近错误 / 项目导入导出）。
 - **自动验收**：`npm run qa` 会跑构建 + 类型检查、七种宽度（1440/1366/1200/900/899/768/414/375）的横向溢出与遮挡、触摸目标、文本重叠与截断、可访问性、示例场景切换、运行/暂停/单步/复位、I/Q 地址切换与 X0→I0.0 归一化、64 梯级容量、并联支路渲染、手机长梯级编辑、旧 JSON 导入、非法导入等 47 项检查，阻断 / 严重项非 0 时退出码为 1；`npm run rules:check` 与 `npm run compat:check` 分别验证规则等价性与旧数据迁移。
 
@@ -131,7 +132,7 @@ Copilot 的「教 AI」模式：AI 扮演一个学不懂的同学，让学习者
 | --- | --- | --- |
 | 单次扫描引擎（VM 路径：读输入 → 执行 IR → 写输出 → 定时器 / 计数器 / PID / 字区） | avg **0.224ms** / p95 **0.313ms** / max **0.906ms**（旧解释引擎 avg 0.270ms，仅作对拍基线） | < 8ms |
 | 规则全量检查（300ms 防抖） | avg **0.93ms** / p95 **1.35ms** / max **1.41ms** | < 20ms |
-| 首屏 JS（gzip） | 约 140KB | < 260KB |
+| 首屏 JS（gzip） | **187.0KB**（首屏 JS + CSS 合计 **196.6KB**；改造前 258.2KB） | < 200KB（JS） |
 
 梯级列表使用 `content-visibility: auto` + 逐梯级 memo（只在本梯级仿真切片变化时重渲染），64 梯级滚动不卡；编辑期规则计数在 **300ms 防抖** 后计算（实测全量 < 1ms），Copilot 内仍可按需生成诊断卡，不阻塞输入。
 
@@ -440,8 +441,114 @@ v2 之前一个项目只有一张梯形图（等于一个程序体），本轮�
   `W8003` 内容指纹漂移（warning，编译按项目内实际定义）。E7xxx 段已被 ST 占用，库诊断另开 E8xxx 段。
 - **诚实边界**：不是包管理器——没有依赖版本约束求解、没有命名空间隔离，同名一律按覆盖处理并由用户确认。
 
-## 三、技术栈与零后端架构
+### 16. 首屏体积预算与按需加载（本轮）
 
+**口径**：`npm run qa` 的 QA-B3 只统计 `dist/index.html` 直接引用的 entry JS（按需 chunk 不计入），
+这样量的是「打开首页必须下载并执行的那部分代码」，而不是「项目里一共有多少代码」。
+改造前实测 **258.2KB gzip**（预算 260KB，只剩 1.8KB 余量），本轮目标 ≤200KB，且**不允许删功能**。
+
+改造前后（`npm run build` 实测，gzip）：
+
+| chunk | 改造前 | 改造后 | 说明 |
+| --- | --- | --- | --- |
+| `index-*.js`（首屏 entry） | **258.2KB** | **187.0KB** | 含 react / react-dom（首屏硬依赖，不拆） |
+| `index-*.css`（首屏样式） | 20.2KB | **9.6KB** | 设置 / 工程 / 远程 / Copilot 样式改为随面板加载 |
+| 首屏合计（JS + CSS） | 278.4KB | **196.6KB** | 真正「首屏必须下载」的字节数 |
+| `vendor-mqtt-*.js` | 108.2KB | 105.7KB | 远程 MQTT 传输，`import('mqtt')` 按需（`manualChunks` 命名） |
+| `vendor-qrcode-*.js` | 9.7KB | 9.4KB | 配对二维码，`import('qrcode')` 按需 |
+| `ElementInspector-*.js` | —（在 entry） | 7.5KB | 元件检视器，选中元件才需要 |
+| `SettingsOverlay-*.js` | —（在 entry） | 6.6KB | 设置页（网关 / 串口 / 项目 JSON 三张表单） |
+| `engineering-*.js` | —（在 entry） | 9.4KB | 工程视图（指令表 / 交叉引用 / 内存映射 / 版本比较） |
+| `CopilotPanel-*.js` | —（在 entry） | 7.7KB | AI Copilot 面板 + AI 剧本入口 |
+| `blindBoxStore-*.js` | —（在 entry） | 17.0KB | 故障盲盒会话 + 故障注入 / 复盘 / 教练（低频教学功能） |
+| `TutorPanel-*.js` | 24.7KB | 24.2KB | 反向苏格拉底导师（原本已按需） |
+| `ai-*.js` | 15.3KB | 15.0KB | AI Provider 注册表 / 剧本（原本已按需） |
+| `StEditor` / `LocalVariableTable` / `FbdView` / `IlView` / `LibraryDialog` / `RemotePanel` / `RemoteRuntime` / `BlindBox*` | —（多数在 entry） | 1.0–7.5KB 各自独立 | 切页签 / 切语言视图 / 切 Tab 才下载 |
+
+做法与约束：
+
+1. **只拆「首屏不需要的代码」**：四窗口骨架、梯级编辑器、仿真控制条、变量表、顶栏留在 entry；
+   检视器、设置、工程视图、库、ST / FBD / IL 视图、Copilot、手机远程、故障盲盒、MQTT、二维码按需加载。
+2. **不靠删功能达标**：所有被拆走的模块都仍可用，只是下载时机推迟；`npm run qa` 的 47 条断言（含
+   F1 十二个模板切换、E1–E9 工程视图、F9 检视器地址归一化）全过，即证明功能没被删。
+3. **加载态不许白屏**：按需模块统一用 `src/components/common/Skeleton.tsx` 的骨架（面板骨架 / 浮层骨架），
+   设置页实测 **91–134ms** 出现内容（E2E-01 记录），远小于「300ms 内出现加载态」的要求。
+4. **空闲预取**：`src/bootstrap/preload.ts` 在首屏渲染后用 `requestIdleCallback`（回退 1.2s 定时器）
+   预取这批 chunk，用户点「设置 / 工程 / 库 / 元件」时通常已经在本机缓存里；预取发生在首屏之后，
+   **不改变首屏必须下载的字节数**。
+5. **react / react-dom 刻意留在 entry**：拆成 vendor chunk 只是把同样的字节换个文件名，
+   并不能让浏览器少下载一个字节，所以没有为了「数字好看」去拆它。
+
+`npm run build` 后统计与 QA-B3 的原始数字见 `docs/screenshots/`（截图）与本次提交说明；
+`npm run qa` 会持续把这条预算当门禁（超过 260KB 直接 FAIL，本轮已把目标压到 <200KB）。
+
+### 17. 网关适配器链路端到端（本轮）
+
+**边界先说清楚**：这里验证的是「前端 `ModbusGatewayAdapter` ↔ 网关 HTTP/WS 契约」这条链路，
+**不是厂商协议支持**——不解析 Modbus RTU/TCP 帧，也不模拟西门子 / 三菱 / 欧姆龙任何一家 PLC。
+真实 PLC 仍需要厂商网关或协议转换器，把它的接口按下面的契约暴露出来。详见
+[docs/deployment.md §10](docs/deployment.md)。
+
+**本地 stub**（`tools/gateway-stub/gateway-stub.mjs`，零第三方依赖，只用 Node 内置 `http` + 最小 WS 帧实现）：
+
+```bash
+npm run gateway:stub                                  # 127.0.0.1:8080，WS /ws
+node tools/gateway-stub/gateway-stub.mjs --port 8090 --ws-path /ws --token <可选>
+```
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/health` | 健康检查（服务名 / 协议 / 地址映射），连接测试据此判定「无响应 / 协议错误」 |
+| GET | `/api/inputs` | 读输入 `X0..X17` |
+| GET | `/api/coils?start=&count=` | 读统一线圈空间（`start=0` 读 X、`start=100` 回读 Y） |
+| POST | `/api/coils` | 写线圈（前端下发输出：`{ start: 100, values }`） |
+| POST | `/api/force` | 强制输入（`{ address: "X0", value: true }` 或 `{ start, values }`） |
+| GET | `/api/memory` | 调试快照：I/Q/M 三张表 + 最近日志 |
+| POST | `/api/admin/offline` | 模拟网关断开（关 WS，新请求 503） |
+| POST | `/api/admin/shutdown` | 进程退出（等价网关掉电） |
+| WS | `/ws` | 100ms 推送 `{type:'io', inputs, outputs, scanCount, ts}`；可回写 `{type:'io', outputs}` |
+
+地址映射与前端默认配置一致：`X0..X17 ↔ 线圈 0..17`、`Y0..Y17 ↔ 线圈 100..117`、`M0..M31 ↔ 线圈 200..231`。
+
+**前端行为**：
+
+- 连接 = 先健康检查（判定对面是不是这套网关接口）+ 再按传输方式建通道（HTTP 轮询 / WS 推送）；
+- 读输入永远返回缓存，网络 IO 在后台，扫描周期不被阻塞；写输出只在输出映像变化时下发，并每 5 个周期回读 Y 区做一致性校验；
+- 连续 3 次 I/O 失败（默认 100ms 轮询 / 800ms 超时）→ 置 `error` → `adapterStore` **自动回退模拟 PLC**，
+  顶栏显示「已回退」，Toast 与设置页横幅给出原因，**仿真不暂停、不复位**；
+- 设置页可填地址与端口（端口单列，与地址同源），连接测试明确区分 **网关无响应 / 请求超时 / HTTP 错误 / 协议错误 / 配置不合法**；
+- 网关恢复后可手动「重新连接」（回退状态也会保留回退来源，按钮不会因为当前是模拟 PLC 而禁用）。
+
+**验收**：`node scripts/gateway-e2e.mjs`（21 条断言，全部通过，总耗时约 7.8s）：
+
+| # | 断言 | 实测 |
+| --- | --- | --- |
+| 00 | stub 启动（HTTP + WS） | 180ms |
+| 01 | 设置页打开（懒加载 + 骨架） | 91ms |
+| 02 | 设置页可填地址与端口 | 端口由地址派生为 18999 |
+| 03 | 连接测试识别「网关无响应」 | 27ms，`data-test-kind=unreachable` |
+| 04 | 连接测试识别「协议错误」（200 但不是网关 JSON） | `data-test-kind=protocol` |
+| 05 | 连接测试通过（网关可达 + 协议匹配） | 服务 `laddermind-gateway-stub` / 协议 `modbus-tcp` |
+| 06 | 顶栏显示「真实 PLC 网关 · 已连接」 | 137ms |
+| 07–08 | stub 强制 X0 → 前端变量表读到 1 | `I0.0 = 1` |
+| 09 | 前端扫描写 Q0.0 → stub 线圈 100 = 1 | Y 区 `100000…` |
+| 10 | 停掉 stub → 5s 内转「已回退」 | **415ms** |
+| 11–13 | 原因可见（Toast / 设置页横幅）+ 仿真继续扫描 | 扫描 10 → 14 |
+| 14–16 | 重启 stub → 手动重连成功 → I/O 继续可用 | 重连 22ms，`I0.1 = 1` |
+| 18–19 | 切到 WebSocket 传输 → 重连成功 → WS 推送读输入 | stub 日志 `ws:open` + `ws:write`，`I0.2 = 1` |
+| 20 | 全流程无前端 JS 运行时错误 | 0 error（断线期网络噪声按设计排除） |
+| 17 | stub 日志与前端状态条同屏截图 | `gateway-stub-log-and-status.png` |
+
+原始记录：[`docs/screenshots/gateway-e2e-result.json`](docs/screenshots/gateway-e2e-result.json)；
+截图：[设置页连接成功](docs/screenshots/gateway-settings-connected.png) ·
+[断线回退](docs/screenshots/gateway-fallback.png) ·
+[重连成功](docs/screenshots/gateway-reconnect.png) ·
+[stub 日志 + 状态条同屏](docs/screenshots/gateway-stub-log-and-status.png)。
+
+**遗留 / 不做什么**：不做 Modbus 帧编解码、不做厂商协议、不下载梯形图到 PLC、不读 PLC 内部程序；
+生产环境 `/api/admin/*` 必须关闭。真实硬件联调需要另配厂商网关，本仓库只保证「网关接口这一层」的契约与回退行为。
+
+## 三、技术栈与零后端架构
 | 项 | 选型 |
 | --- | --- |
 | 构建 | Vite 5 + TypeScript 5（`strict`） |
@@ -504,6 +611,8 @@ npm run typecheck  # 仅类型检查（tsc --noEmit）
 npm run rules:check # 规则引擎自检 + 64×16 扫描性能采样
 npm run compat:check # 旧 JSON 兼容性断言（v1/v2/v3 → v4 迁移）
 npm run qa          # 无头浏览器端到端自检（需本机 Chromium）
+npm run gateway:stub # 本地网关 stub（零第三方依赖，默认 127.0.0.1:8080）
+npm run gateway:e2e  # 网关适配器链路端到端验收（自动起 stub + 静态服务 + 无头 Chrome）
 node scripts/compiler-check.mjs # 多 POU / FB 实例编译断言 + 编译与扫描性能采样
 node scripts/shadow-compare.mjs # VM 与旧解释引擎影子对拍（模板随机扫描）
 ```
@@ -576,9 +685,15 @@ server {
 > 全部截图来自本仓库当前版本的实际运行界面（阶段 2–7 完成后统一补拍；v2 指令集截图 2026-12-19 在 1440×900 与 390×844 视口实测）。v2 浏览器验收的原始记录见 [docs/v2-acceptance-report.json](docs/v2-acceptance-report.json)。
 >
 > v5（FBD / IL / 库）的 7 张截图与浏览器断言由 `node scripts/shots-multilang.mjs` 生成：先 `npm run build && npx vite preview --port 4177`，再跑脚本，输出 25 条 PASS/FAIL 与 `docs/screenshots/*.png`。
+>
+> 网关链路的 4 张截图与 21 条断言由 `node scripts/gateway-e2e.mjs` 自动生成（自带 stub + 静态服务 + 无头 Chrome），原始结果见 [docs/screenshots/gateway-e2e-result.json](docs/screenshots/gateway-e2e-result.json)。
 
 | 截图 | 场景 |
 | --- | --- |
+| [gateway-settings-connected.png](docs/screenshots/gateway-settings-connected.png) | 设置页填写网关地址 / 端口并连接成功：状态徽标「已连接」、顶栏「真实 PLC 网关 · 已连接」、测试结果区分「无响应 / 协议错误」 |
+| [gateway-fallback.png](docs/screenshots/gateway-fallback.png) | 停掉网关后自动回退：顶栏「已回退」、设置页回退横幅写明原因、Toast 提示，仿真继续运行 |
+| [gateway-reconnect.png](docs/screenshots/gateway-reconnect.png) | 网关重启后手动「重新连接」成功，I/O 继续可用 |
+| [gateway-stub-log-and-status.png](docs/screenshots/gateway-stub-log-and-status.png) | 同屏：左侧前端状态条，右侧 `gateway-stub` 日志（连接 / 读输入 / 写输出 / 断开 / 重启），下方为 19 条断言 |
 | [desktop-1366x768.png](docs/screenshots/desktop-1366x768.png) | 桌面四窗口全貌（1366×768） |
 | [address-iec-iq.png](docs/screenshots/address-iec-iq.png) | 默认地址约定：变量表 / 元件 / 仿真统一显示 I/Q/M，顶栏开关为 `地址 I/Q` |
 | [address-legacy-xy.png](docs/screenshots/address-legacy-xy.png) | 切换到 X/Y 约定：同一份工程显示 `X0` / `Y0`，数据不变 |
@@ -674,6 +789,7 @@ server {
 | [docs/feature-fault-blind-box.md](docs/feature-fault-blind-box.md) | 阶段 6：故障注入盲盒 + AI 排障教练（5 拍训练闭环、评分、复盘报告） |
 | [docs/feature-reverse-socratic-tutor.md](docs/feature-reverse-socratic-tutor.md) | 阶段 7：反向苏格拉底导师（AI 扮演学不懂的同学、知识点标签、盲区卡片） |
 | [docs/submission.md](docs/submission.md) | 大赛提交材料清单：赛道、主张、演示脚本、创新点、技术要点、截图、开发过程记录表 |
+| [docs/deployment.md](docs/deployment.md) | 部署指南：Nginx / Vercel / GitHub Pages、base 推导、环境变量与 AI Key 风险；§10 为**网关适配器链路验证**（stub 接口、地址映射、e2e、厂商协议边界） |
 | [docs/compat-report.md](docs/compat-report.md) | 旧数据兼容性报告：v1/v2 → v3 迁移、I/Q ↔ X/Y 映射断言 |
 | [docs/rules-report.md](docs/rules-report.md) | 规则自检与性能报告：16 条规则断言、地址等价性、64×16 扫描实测 |
 | [docs/compiler-and-instruction-set.md](docs/compiler-and-instruction-set.md) | IR / 指令集 / 扫描确定性契约设计，附 v1 + v2 指令实现进度、v3 多 POU / 功能块的调用约定、实例区与 `VAR_TEMP` 规则、诊断码（附录 A.1） |
