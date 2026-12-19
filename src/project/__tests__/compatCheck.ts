@@ -13,6 +13,7 @@ import type { LadderProject } from '../../types';
 import { PROJECT_SCHEMA_VERSION } from '../../types';
 import { importProjectText } from '../importProject';
 import { buildProjectFile } from '../schema';
+import { projectStore } from '../../store/projectStore';
 import { formatAddress } from '../../utils/address';
 
 interface CheckResult {
@@ -190,6 +191,16 @@ export function runCompatChecks(): { ok: boolean; log: string; report: string } 
     iec.ok && addresses(iec.project).join(',') === 'X0,X1,Y0' && iec.project.variables[3].address === 'M0',
     iec.ok ? `${addresses(iec.project).join(',')} / ${iec.project.variables.map((item) => item.address).join(',')}` : iec.error,
   );
+  if (iec.ok) {
+    // AI Diff / 撤销快照直接写 store 时同样要归一化（与导入共用同一规则）
+    projectStore.dispatch({ type: 'project/load', project: iec.project, source: 'local' });
+    const loaded = projectStore.getState().project;
+    check(
+      'I/Q 项目写入 store 后归一化（AI Diff 通道）',
+      addresses(loaded).join(',') === 'X0,X1,Y0' && loaded.variables[3].address === 'M0',
+      `${addresses(loaded).join(',')} / ${loaded.variables.map((item) => item.address).join(',')}`,
+    );
+  }
 
   // 4. 老并联组（无 parallelBranch）保持原样
   check(

@@ -101,6 +101,28 @@ function createEmptyRung(order: number): Rung {
   };
 }
 
+/**
+ * 统一入口地址：模板、导入、AI Diff、撤销快照可能带来 I0.0 写法，
+ * 写入 store 前统一落成规范 X0 / Q0.0→Y0 / M0.0→M0，避免规则误判「未定义地址」。
+ */
+function normalizeProjectAddresses(project: LadderProject): LadderProject {
+  const variables = project.variables.map((variable) => {
+    const check = normalizeAddress(variable.address);
+    if (!check.ok || check.normalized === variable.address) return variable;
+    return { ...variable, address: check.normalized, area: parseArea(check.normalized) ?? variable.area };
+  });
+  const rungs = project.rungs.map((rung) => ({
+    ...rung,
+    elements: rung.elements.map((element) => {
+      if (!element.address) return element;
+      const check = normalizeAddress(element.address);
+      if (!check.ok || check.normalized === element.address) return element;
+      return { ...element, address: check.normalized };
+    }),
+  }));
+  return { ...project, variables, rungs };
+}
+
 const DEFAULT_ADDRESS = DEFAULT_ELEMENT_ADDRESS;
 
 /** 地址对应的变量不存在时自动补一条，保证变量表与梯形图始终同源 */
@@ -144,7 +166,7 @@ export function projectReducer(state: ProjectState, action: ProjectAction): Proj
     case 'project/load':
       return {
         ...state,
-        project: action.project,
+        project: normalizeProjectAddresses(action.project),
         selectedRungId: action.project.rungs[0]?.id ?? null,
         dirty: false,
         source: action.source,
@@ -273,13 +295,18 @@ export function projectReducer(state: ProjectState, action: ProjectAction): Proj
     }
     case 'element/update': {
       const { project } = state;
+      const patch = { ...action.patch };
+      if (typeof patch.address === 'string') {
+        const check = normalizeAddress(patch.address);
+        if (check.ok) patch.address = check.normalized;
+      }
       const next = updateRung(project, action.rungId, (rung) => ({
         ...rung,
         elements: rung.elements.map((element) =>
-          element.id === action.elementId ? { ...element, ...action.patch } : element,
+          element.id === action.elementId ? { ...element, ...patch } : element,
         ),
       }));
-      const address = action.patch.address;
+      const address = patch.address;
       return {
         ...state,
         dirty: true,

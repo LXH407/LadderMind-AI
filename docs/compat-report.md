@@ -1,6 +1,6 @@
 # 旧数据兼容性报告
 
-生成时间：2026-12-19T03:53:10.324Z
+生成时间：2026-12-19T03:57:21.725Z
 
 | 断言 | 结果 | 证据 |
 | --- | --- | --- |
@@ -11,6 +11,7 @@
 | 导出升级为 v3 并写 addressConvention | PASS | file v3 / convention=iec / 地址 X0,X2,Y1,Y0 |
 | v1 扁平文件自动迁移 | PASS | migratedFrom=1，文件版本 v1 已自动迁移到 v3 |
 | I/Q 写法导入后落成规范地址 | PASS | X0,X1,Y0 / X0,X1,Y0,M0 |
+| I/Q 项目写入 store 后归一化（AI Diff 通道） | PASS | X0,X1,Y0 / X0,X1,Y0,M0 |
 | 旧并联组（无 parallelBranch）保持可渲染 | PASS | R1 第 3 元件 group=forward-reverse，parallelGroup=undefined |
 | 未知字段忽略 / 缺字段补默认 | PASS | 项目名 额外字段，梯级 1 |
 
