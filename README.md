@@ -20,12 +20,12 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 | --- | --- | --- |
 | 阶段 1 | 项目骨架、白色主题、桌面四窗口、手机五 Tab、示例模板、变量表、localStorage 持久化 | **已完成** |
 | 阶段 2 | 行式梯形图编辑器、MockPLCAdapter、离散扫描周期引擎、变量联动、被控对象动画、运行控制 | **已完成**：梯形图可编辑（元件库、检查器、上限校验），扫描引擎驱动四区联动 |
-| 阶段 3 | AI Copilot、快捷指令、演示模式、四类结构化卡片、Diff 预览与应用、7 条规则 | **已完成**：演示 / OpenAI 兼容 / 规则引擎三个 Provider，任何写入项目的改动都先走 Diff 预览 |
+| 阶段 3 | AI Copilot、快捷指令、演示模式、四类结构化卡片、Diff 预览与应用、10 条规则 | **已完成**：演示 / OpenAI 兼容 / 规则引擎三个 Provider，任何写入项目的改动都先走 Diff 预览 |
 | 阶段 4 | 配对码 + 二维码、MQTT over WebSocket 同步、手机远程控制、急停与操作审计日志 | **已完成**：MQTT / 同浏览器 BroadcastChannel / 本地演示三种传输，急停双记录审计 |
 | 阶段 5 | 适配器扩展、项目导入导出、设置页、部署与演示脚本 | **已完成**：模拟 PLC 可用；Modbus 网关与 Web Serial 为真实连接实现，连接失败自动回退模拟 PLC，顶栏显示三态与「已回退」原因；Service Worker 离线缓存未做（断网仍可整站演示，见第六节） |
 | 阶段 6 | 故障盲盒 + AI 排障教练 | **已完成**：seed 可复现的故障注入、规则式教练三轮追问、根因判定与复盘导出（设计见 [docs/feature-fault-blind-box.md](docs/feature-fault-blind-box.md)） |
 | 阶段 7 | 反向苏格拉底导师（AI 扮演学不懂的同学，让学习者讲给 AI 听） | **已完成**：Copilot「教 AI」模式内的角色对话、知识点盲区卡与盲区档案（设计见 [docs/feature-reverse-socratic-tutor.md](docs/feature-reverse-socratic-tutor.md)） |
-| 执行层（本轮） | IR 编译前端 + VM 执行层：双执行路径、影子对拍、引擎实验开关 | **已完成**：默认走编译产物 + VM，旧解释引擎保留为 `useVm:false` 回退与对拍基线；四模板 / 单步 / 复位 / 急停 / 盲盒 / 远程路径实测通过（见 [docs/vm-shadow-report.md](docs/vm-shadow-report.md)） |
+| 执行层（本轮） | IR 编译前端 + VM 执行层：双执行路径、影子对拍、引擎实验开关 | **已完成**：默认走编译产物 + VM，旧解释引擎保留为 `useVm:false` 回退与对拍基线；五模板 / 单步 / 复位 / 急停 / 盲盒 / 远程路径实测通过；v1 计数器 / 比较 / 运算 / 字区已落地（见 [docs/vm-shadow-report.md](docs/vm-shadow-report.md)） |
 | 阶段 8 | 扫描磁带（示波器式扫描回放：按扫描号回看 I/Q/M/T 波形与梯级导通） | 规划中（本期不实现，不在演示中承诺） |
 
 > 说明：标注「规划中」的功能**没有**在本仓库实现，README 与提交材料中不作可用性承诺。
@@ -51,13 +51,13 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 
 ### 3. AI Copilot
 
-对话式入口，支持四类结构化输出：代码卡（ST 代码）、诊断卡（问题原因与排查顺序）、预测卡（修改后的运行结果）、仿真解释卡（为什么 Y0 不亮）。三个 Provider 可选：**演示模式**（内置脚本，无需 Key）、**OpenAI 兼容**（自备 Key 与 endpoint，Key 只存本地）、**规则引擎**（把 7 条确定性规则的结果转成诊断卡）。所有会写入项目的 AI 结果必须先渲染 Diff、用户点「应用」才落库，应用后可单步撤销；无 Key / 请求失败 / 断网时自动降级为演示模式并显示「演示模式」徽标，不弹错误打断演示。
+对话式入口，支持四类结构化输出：代码卡（ST 代码）、诊断卡（问题原因与排查顺序）、预测卡（修改后的运行结果）、仿真解释卡（为什么 Y0 不亮）。三个 Provider 可选：**演示模式**（内置脚本，无需 Key）、**OpenAI 兼容**（自备 Key 与 endpoint，Key 只存本地）、**规则引擎**（把 10 条确定性规则的结果转成诊断卡）。所有会写入项目的 AI 结果必须先渲染 Diff、用户点「应用」才落库，应用后可单步撤销；无 Key / 请求失败 / 断网时自动降级为演示模式并显示「演示模式」徽标，不弹错误打断演示。
 
 Copilot 面板有三个模式：**问 AI**（对话 + 卡片 + Diff）、**教 AI**（反向苏格拉底导师）、**盲盒教练**（故障盲盒的排障追问，与仿真区浮动抽屉复用同一套教练卡）。
 
 ### 4. 规则引擎
 
-7 条确定性规则，纯函数、可单测、结果可一键修复（修复同样产出 Diff）：
+10 条确定性规则，纯函数、可单测、结果可一键修复（修复同样产出 Diff）：
 
 | 规则 | 检出问题 |
 | --- | --- |
@@ -68,6 +68,9 @@ Copilot 面板有三个模式：**问 AI**（对话 + 卡片 + Diff）、**教 A
 | `timer-not-reset` | TON 定时器的完成位/复位条件缺失 |
 | `type-mismatch` | 元件与变量类型不匹配 |
 | `dead-logic` | 恒不成立或被孤立的死逻辑 |
+| `counter-not-reset` | CTU / CTD / CTUD 没有 RESET 路径，计满后无法归零 |
+| `compare-type-mismatch` | 比较触点两侧类型族不一致（REAL vs 整数 / BOOL） |
+| `word-address-undeclared` | 字地址超出 MW 32 字、IW/QW 8 字容量，或未在变量表声明 |
 
 规则以注册表方式接入（`registerRule`），新增规则不需要改动主流程；单条规则抛异常不影响其它规则。
 
@@ -95,19 +98,23 @@ Copilot 的「教 AI」模式：AI 扮演一个学不懂的同学，让学习者
 | 输出 | `Y0` … `Y17` | `Q0.0` … `Q2.1` | `Q0.0`、`Q0`、`Y0` | 18 点 |
 | 中间变量 | `M0` … `M31` | `M0.0` … `M3.7` | `M0.0`、`M0`、`M0` | 32 点 |
 | 定时器 | `T0` … `T15` | `T0` … `T15` | `T0` | 16 点 |
-| 计数器 | `C0` … `C15` | `C0` … `C15` | `C0` | 16 点 |
+| 计数器 | `C0` … `C15` | `C0` … `C15` | `C0`、`C0.Q`、`C0.CV` | 16 点 |
+| 输入字 | `IW0` … `IW7` | `IW0` … `IW7` | `IW0` | 8 字（只读） |
+| 输出字 | `QW0` … `QW7` | `QW0` … `QW7` | `QW0` | 8 字 |
+| 中间字 | `MW0` … `MW31` | `MW0` … `MW31` | `MW0` | 32 字 |
 
 - **位号规则**：`I/Q/M` 采用「字节.位」，规范序号 = 字节 × 8 + 位号（`I0.2` ↔ `X2`、`I1.0` ↔ `X8`）；省略位号按 `.0` 处理（`I0` = `I0.0`）。位号只能是 0–7。
 - **双向映射**：`X0 ↔ I0.0`、`Y0 ↔ Q0.0`、`M0 ↔ M0.0`、`T0 ↔ T0`；输入框同时接受两套写法，失焦 / 回车即归一化并提示将被保存的规范地址；非法地址给出中文错误（如「I/Q/M 的位号只能是 0–7」）。
 - **显示一致性**：变量表、梯级元件标签、仿真 I/O、定时器、诊断卡、Diff 预览、审计日志、手机远程端与 AI 回复都走同一个格式化函数；地址开关只影响显示，不改工程数据，设置保存在 `localStorage: laddermind:address-convention:v1`。
 - **ST / AI 文本**：代码卡与 ST 生成统一输出 `I/Q/M/T`；AI 返回的旧 X/Y 文本仍可解析，Diff 应用时归一化后落库。
 - **规则等价**：双线圈、未定义地址、重复地址、类型不匹配、缺互锁等规则在 X/Y 与 I/Q 写法下判定结果一致，由 `npm run rules:check` 断言证明。
+- **字区（v1）**：`MW/IW/QW` 是独立字区（不复用位区字节），MW 32 字、IW/QW 各 8 字；`IW` 只读（写入报 E3014），`MW/QW` 可写。`C0.Q` 读完成位、`C0.CV` 读当前值（只读）；字地址只能出现在比较触点 / 运算块中，直接当触点报 E9002。
 
-**容量与性能**：可编辑上限为 **64 梯级 × 24 元件（单梯级 12 个并联组）**，支持多组并联与「并联中再串联」（如 `(I0.0 · I0.1) ∥ I0.2`），嵌套并联不支持并在检查器给出明确提示。实测 64 梯级 × 16 元件：
+**容量与性能**：可编辑上限为 **64 梯级 × 24 元件（单梯级 12 个并联组）**，支持多组并联与「并联中再串联」（如 `(I0.0 · I0.1) ∥ I0.2`），嵌套并联不支持并在检查器给出明确提示。实测 64 梯级 × 12 元件（8 触点 + 比较触点 + 运算块 + 输出，每 4 条再加一个 CTU）：
 
-| 指标 | 实测（30 次采样） | 预算 |
+| 指标 | 实测（200 次采样） | 预算 |
 | --- | --- | --- |
-| 单次扫描引擎（VM 路径：读输入 → 执行 IR → 写输出 → 定时器） | avg **0.371ms** / p95 **0.679ms** / max **0.843ms**（旧解释引擎 avg 0.20ms 量级，仅作对拍基线） | < 8ms |
+| 单次扫描引擎（VM 路径：读输入 → 执行 IR → 写输出 → 定时器 / 计数器 / 字区） | avg **0.211ms** / p95 **0.286ms** / max **0.526ms**（旧解释引擎 avg 0.235ms，仅作对拍基线） | < 8ms |
 | 规则全量检查（300ms 防抖） | avg **0.93ms** / p95 **1.35ms** / max **1.41ms** | < 20ms |
 | 首屏 JS（gzip） | 约 140KB | < 260KB |
 
@@ -137,6 +144,24 @@ Copilot 的「教 AI」模式：AI 扮演一个学不懂的同学，让学习者
 | Q 输出 | **上一扫描末**提交的映像 | 本扫描写映像 | 扫描末整体提交 |
 | M 中间位 | 单映像（本扫描当前值） | 立即生效 | 下一条指令即可见 |
 | T 定时器 | 实例槽字段 | `TON` 更新实例 | 指令执行后立即可见，跨扫描保持 |
+| C 计数器 | 实例槽字段（CV/Q/边沿电平） | `CTU/CTD/CTUD` 更新实例 | 指令执行后立即可见，跨扫描保持 |
+| MW 中间字 | 单映像（本扫描当前值） | 立即生效 | 下一条指令即可见 |
+| IW / QW 字区 | IW 扫描头锁存、QW 上一扫描末映像 | IW 禁止（E3014）、QW 扫描末提交 | 与 I/Q 位区一致 |
+
+**指令集（v1 已实现）**：
+
+| 梯形图元件 | 生成的 IR | 语义要点 |
+| --- | --- | --- |
+| `NO` / `NC` | `LOAD_BIT` / `NOT` | 位触点；`I/Q/M` 与 `T0.Q` / `C0.Q` 实例完成位 |
+| `COIL` / `SET` / `RESET` | `STORE_BIT` / `SET_BIT` / `RST_BIT` | Q 扫描末提交、M 单映像 |
+| `TON` | `TON` / `TIMER_Q` / `TIMER_ET` | 实例槽按 `T` 地址唯一绑定，重复绑定 E2007 |
+| `CTU` / `CTD` / `CTUD` | `CTU` / `CTD` / `CTUD`、`CNT_Q`、`CNT_CV` | 上升沿计数、复位优先、CV 饱和 / 到 0、同址多实例 E2010 |
+| `CMP`（`== <> > >= < <=`） | `EQ / NE / GT / GE / LT / LE` | 两侧字地址 / 常数 / `C0.CV`，结果为 BOOL 可串在梯级 |
+| `ADD / SUB / MUL / DIV` | `ADD / SUB / MUL / DIV` | `dst := a op b`，母线导通时执行；INT / DINT / REAL 分派，除零 R1001、溢出 R1002 |
+| `MOV` | `MOV` | `dst := a`，目标必须是可写字地址 |
+| 控制流 | `JMP` / `JMPC` / `LABEL` / `AND` / `OR` | 并联组与母线段求值 |
+
+**诊断码（v1 新增）**：`E2010` 计数器同址多实例、`E3014` 字操作数非法 / 越界 / 只读、`E3016` 计数器预设越界、`E3020` 常量除零、`E3021` 常量溢出、`E3022` 计数器复位输入非法、`W3011` 比较类型不一致、`W3012` 常数比较、`W2010` 字地址未声明；运行期 `R1001` 除零、`R1002` 整数溢出、`R1005` 预设越界。
 
 - **M 区语义修正**：旧引擎把 M 也做了双缓冲（同一扫描内"先写 M、后读 M"读到旧值），本轮按工业惯例改为单映像；这是有意的语义修正，逐条判定见对拍报告。
 - **定时器实例化**：状态按编译期分配的实例槽存放，同一 `T` 地址被两个 `TON` 绑定时编译报 **E2007**，运行期不会互相覆盖。
@@ -145,13 +170,13 @@ Copilot 的「教 AI」模式：AI 扮演一个学不懂的同学，让学习者
 
 | 项 | 结果 |
 | --- | --- |
-| 模板随机对拍 | 4 个模板 × 220 扫描（固定种子）；VM 与「旧引擎 + M 单映像」参照**零偏差** |
-| 与旧引擎的差异 | 仅 conveyor（Y=99 / rungStates=99 / elementStates=198）与 traffic-light（Y=1 / rungStates=1 / elementStates=2），全部归类为 M 单映像修正 |
+| 模板随机对拍 | 5 个模板 × 220 扫描（固定种子）；VM 与「旧引擎 + M 单映像」参照**零偏差** |
+| 与旧引擎的差异 | 全部归类为 M 单映像修正（conveyor / traffic-light / box-counting） |
 | 行为对拍 | 单步 / 复位 / 暂停继续 / 急停锁存在两条路径上完全一致；急停不被 RUN/STEP/RESET 解除 |
-| VM 单次扫描（64 梯级 × 16 元件，2240 条 IR） | avg **0.225ms** / p95 **0.347ms** / max **0.494ms**（预算 ≤ 8ms） |
+| VM 单次扫描（64 梯级含计数器 / 比较 / 运算） | avg **0.211ms** / p95 **0.286ms** / max **0.526ms**（预算 ≤ 8ms） |
 | 可复现性 | 同一模板两次编译指纹一致，两次 100 扫描终态一致 |
 
-完整差异清单与每条判定见 [docs/vm-shadow-report.md](docs/vm-shadow-report.md)。**能力边界**：本阶段只执行已产出的位逻辑 / 定时器 / 控制流指令，计数器、比较、算术与字区在 P2 实现。
+完整差异清单与每条判定见 [docs/vm-shadow-report.md](docs/vm-shadow-report.md)。**能力边界**：v1 已实现位逻辑、TON、计数器（CTU / CTD / CTUD）、比较、整数 / 实数算术、MOV、字区与控制流；PID、运动控制、通讯与数组 / 结构体仍未实现（见 `docs/compiler-and-instruction-set.md` 的「已实现 / 未实现」表）。
 
 ## 三、技术栈与零后端架构
 
@@ -259,14 +284,17 @@ server {
 
 ## 七、示例场景
 
-`src/templates/` 内置 4 个模板，覆盖演示与教学所需的正常/异常对照：
+`src/templates/` 内置 5 个模板，覆盖演示与教学所需的正常/异常对照：
 
 | 模板 | 规模 | 用途 |
 | --- | --- | --- |
 | 电机正反转互锁（默认） | 10 梯级 / 14 变量 | 正反转互锁 + 启动自锁并联支路 + 停止 / 热继电器常闭 + TON 延时指示；3 分钟演示主场景 |
 | 传送带延时停止 | 11 梯级 / 13 变量 | 启动 SET 锁存、停止 TON 延时 5s、物料检测、故障锁存与人工复位 |
 | 交通灯循环 | 13 梯级 / 14 变量 | 红 8s → 绿 6s → 黄 2s 定时器链、相位标志 M、行人请求锁存 |
+| 装箱计数与满箱报警 | 12 梯级 / 11 变量 | I0.0 脉冲 → CTU C0 预设 10 → Q0.0 报警 1.5s → 自复位归零；MW0（ADD）累计总件数；`MW0 >= 20` 比较触点 → Q0.1 |
 | 错误示例：缺少互锁 / 双线圈 | 4 梯级 / 5 变量 | 故意埋入双线圈与缺互锁，用于演示规则检出、Diff 预览与一键修复 |
+
+交通灯仍保留 TON 定时器链而不是改用计数器：相位由**持续时间**决定（红 8s / 绿 6s / 黄 2s），计数器更适合由事件（脉冲个数）驱动的场景；强行用计数器分相位会引入额外时钟源与扫描周期耦合，不利于教学时讲清「时间」与「事件」两类工艺量。装箱模板专门演示计数器 / 比较 / 运算路径。
 
 模板地址同样按 I/Q/M 显示（默认 `I0.0`、`Q0.0`、`M0.0`、`T0`），切换到 X/Y 后显示 `X0`、`Y0`、`M0`、`T0`。
 
@@ -289,6 +317,18 @@ server {
 | [mobile-ladder-edit.png](docs/screenshots/mobile-ladder-edit.png) | 手机端梯形图编辑（与桌面共用同一份项目数据） |
 | [mobile-remote-390x844.png](docs/screenshots/mobile-remote-390x844.png) | 手机远程端：连接状态、配对码入口、控制按钮与操作日志 |
 | [mobile-long-rung.png](docs/screenshots/mobile-long-rung.png) | 手机端 16 元件长梯级：梯级内部横向滚动，页面无横向溢出 |
+| [v1-box-counting-running.png](docs/screenshots/v1-box-counting-running.png) | 装箱计数模板运行：C0 计到 10、C0.Q 置位、Q0.0 满箱报警 |
+| [v1-counter-table-c.png](docs/screenshots/v1-counter-table-c.png) | 变量表「C 计数」筛选：C0（COUNTER，CV=10）与 C0.Q（BOOL，Q=1）实时值 |
+| [v1-word-table.png](docs/screenshots/v1-word-table.png) | 变量表「字区」筛选：MW0（DINT）累计 20 件 |
+| [v1-counter-inspector.png](docs/screenshots/v1-counter-inspector.png) | 计数器属性面板：预设值 / 复位输入 / 运行时 CV·PV·Q |
+| [v1-compare-inspector.png](docs/screenshots/v1-compare-inspector.png) | 比较触点属性面板：`MW0 >= 20` |
+| [v1-math-inspector.png](docs/screenshots/v1-math-inspector.png) | 运算块属性面板：`MW0 := MW0 + 10` |
+| [v1-st-code-card-detail.png](docs/screenshots/v1-st-code-card-detail.png) | 代码卡 ST：`CTU(C0, CU := I0.0, RESET := M0.1, PV := 10);` |
+| [v1-st-code-card-detail-math.png](docs/screenshots/v1-st-code-card-detail-math.png) | 代码卡 ST：`MW0 := MW0 + 10;` 与 `IF NOT C0.Q AND M0.1 THEN` |
+| [v1-st-code-card-detail-bottom.png](docs/screenshots/v1-st-code-card-detail-bottom.png) | 代码卡 ST：`IF MW0 >= 20 THEN` 比较触点 |
+| [v1-mobile-counter-edit.png](docs/screenshots/v1-mobile-counter-edit.png) | 手机端计数器编辑：预设值 / 地址输入 44px、无横向溢出 |
+| [v1-mobile-compare-edit.png](docs/screenshots/v1-mobile-compare-edit.png) | 手机端比较触点编辑 |
+| [v1-mobile-math-edit.png](docs/screenshots/v1-mobile-math-edit.png) | 手机端运算块编辑 |
 | [mobile-remote-connected.png](docs/screenshots/mobile-remote-connected.png) | 手机端完成配对后的远程 HMI（变量监控 + 运行控制 + 急停） |
 | [mobile-variables-390x844.png](docs/screenshots/mobile-variables-390x844.png) | 手机变量监控：变量表滚动与状态标签 |
 | [copilot-demo-mode.png](docs/screenshots/copilot-demo-mode.png) | Copilot 演示模式：无需 Key 的结构化卡片输出 |

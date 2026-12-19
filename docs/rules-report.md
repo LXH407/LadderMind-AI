@@ -2,9 +2,9 @@
 
 > 本文件由 `npm run rules:check`（`scripts/rules-check.mjs`）自动生成，数据来自当前模板与内置规则，禁止手工修改数据表。
 
-- 生成时间：2026-12-19T04:23:32.705Z
-- 内置规则：7 条
-- 回归模板：电机正反转互锁、传送带延时停止、交通灯循环、错误示例：缺少互锁 / 双线圈
+- 生成时间：2026-12-19T05:09:20.998Z
+- 内置规则：10 条
+- 回归模板：电机正反转互锁、传送带延时停止、交通灯循环、装箱计数与满箱报警、错误示例：缺少互锁 / 双线圈
 - 断言：21 / 21 通过
 
 ## 1. 规则清单
@@ -18,18 +18,24 @@
 | timer-not-reset | 定时器未复位 | warning | 否 | TON 的使能条件恒为真或完成位没有任何下游引用时，计时到达后不会复位，下一周期无法重新开始计时，延时逻辑会「卡死」。 |
 | type-mismatch | 类型不匹配 | error | 否 | 元件用法与变量类型不一致：普通线圈写输入 / 定时器地址、TON 使用非 T 区地址等，仿真与真实 PLC 都会报错或产生不可预期行为。 |
 | dead-logic | 死逻辑 | warning | 否 | 梯级条件恒为假或没有输出元件，导致该段逻辑永远不会执行；常见于同一地址的常开与常闭触点误串联。 |
+| counter-not-reset | 计数器未复位 | warning | 否 | CTU / CTD / CTUD 没有配置复位输入，或复位输入没有任何写入元件驱动时，计数到达预设值后不会归零，完成位会一直保持，循环计数失效。 |
+| compare-type-mismatch | 比较操作数类型不匹配 | warning | 否 | 比较触点两侧类型族不一致（REAL 与整数、BOOL 与数值）时，运行期会发生隐式转换，比较结果可能与工艺预期不符。 |
+| word-address-undeclared | 字地址越界 / 未声明 | warning | 否 | 比较触点 / 运算块引用的字地址超出 MW 32 字、IW/QW 8 字容量，或没有在变量表声明，变量表与远程端将无法读到该值。 |
 
 ## 2. 模板检出矩阵
 
-| ruleId | 电机正反转互锁 | 传送带延时停止 | 交通灯循环 | 错误示例：缺少互锁 / 双线圈 |
-| --- | --- | --- | --- | --- |
-| double-coil | 0 | 0 | 0 | 1 |
-| missing-interlock | 0 | 0 | 0 | 1 |
-| undefined-address | 0 | 0 | 0 | 0 |
-| duplicate-address | 0 | 0 | 0 | 0 |
-| timer-not-reset | 0 | 0 | 0 | 1 |
-| type-mismatch | 0 | 0 | 0 | 0 |
-| dead-logic | 0 | 0 | 0 | 0 |
+| ruleId | 电机正反转互锁 | 传送带延时停止 | 交通灯循环 | 装箱计数与满箱报警 | 错误示例：缺少互锁 / 双线圈 |
+| --- | --- | --- | --- | --- | --- |
+| double-coil | 0 | 0 | 0 | 0 | 1 |
+| missing-interlock | 0 | 0 | 0 | 0 | 1 |
+| undefined-address | 0 | 0 | 0 | 0 | 0 |
+| duplicate-address | 0 | 0 | 0 | 0 | 0 |
+| timer-not-reset | 0 | 0 | 0 | 0 | 1 |
+| type-mismatch | 0 | 0 | 0 | 0 | 0 |
+| dead-logic | 0 | 0 | 0 | 0 | 0 |
+| counter-not-reset | 0 | 0 | 0 | 0 | 0 |
+| compare-type-mismatch | 0 | 0 | 0 | 0 | 0 |
+| word-address-undeclared | 0 | 0 | 0 | 0 | 0 |
 
 ## 3. 错误示例（broken-interlock）实际检出
 
@@ -45,6 +51,9 @@
 - `duplicate-address`（重复地址）：错误示例不含此类缺陷，检出证据见第 5 节夹具。
 - `type-mismatch`（类型不匹配）：错误示例不含此类缺陷，检出证据见第 5 节夹具。
 - `dead-logic`（死逻辑）：错误示例不含此类缺陷，检出证据见第 5 节夹具。
+- `counter-not-reset`（计数器未复位）：错误示例不含此类缺陷，检出证据见第 5 节夹具。
+- `compare-type-mismatch`（比较操作数类型不匹配）：错误示例不含此类缺陷，检出证据见第 5 节夹具。
+- `word-address-undeclared`（字地址越界 / 未声明）：错误示例不含此类缺陷，检出证据见第 5 节夹具。
 
 ## 4. 修复器验证（应用补丁后重跑规则）
 
@@ -75,13 +84,16 @@
 | timer-not-reset | 夹具 fixture-timer | 1 | 梯级 1 / T0 | T0 无使能条件 |
 | type-mismatch | 夹具 fixture-type | 3 | 梯级 1 / X0；梯级 2 / T0；梯级 3 / Y0 | 对输入 X0 做线圈写入 |
 | dead-logic | 夹具 fixture-dead | 2 | 梯级 1 / X0；梯级 2 / - | 梯级 1 条件恒为假 |
+| counter-not-reset | 夹具 fixture-counter-no-reset | 1 | 梯级 1 / C0 | C0 未配置复位输入 |
+| compare-type-mismatch | 夹具 fixture-compare-type | 1 | 梯级 1 / MW0/MW1 | 比较 MW0 >= MW1 类型不一致 |
+| word-address-undeclared | 夹具 fixture-word-undeclared | 1 | 梯级 1 / MW9 | MW9 未在变量表声明 |
 
 ## 7. 性能
 
 | 规模 | 元件总数 | 采样次数 | min | avg | p95 | max | 预算 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 规则检查 64 梯级 × 16 元件 | 1024 | 30 | 0.74ms | 1.22ms | 2.99ms | 3.50ms | < 20ms |
-| 扫描引擎 64 梯级 × 16 元件 | 1024 | 30 | 0.229ms | 0.357ms | 0.647ms | 0.793ms | < 8ms |
+| 规则检查 64 梯级 × 16 元件 | 1024 | 30 | 0.76ms | 1.05ms | 1.48ms | 1.73ms | < 20ms |
+| 扫描引擎 64 梯级 × 16 元件 | 1024 | 30 | 0.292ms | 0.435ms | 0.683ms | 0.735ms | < 8ms |
 
 > 地址约定：内部统一保存规范地址 X/Y/M/T/C，界面默认按 I/Q/M 显示（X0 ↔ I0.0、Y0 ↔ Q0.0、M0 ↔ M0.0、T0 ↔ T0），可切换到 X/Y 显示；两种写法共用同一套规则判定。
 
@@ -89,13 +101,13 @@
 
 | 断言 | 结果 | 说明 |
 | --- | --- | --- |
-| 规则注册完整 | PASS | 注册 7 条 / 内置 7 条 |
+| 规则注册完整 | PASS | 注册 10 条 / 内置 10 条 |
 | 错误示例检出双线圈冲突 | PASS | double-coil 1 条 |
 | 错误示例检出缺少互锁 | PASS | missing-interlock 1 条 |
 | 正转示例不误报缺少互锁 | PASS | missing-interlock 0 条 |
-| 四类模板无未定义地址误报 | PASS | 4 / 4 模板 undefined-address = 0 |
+| 五类模板无未定义地址误报 | PASS | 5 / 5 模板 undefined-address = 0 |
 | 默认模板零问题 | PASS | motor-forward-reverse 共 0 条 |
-| 七条规则均可检出 | PASS | 7 / 7 规则在模板或夹具上检出 |
+| 十条规则均可检出 | PASS | 10 / 10 规则在模板或夹具上检出 |
 | 错误示例：double-coil 修复后问题消失 | PASS | 修复前 1 条 → 修复后 0 条 |
 | 错误示例：double-coil 修复器幂等 | PASS | 二次修复返回 undefined |
 | 错误示例：missing-interlock 修复后问题消失 | PASS | 修复前 1 条 → 修复后 0 条 |
@@ -105,11 +117,11 @@
 | 未定义地址修复补全变量 | PASS | Y5 → BOOL / Y |
 | 地址映射 X0↔I0.0 / Y0↔Q0.0 / M0↔M0.0 / T0↔T0 | PASS | X0↔I0.0 / X9↔I1.1 / Y0↔Q0.0 / Y12↔Q1.4 / M0↔M0.0 / M9↔M1.1 / T0↔T0 |
 | 输入框同时接受 X0 与 I0.0 并归一化 | PASS | X0 → 规范 X0 / 显示 I0.0；I0.2 → 规范 X2 / 显示 I0.2 |
-| 非法地址给出明确中文错误 | PASS | I/Q/M 的位号只能是 0–7，例如 I0.0；收到「I0.8」；地址超出范围：I 区仅 I0.0 ~ I2.1（共 18 点）；地址格式应为 I0.0 / Q0.0 / M0.0 / T0（也兼容 X0 / Y0 / M0）；地址不能为空 |
+| 非法地址给出明确中文错误 | PASS | I/Q/M 的位号只能是 0–7，例如 I0.0；收到「I0.8」；地址超出范围：I 区仅 I0.0 ~ I2.1（共 18 点）；地址格式应为 I0.0 / Q0.0 / M0.0 / T0 / C0 / MW0（也兼容 X0 / Y0 / M0）；地址不能为空 |
 | I/Q 与 X/Y 写法规则判定一致 | PASS | 规范地址序列一致=true；问题签名一致=true（0 条） |
 | 并联中再串联 (A·B) ∥ C 求值正确 | PASS | A·B 成立 → 输出=true；A 单独不成立 → 不输出=false；C 单独成立 → 输出=true；两条支路都成立 → 输出=true |
-| 性能 64 梯级 × 16 元件 < 20ms | PASS | avg 1.22ms / p95 2.99ms / max 3.50ms |
-| 扫描性能 64 梯级 × 16 元件单次 < 8ms | PASS | avg 0.357ms / p95 0.647ms / max 0.793ms |
+| 性能 64 梯级 × 16 元件 < 20ms | PASS | avg 1.05ms / p95 1.48ms / max 1.73ms |
+| 扫描性能 64 梯级 × 16 元件单次 < 8ms | PASS | avg 0.435ms / p95 0.683ms / max 0.735ms |
 
 ## 9. 构建验证
 

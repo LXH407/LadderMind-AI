@@ -1,6 +1,6 @@
 # VM 影子对拍报告
 
-> 生成时间：2026-12-19T04:24:08.087Z　命令：`node scripts/shadow-compare.mjs`（esbuild 打包后在 Node 运行，与浏览器同一份引擎代码）
+> 生成时间：2026-12-19T05:09:21.162Z　命令：`node scripts/shadow-compare.mjs`（esbuild 打包后在 Node 运行，与浏览器同一份引擎代码）
 
 ## 1. 判定口径
 
@@ -16,8 +16,9 @@
 | motor-forward-reverse | 220 | 20261219 | 通过（VM 执行） | 0 条 | 0 条 |
 | conveyor-delay-stop | 220 | 20269138 | 通过（VM 执行） | Y=99 / elementStates=198 / rungStates=99 | 0 条 |
 | traffic-light | 220 | 20277057 | 通过（VM 执行） | Y=1 / elementStates=2 / rungStates=1 | 0 条 |
-| broken-interlock | 220 | 20284976 | 不通过 E2008/E2009（回退旧引擎，仿真可用） | 0 条 | 0 条 |
-| **合计** | **880** | - | - | **400** | **0** |
+| box-counting | 220 | 20284976 | 通过（VM 执行） | C=1 / M=5 / T=32 / W-MW=1 / Y=2 / elementStates=39 / rungStates=15 | 0 条 |
+| broken-interlock | 220 | 20292895 | 不通过 E2008/E2009（回退旧引擎，仿真可用） | 0 条 | 0 条 |
+| **合计** | **1100** | - | - | **495** | **0** |
 
 ## 3. 差异逐条判定
 
@@ -30,6 +31,13 @@
 | traffic-light | Y | Y3 | 6 | 1 | 旧引擎的错（M 双缓冲）（M-01：VM 与"M 单映像"参照零偏差，差异全部来自旧引擎的 M 双缓冲） |
 | traffic-light | rungStates | traffic-light-r12 | 6 | 1 | 旧引擎的错（M 双缓冲）（M-01：VM 与"M 单映像"参照零偏差，差异全部来自旧引擎的 M 双缓冲） |
 | traffic-light | elementStates | traffic-light-r12-e1、traffic-light-r12-e2 | 6 | 2 | 旧引擎的错（M 双缓冲）（M-01：VM 与"M 单映像"参照零偏差，差异全部来自旧引擎的 M 双缓冲） |
+| box-counting | Y | Y0 | 194 | 2 | 旧引擎的错（M 双缓冲）（M-01：VM 与"M 单映像"参照零偏差，差异全部来自旧引擎的 M 双缓冲） |
+| box-counting | M | M2、M0、M1 | 194 | 5 | 旧引擎的错（M 双缓冲）（M-01：VM 与"M 单映像"参照零偏差，差异全部来自旧引擎的 M 双缓冲） |
+| box-counting | T | T0 | 194 | 32 | 需排查：疑似 VM 缺陷（定时器 / 计数器 / 字区语义，不允许出现差异） |
+| box-counting | W-MW | MW0 | 194 | 1 | 需排查：疑似 VM 缺陷（定时器 / 计数器 / 字区语义，不允许出现差异） |
+| box-counting | rungStates | box-counting-r5、box-counting-r6、box-counting-r10、box-counting-r11 | 194 | 15 | 旧引擎的错（M 双缓冲）（M-01：VM 与"M 单映像"参照零偏差，差异全部来自旧引擎的 M 双缓冲） |
+| box-counting | elementStates | box-counting-r5-e1、box-counting-r5-e3、box-counting-r6-e1、box-counting-r10-e1 | 194 | 39 | 旧引擎的错（M 双缓冲）（M-01：VM 与"M 单映像"参照零偏差，差异全部来自旧引擎的 M 双缓冲） |
+| box-counting | C | C0 | 209 | 1 | 需排查：疑似 VM 缺陷（定时器 / 计数器 / 字区语义，不允许出现差异） |
 | broken-interlock | - | 编译不通过（E2008/E2009） | - | 0 | 按设计回退旧引擎，VM 未执行，仿真继续可用（相对旧引擎零差异） |
 
 ### 差异样例（VM vs 旧引擎）
@@ -52,6 +60,26 @@
 | 6 | rungStates | traffic-light-r12 | TRUE | FALSE |
 | 6 | elementStates | traffic-light-r12-e1 | TRUE | FALSE |
 | 6 | elementStates | traffic-light-r12-e2 | TRUE | FALSE |
+| 194 | Y | Y0 | TRUE | FALSE |
+| 209 | Y | Y0 | FALSE | TRUE |
+| 194 | M | M2 | FALSE | TRUE |
+| 208 | M | M0 | FALSE | TRUE |
+| 208 | M | M1 | TRUE | FALSE |
+| 209 | M | M1 | FALSE | TRUE |
+| 194 | T | T0 | 100ms/Q=0 | 0ms/Q=0 |
+| 194 | T | T0 | 100 | 0 |
+| 195 | T | T0 | 200ms/Q=0 | 100ms/Q=0 |
+| 195 | T | T0 | 200 | 100 |
+| 194 | W-MW | MW0 | 10 | 0 |
+| 194 | rungStates | box-counting-r5 | TRUE | FALSE |
+| 194 | rungStates | box-counting-r6 | TRUE | FALSE |
+| 194 | rungStates | box-counting-r10 | TRUE | FALSE |
+| 194 | rungStates | box-counting-r11 | TRUE | FALSE |
+| 194 | elementStates | box-counting-r5-e1 | TRUE | FALSE |
+| 194 | elementStates | box-counting-r5-e3 | TRUE | FALSE |
+| 194 | elementStates | box-counting-r6-e1 | TRUE | FALSE |
+| 194 | elementStates | box-counting-r10-e1 | TRUE | FALSE |
+| 209 | C | C0 | 0/10/Q=0 | 10/10/Q=1 |
 
 ## 4. 结论条目与依据
 
@@ -93,8 +121,11 @@
 | Q 区双缓冲：同时按下两路按钮时两输出同亮一拍 | 3 | 0 | VM 符合目标语义 | VM vs 旧引擎：0 条；VM vs 旧引擎+M单映像：0 条；与旧引擎无差异 |
 | I 区扫描头锁存：同一扫描内一次输入的两种逻辑互补 | 6 | 0 | VM 符合目标语义 | VM vs 旧引擎：0 条；VM vs 旧引擎+M单映像：0 条；与旧引擎无差异 |
 | 手机远程强制 I 点：下一扫描进入 VM 输入映像 | 1 | 0 | VM 符合目标语义 | VM vs 旧引擎：0 条；VM vs 旧引擎+M单映像：0 条；与旧引擎无差异 |
+| CTU 计数：上升沿加一 / C0.Q / C0.CV / 比较触点 | 8 | 0 | VM 符合目标语义 | VM vs 旧引擎：0 条；VM vs 旧引擎+M单映像：0 条；与旧引擎无差异 |
+| 比较触点 + ADD 运算块 + 字变量单映像 | 3 | 0 | VM 符合目标语义 | VM vs 旧引擎：0 条；VM vs 旧引擎+M单映像：0 条；与旧引擎无差异 |
 | 定时器实例隔离：T0 / T1 各自计时互不覆盖 | 35 | 0 | VM 符合目标语义 | VM vs 旧引擎：0 条；VM vs 旧引擎+M单映像：0 条；与旧引擎无差异 |
 | 同一 T 地址被两个 TON 绑定 → E2007，VM 拒绝执行 | 0 | 0 | 编译期拦截，运行期不会互相覆盖 | 诊断：E2007；ir=null；程序=null |
+| 同一 C 地址被两个计数器绑定 → E2010，VM 拒绝执行 | 0 | 0 | 编译期拦截，运行期不会互相覆盖 | 诊断：E2010；ir=null；程序=null |
 
 ## 6. 单步 / 复位 / 暂停 / 急停
 
@@ -109,20 +140,21 @@
 
 | 场景 | 扫描 | 差异 | 判定 | 证据 |
 | --- | --- | --- | --- | --- |
-| motor-forward-reverse 可复现性（两次编译 + 两次 100 扫描） | 100 | 0 | 指纹与轨迹完全一致 | 指纹 fnv1a32:90adfd13（两次一致）；产物可执行；终态扫描 100/100 |
-| conveyor-delay-stop 可复现性（两次编译 + 两次 100 扫描） | 100 | 0 | 指纹与轨迹完全一致 | 指纹 fnv1a32:8447c383（两次一致）；产物可执行；终态扫描 100/100 |
-| traffic-light 可复现性（两次编译 + 两次 100 扫描） | 100 | 0 | 指纹与轨迹完全一致 | 指纹 fnv1a32:8fe58778（两次一致）；产物可执行；终态扫描 100/100 |
-| broken-interlock 可复现性（两次编译 + 两次 100 扫描） | 100 | 0 | 指纹与轨迹完全一致 | 指纹 fnv1a32:07b07c2f（两次一致）；编译不通过（仅比对诊断指纹，运行走回退）；终态扫描 100/100 |
+| motor-forward-reverse 可复现性（两次编译 + 两次 100 扫描） | 100 | 0 | 指纹与轨迹完全一致 | 指纹 fnv1a32:6f32096e（两次一致）；产物可执行；终态扫描 100/100 |
+| conveyor-delay-stop 可复现性（两次编译 + 两次 100 扫描） | 100 | 0 | 指纹与轨迹完全一致 | 指纹 fnv1a32:df401c01（两次一致）；产物可执行；终态扫描 100/100 |
+| traffic-light 可复现性（两次编译 + 两次 100 扫描） | 100 | 0 | 指纹与轨迹完全一致 | 指纹 fnv1a32:57ad628a（两次一致）；产物可执行；终态扫描 100/100 |
+| box-counting 可复现性（两次编译 + 两次 100 扫描） | 100 | 0 | 指纹与轨迹完全一致 | 指纹 fnv1a32:b9b346d4（两次一致）；产物可执行；终态扫描 100/100 |
+| broken-interlock 可复现性（两次编译 + 两次 100 扫描） | 100 | 0 | 指纹与轨迹完全一致 | 指纹 fnv1a32:15e355ee（两次一致）；编译不通过（仅比对诊断指纹，运行走回退）；终态扫描 100/100 |
 
 ## 8. 性能
 
 | 引擎 | avg | p95 | max | min | 样本 |
 | --- | --- | --- | --- | --- | --- |
-| VM | 0.228 ms | 0.295 ms | 1.115 ms | 0.182 ms | 200 |
-| 旧引擎 | 0.207 ms | 0.363 ms | 0.563 ms | 0.178 ms | 200 |
+| VM | 0.211 ms | 0.286 ms | 0.526 ms | 0.175 ms | 200 |
+| 旧引擎 | 0.235 ms | 0.367 ms | 0.590 ms | 0.196 ms | 200 |
 
-- 夹具：64 梯级 × 16 元件（2240 条 IR 指令）；编译一次 22.91 ms（编译产物按项目引用缓存，扫描期不重编译），指纹 `fnv1a32:4e594321`。
-- 预算：VM 单次扫描 ≤ 8 ms；实测 avg 0.228 ms / p95 0.295 ms / max 1.115 ms。
+- 夹具：64 梯级 × 12 元件（1424 条 IR 指令）；编译一次 14.40 ms（编译产物按项目引用缓存，扫描期不重编译），指纹 `fnv1a32:76860d19`。
+- 预算：VM 单次扫描 ≤ 8 ms；实测 avg 0.211 ms / p95 0.286 ms / max 0.526 ms。
 
 ## 9. 结论
 
