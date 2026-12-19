@@ -16,6 +16,7 @@ import {
   toast,
 } from '../../store/actions';
 import { useFormatAddress } from '../../hooks/useAddressDisplay';
+import { useRuleSummary } from '../../hooks/useRuleSummary';
 import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
 import { simStore } from '../../store/simStore';
@@ -31,6 +32,13 @@ export function LadderEditorPanel() {
   const activeRungId = useStoreSelector(simStore, (state) => state.activeRungId);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const format = useFormatAddress();
+  // 编辑期规则检查：300ms 防抖，只做计数提示，不阻塞输入也不写项目
+  const ruleSummary = useRuleSummary(project);
+  const ruleHint = ruleSummary.checking
+    ? '规则检查中…'
+    : ruleSummary.count === 0
+      ? '规则通过'
+      : `规则 ${ruleSummary.count} 条`;
 
   const locked = status === 'running';
   const rung = project.rungs.find((item) => item.id === selectedRungId) ?? project.rungs[0] ?? null;
@@ -62,7 +70,7 @@ export function LadderEditorPanel() {
     <Panel
       className="lm-panel--ladder"
       title="梯形图编辑"
-      hint={`${project.rungs.length} 个梯级`}
+      hint={`${project.rungs.length} 个梯级 · ${ruleHint}`}
       actions={
         <>
           {activeIndex >= 0 && status === 'running' ? (

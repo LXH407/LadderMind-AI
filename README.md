@@ -106,11 +106,11 @@ Copilot 的「教 AI」模式：AI 扮演一个学不懂的同学，让学习者
 
 | 指标 | 实测（30 次采样） | 预算 |
 | --- | --- | --- |
-| 单次扫描引擎（读输入 → 求值 → 写输出 → 定时器） | avg **0.413ms** / p95 **0.642ms** / max **0.794ms** | < 8ms |
-| 规则全量检查 | avg **0.92ms** / p95 **1.24ms** / max **1.79ms** | < 20ms |
+| 单次扫描引擎（读输入 → 求值 → 写输出 → 定时器） | avg **0.385ms** / p95 **0.739ms** / max **0.973ms** | < 8ms |
+| 规则全量检查（300ms 防抖） | avg **0.93ms** / p95 **1.35ms** / max **1.41ms** | < 20ms |
 | 首屏 JS（gzip） | 约 140KB | < 260KB |
 
-梯级列表使用 `content-visibility: auto` + 逐梯级 memo（只在本梯级仿真切片变化时重渲染），64 梯级滚动不卡；规则检查在 Copilot 内按需触发，不阻塞输入。
+梯级列表使用 `content-visibility: auto` + 逐梯级 memo（只在本梯级仿真切片变化时重渲染），64 梯级滚动不卡；编辑期规则计数在 **300ms 防抖** 后计算（实测全量 < 1ms），Copilot 内仍可按需生成诊断卡，不阻塞输入。
 
 **JSON 迁移**：文件信封升级为 **v3**（新增 `metadata.addressConvention: "iec"` 与 `project.meta.addressConvention`），v1 扁平文件 / v2 封装文件导入时自动迁移；地址一律落成规范 X/Y/M/T/C，I/Q 写法文件导入也会归一化。迁移说明与断言结果见 [docs/compat-report.md](docs/compat-report.md)。
 
