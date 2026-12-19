@@ -3,7 +3,7 @@
 > 文档类型：技术方案（非 README、非提交材料）
 > 适用代码基线：`0817dd4` + 当前未提交的「地址 I/Q/M + 容量扩展」改造
 > 关联文档：[design.md](design.md)（阶段 0 架构）、[rules-report.md](rules-report.md)（规则）、[feature-fault-blind-box.md](feature-fault-blind-box.md)（故障注入）
-> **P1 已落地**：`src/ir/**`、`src/compiler/**`、`src/engine/vm.ts`、`scripts/shadow-compare.mjs` 与 `docs/vm-shadow-report.md` 已实现并对拍通过（2026-12-19）。**v1 工业指令层已落地**：计数器 CTU/CTD/CTUD、比较触点、ADD/SUB/MUL/DIV/MOV、字区 MW/IW/QW、三条新规则与「装箱计数与满箱报警」模板。**v2 指令集已落地（2026-12-19）**：TOF/TP/TONR、MOD/NEG/ABS/CONV、SHL/SHR/ROL/ROR、PID 功能块（含 `PID0–PID7` 实例区、条件积分抗饱和、手动/自动无扰切换）、两条新规则与三个新模板；字级位测试/置位因与现有元件模型冲突未做（见 §5.7）。本文其余阶段（P2 及以后）仍是设计，标注「计划 / 未实现」的内容没有在仓库里假装支持。
+> **P1 已落地**：`src/ir/**`、`src/compiler/**`、`src/engine/vm.ts`、`scripts/shadow-compare.mjs` 与 `docs/vm-shadow-report.md` 已实现并对拍通过（2026-12-19）。**v1 工业指令层已落地**：计数器 CTU/CTD/CTUD、比较触点、ADD/SUB/MUL/DIV/MOV、字区 MW/IW/QW、三条新规则与「装箱计数与满箱报警」模板。**v2 指令集已落地（2026-12-19）**：TOF/TP/TONR、MOD/NEG/ABS/CONV、SHL/SHR/ROL/ROR、PID 功能块（含 `PID0–PID7` 实例区、条件积分抗饱和、手动/自动无扰切换）、两条新规则与三个新模板；字级位测试/置位因与现有元件模型冲突未做（见 §5.7）。**v3 多 POU / 功能块第一阶段已落地（2026-12-19）**：项目模型升级为 `pous: Pou[]`（`PROGRAM` / `FUNCTION_BLOCK` / `FUNCTION` 三类，默认 `PROGRAM MAIN`，旧数据自动迁移）、变量作用域 `VAR_GLOBAL / VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT / VAR / VAR_TEMP`、内建 FB（TON 族 / 计数器族 / PID）注册为功能块类型、`CALL` 调用元件、`CALL`/`RET` 调用约定、实例区（按 `MAIN.motorA.revDelay` 路径分配）、`VAR_TEMP` 调用帧、调用深度上限 16、跨 POU 交叉引用与指令表 POU 过滤；实现细节见 §2.4.1 / §2.4.3 / §2.6.3 与附录 A.1，`FUNCTION` 体（ST）与库管理留给下一阶段。本文其余阶段（P2 及以后）仍是设计，标注「计划 / 未实现」的内容没有在仓库里假装支持。
 
 ---
 
@@ -39,8 +39,8 @@
 
 | 能力 | 实现位置 | 事实边界 |
 | --- | --- | --- |
-| 项目模型 | `src/types/project.ts` | 单体 `LadderProject`：`rungs[] + variables[]`，**没有 POU 概念**；`PROJECT_SCHEMA_VERSION = 2` |
-| 元件种类 | `ElementKind` | `NO / NC / COIL / SET / RESET / TON / TOF / TP / TONR / CTU / CTD / CTUD / CMP / MATH / INTERLOCK / PID`（v2 补齐定时器族、数学与 PID） |
+| 项目模型 | `src/types/project.ts` | `LadderProject`：`rungs[] + variables[]`，v3 起增加 `pous: Pou[]`（多 POU，`PROGRAM` / `FUNCTION_BLOCK` / `FUNCTION`），`rungs` 保持为 `pous[0].rungs` 的镜像以兼容旧消费者；`PROJECT_SCHEMA_VERSION = 3` |
+| 元件种类 | `ElementKind` | `NO / NC / COIL / SET / RESET / TON / TOF / TP / TONR / CTU / CTD / CTUD / CMP / MATH / INTERLOCK / PID / CALL`（v2 补齐定时器族、数学与 PID，v3 增加 FB 调用元件） |
 | 地址区 | `src/utils/address.ts` | 规范地址 X/Y/M/T/C/PID + 十进制序号；容量 X18 / Y18 / M32 / T16 / C16 / PID8；I/Q 只是显示层别名 |
 | 扫描引擎 | `src/engine/scanCycle.ts` | 四阶段固定：读输入 → 逐梯级求值 → 刷输出映像 → 计数；`SIM_STEP_MS = 100` |
 | 存储区 | `src/engine/memory.ts` | 位区 X/Y/M + `timers` / `counters` / `pids` 实例状态 + `words`（MW/IW/QW） |
@@ -51,9 +51,9 @@
 | 适配器 | `src/adapters/**` | `mock` 可用；`modbus-gateway` 对接用户自备网关的 REST/WS（不做 Modbus 帧编解码、不下载程序）；`webserial` 只验证串口可达（不解析任何协议） |
 | 规则引擎 | `src/rules/**` | 12 条教学规则（重复线圈、缺互锁、未定义地址、重复地址、定时器未复位、类型不匹配、死逻辑、计数器未复位、比较类型、字地址未声明、PID 输出未映射、定时器类型误用） |
 | 故障注入 | `src/faults/**` | 4 类基线故障：传感器抖动、定时器误复位、互锁短接、线圈篡改；seed 可复现 |
-| 工程文件 | `src/project/schema.ts` | 文件信封 v3（封装 + 变量 + 元数据 + 地址约定）；迁移链 v1→v3 |
+| 工程文件 | `src/project/schema.ts` | 文件信封 v4（封装 + 变量 + `pous` + 元数据 + 地址约定）；迁移链 v1→v2→v3→v4，v4 之前的项目自动补一个 `PROGRAM MAIN` |
 
-**基线结论**：现在的系统是「梯形图子集编辑器 + 布尔离散仿真器 + 文本代码生成 + 适配器 I/O 端点（不含协议解析）」。它没有编译器，也没有指令集——`evaluateRung` 直接解释元件数组，不存在任何中间表示。
+**基线结论（P1 前的原始盘点，保留作差距来源）**：当时的系统是「梯形图子集编辑器 + 布尔离散仿真器 + 文本代码生成 + 适配器 I/O 端点（不含协议解析）」，没有编译器、没有指令集，`evaluateRung` 直接解释元件数组，不存在任何中间表示。P1 / v1 / v2 / v3 已按本文方案补齐编译前端、指令集、执行层与多 POU 功能块；下表与 §1.2 的「现状证据」列保留的是**改造前**的判定依据，逐条落地结果见各节的状态列与附录 A.1。
 
 ### 1.2 七类差距逐条对应
 
@@ -64,7 +64,7 @@
 | FBD | 无 FBD 数据模型与渲染；`ElementKind` 是线性元件序列 | **L1 可做实**（复用 LD 的逻辑树，图渲染是另一套视图） | §6.3、§9.1 |
 | IL | 无 IL 解析器；ST 生成器是单向文本 | **L2**：只做 IR → IL 的**只读反汇编**，不做 IL 编辑 | §6.6 |
 | SFC | 无步骤/转换模型 | **L2**：只做单序列只读视图；分支/并行**不做** | §6.5 |
-| 功能块（FB） | 无 POU 类型；TON 是元件内建，不是可复用块 | **L1 可做实**（记录型 FB 实例 + 实例区） | §2.4、§2.6 |
+| 功能块（FB） | 改造前：无 POU 类型，TON 是元件内建、不是可复用块 | **L1 已落地（v3）**：`pous[]` + 记录型 FB 实例 + 实例区，内建 FB 与用户 FB 同一套调用语义 | §2.4、§2.6、§2.6.3 |
 | FUNCTION | 无 | **L1 可做实**（无状态、纯函数调用） | §2.4 |
 | 结构体 / UDT | 变量类型只有 `BOOL / TIMER / WORD` | **L1 可做实**（布局 + 字段偏移 + 访问路径） | §2.5 |
 | 数组 | 无 | **L1 可做实**（编译期维度 + 运行期边界检查） | §2.5 |
@@ -307,11 +307,11 @@ export function resolveAddress(raw: string): AddressRef | null; // 内部调用 
 
 #### 2.4.1 POU 种类
 
-| 种类 | 有无状态 | 能否被调用 | 返回 | v1 |
+| 种类 | 有无状态 | 能否被调用 | 返回 | 当前状态 |
 | --- | --- | --- | --- | --- |
-| `PROGRAM` | 有（全局静态） | 只能由任务调用 | 无 | 必做 |
-| `FUNCTION_BLOCK` | 有（每实例独立） | 由 PROGRAM/FB 调用 | 无（输出经 `VAR_OUTPUT`） | 必做 |
-| `FUNCTION` | 无 | 任意 POU 表达式内调用 | 有（`returnType`） | 必做 |
+| `PROGRAM` | 有（全局静态） | 只能由任务调用 | 无 | **已实现**：可多个，按项目顺序每扫描执行一次 |
+| `FUNCTION_BLOCK` | 有（每实例独立） | 由 PROGRAM/FB 调用 | 无（输出经 `VAR_OUTPUT`） | **已实现**：体用梯形图描述，支持多实例与嵌套实例 |
+| `FUNCTION` | 无 | 任意 POU 表达式内调用 | 有（`returnType`） | 仅登记（`W6001`），体留给下一阶段（ST） |
 
 #### 2.4.2 变量区段与作用域
 
@@ -330,10 +330,12 @@ export function resolveAddress(raw: string): AddressRef | null; // 内部调用 
 
 #### 2.4.3 调用约定
 
-- `FUNCTION_BLOCK` 调用必须绑定实例：`fbDrive(Start := X0, Speed := 100);` 中 `fbDrive` 是实例名；声明为 `fbDrive : FB_Drive;`。
-- 实例是**静态变量**，其内部字段跨扫描保持。
-- 递归调用禁止（`E2004`），调用深度上限 8（`E4005`）。
-- `FUNCTION` 不分配持久实例，只有临时帧。
+- `FUNCTION_BLOCK` 调用必须绑定实例：梯形图里用 `CALL` 元件，实例名 + FB 类型 + 引脚绑定；
+  实例声明在调用方 POU 的局部变量表（`VAR` / `VAR_INPUT` …）里：`motorA : FB_MotorRev;`。
+- 实例是**静态变量**，其内部字段跨扫描保持（`SimState.fbFields` 快照）。
+- 递归调用禁止：实例嵌套环报 `E6003`，调用图成环报 `E6001`（防御性检查）。
+- 调用深度上限 **16**（`LIMITS.maxCallDepth`）：编译期静态链超限报 `E6002`，运行期超深报 `R2001` 并跳过该次调用。
+- `FUNCTION` 不分配持久实例，只有临时帧（本阶段未编译其体）。
 
 ### 2.5 数组与 UDT
 
@@ -413,7 +415,24 @@ export interface FbTypeLayout {
 3. 实例的初始化只在**冷启动**执行一次；热复位（STOP→RUN）保留实例状态（可配置为清零，需在 UI 明示）。
 4. 定时器/计数器统一建模为**内建 FB 类型**（`TON`/`TOF`/`TP`/`CTU`/`CTD`/`CTUD`），不再是"元件自带的隐式状态"。这样 `T0` 就是一个 `TON` 实例，`T0.Q` / `T0.ET` 是字段访问，两个 TON 不可能再共享同一份状态。
 
-> 现状差异：现在 `memory.timers` 以 T 地址为键，两个不同元件写同一个 `T0` 会互相覆盖，而且没有规则检查。这是必须在新模型里修掉的语义债（§9.5）。
+> 历史记录（v2 及以前）：`memory.timers` 以 T 地址为键，两个不同元件写同一个 `T0` 会互相覆盖。v3 起：绑 `T0` 的元件仍走实例槽（同址多实例报 `E2007`），而声明为局部实例的定时器（`revDelay : TON`）状态完全按实例路径存放，不再存在共享地址的问题；见 §2.6.3。
+
+#### 2.6.3 实例区与 VAR_TEMP 的落地规则（v3 已实现）
+
+这一节是**代码实际行为**，不是目标设计；对应实现见 `src/compiler/pouScope.ts`、`src/compiler/allocate.ts`、`src/engine/vm.ts`。
+
+| 规则 | 实现 |
+| --- | --- |
+| 字段粒度 | 1 字段 = **16 字节**（`FB_FIELD_BYTES`），与 T/C 实例粒度一致；标量占 1 字段，内建 FB 占 `fblib` 声明的字段数（TON 3 / 计数器 5 / PID 7） |
+| FB 类型模板 | 由 POU 的 `VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT / VAR` 声明顺序累加得出，`VAR_TEMP` **不计入**；嵌套 FB 实例按子模板大小整体占用 |
+| 实例路径 | `POU名.变量名[.嵌套变量名…]`，例如 `MAIN.motorA`、`MAIN.motorA.revDelay`；同一 FB 的两个实例是**两段互不重叠的字段块** |
+| 实例区 | 内存映射新增 `FB` 分区（`area: 'FB'`, `width: 'INSTANCE'`），`MemoryMap.fbBytes` = 字段数 × 16；每个实例的 `byteOffset / sizeBytes / fields` 可在工程视图「内存映射」里逐条查 |
+| 寻址方式 | 所有 `local` 操作数的下标都**相对当前调用帧的实例基址**（`frame.instanceBase`），因此同一份 FB 体被任意多个实例共享 |
+| 程序块 | 每个 PROGRAM 的静态变量与实例按 POU 顺序连续分配，`IRPou.instanceBase` 就是该程序的块基址（MAIN 为 0） |
+| VAR_TEMP | 进调用帧：帧布局 = `[0, tempSlots)` 块临时值 + `[tempSlots, tempSlots+VAR_TEMP 数)` 临时变量；每次 CALL / 每次扫描新建 `Float64Array`，天然全零 |
+| 状态快照 | 实例区整体作为 `SimState.fbFields` 跨扫描传递；首次扫描前写入声明初值（`localInitials`） |
+| 内建 FB | `TON/TOF/TP/TONR/CTU/CTD/CTUD/PID` 注册为「内建功能块类型」，与用户 FB 走同一条 `CALL` 通道；状态字段按实例基址存放，不再依赖 T/C 地址 |
+| 调用指令 | `CALL inst, fb, enable`：`inst` = 相对实例基址，`fb` = FB 类型名，`extra` = 按引脚顺序的操作数；返回由 `RET` 或块末隐式完成 |
 
 ### 2.7 TypeScript 类型定义草案
 
@@ -1868,6 +1887,33 @@ P1 与 P0 可以部分并行（IR 类型定义、地址换算可以先写），�
 | `R1005` | fault | 定时器 / 计数器预设值无效：{value}。已按边界钳制。 |
 
 ---
+
+## 附录 A.1 多 POU / 功能块诊断码（v3 已实现）
+
+| 码 | 级别 | 触发条件 | 提示要点 |
+| --- | --- | --- | --- |
+| `E6001` | error | 调用图成环 | 列出环路 `A → B → A`，要求拆环 |
+| `E6002` | error | 静态调用链深度 > 16 | 给出实际深度与上限 |
+| `E6003` | error | FB 实例嵌套环（FB 内含自身实例 / 互相包含） | 列出嵌套路径 |
+| `E6004` | error | 空变量名 | 要求补名称或删行 |
+| `E6005` | error | 局部变量类型未定义 | 允许基本类型或已定义 FB |
+| `E6006` | error | FB 名称重复 | 要求重命名 |
+| `E6007` | error | POU 名称重复 | 要求重命名 |
+| `E6008` | error | `CALL` 缺实例名 / FB 类型 | 要求补全 |
+| `E6009` | error | `CALL` 的实例未在局部变量表声明 | 给出应写的声明形式 |
+| `E6010` | error | 实例类型 ≠ `CALL` 的 FB 类型 | 指出两处不一致 |
+| `E6011` | error | 局部变量重名 | 要求删除多余条目 |
+| `E6012` | error | 局部变量名看起来像地址（如 `M1`） | 改为符号名 |
+| `E6013` | error | `VAR_TEMP` 声明为 FB 类型 | 临时变量只支持基本类型 |
+| `E6014` | error | 引脚 / 触点 / 运算的操作数类型不匹配 | 指出期望类型与实际类型 |
+| `E6015` | error | `CALL` 引脚名不存在于 FB 类型 | 列可用引脚 |
+| `E6016` | error | 调用目标未定义，或把 FB 实例直接当触点 / 线圈 | 要求先定义 FB / 改用 CALL |
+| `E6018` | error | FB 体（或 PROGRAM 局部）引用了未声明符号 | 要求补声明 |
+| `E6019` | error | 调用了 `FUNCTION`（本阶段不解编译） | 改用 FUNCTION_BLOCK |
+| `W6001` | warning | `FUNCTION` 只登记不编译 | 说明本阶段边界 |
+| `W6002` | warning | 在 FB 内写 `VAR_INPUT` | 输入由调用方绑定 |
+| `R2001` | fault | 运行期调用深度超过 16 | 跳过该次调用并记录 |
+| `R2002` | fault | `CALL` 目标不在可执行模块里 | 跳过该次调用 |
 
 ## 附录 B 术语
 

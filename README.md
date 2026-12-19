@@ -27,6 +27,7 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 | 阶段 7 | 反向苏格拉底导师（AI 扮演学不懂的同学，让学习者讲给 AI 听） | **已完成**：Copilot「教 AI」模式内的角色对话、知识点盲区卡与盲区档案（设计见 [docs/feature-reverse-socratic-tutor.md](docs/feature-reverse-socratic-tutor.md)） |
 | 执行层（本轮） | IR 编译前端 + VM 执行层：双执行路径、影子对拍、引擎实验开关 | **已完成**：默认走编译产物 + VM，旧解释引擎保留为 `useVm:false` 回退与对拍基线；五模板 / 单步 / 复位 / 急停 / 盲盒 / 远程路径实测通过；v1 计数器 / 比较 / 运算 / 字区、v2 定时器族 / 数学转换 / 移位 / PID 已落地（见 [docs/vm-shadow-report.md](docs/vm-shadow-report.md)） |
 | 工程视图（本轮） | 编译产物 UI 化：指令表、交叉引用、内存映射；程序版本快照与比较 | **已完成**：入口在顶栏「工程」（手机端底部「工程」），三个只读面板直接读 `compileProject()` 产物；版本快照本地最多 10 个，比较含梯级元件级 before/after 与变量差异，恢复需确认（见第八节） |
+| 多 POU / 功能块（v3，本轮） | PROGRAM / FUNCTION_BLOCK / FUNCTION 三类 POU、变量作用域、FB 调用元件、`CALL`/`RET`、实例区与 `VAR_TEMP` 帧 | **已完成（第一阶段）**：默认 `PROGRAM MAIN`，旧项目 / 旧 JSON / localStorage 自动迁移且行为不变；内建 FB（定时器族 / 计数器族 / PID）改为注册到功能块库，与自定义 FB 共用同一套实例化与调用语义；实例区按 `MAIN.motorA.revDelay` 路径分配；FUNCTION 已注册进 POU 模型但**不执行**（ST 体与库管理下一阶段） |
 | 阶段 8 | 扫描磁带（示波器式扫描回放：按扫描号回看 I/Q/M/T 波形与梯级导通） | 规划中（本期不实现，不在演示中承诺） |
 
 > 说明：标注「规划中」的功能**没有**在本仓库实现，README 与提交材料中不作可用性承诺。
@@ -124,7 +125,7 @@ Copilot 的「教 AI」模式：AI 扮演一个学不懂的同学，让学习者
 
 梯级列表使用 `content-visibility: auto` + 逐梯级 memo（只在本梯级仿真切片变化时重渲染），64 梯级滚动不卡；编辑期规则计数在 **300ms 防抖** 后计算（实测全量 < 1ms），Copilot 内仍可按需生成诊断卡，不阻塞输入。
 
-**JSON 迁移**：文件信封升级为 **v3**（新增 `metadata.addressConvention: "iec"` 与 `project.meta.addressConvention`），v1 扁平文件 / v2 封装文件导入时自动迁移；地址一律落成规范 X/Y/M/T/C，I/Q 写法文件导入也会归一化。迁移说明与断言结果见 [docs/compat-report.md](docs/compat-report.md)。
+**JSON 迁移**：文件信封升级为 **v4**（项目 schema 3：新增 `pous` 多 POU 数组，`metadata.addressConvention: "iec"` 与 `project.meta.addressConvention` 保留），v1 扁平文件 / v2 / v3 封装文件导入时自动迁移；v3 及更早项目迁移后得到一个 `PROGRAM MAIN`，`rungs` 仍是 `pous[0].rungs` 的镜像，行为与迁移前完全一致。地址一律落成规范 X/Y/M/T/C，I/Q 写法文件导入也会归一化。迁移说明与断言结果见 [docs/compat-report.md](docs/compat-report.md)。
 
 ### 9. 执行引擎：IR 编译 + VM（本轮接入）
 
@@ -205,6 +206,63 @@ Copilot 的「教 AI」模式：AI 扮演一个学不懂的同学，让学习者
 - **只读边界**：三个面板不写项目；版本快照单独存 `localStorage: laddermind:versions:v1`，不写进项目文件结构；「恢复此版本」只替换梯级 / 变量并复位仿真，必须先确认。
 - **实测**：1366×768 打开到渲染完成——默认模板 9–21ms（缓存命中）、64 梯级编辑后立即打开的冷编译 7–20ms（预算 ≤300ms）；运行中打开面板 11–17ms，扫描计数连续递增；移动端 390×844 无横向溢出、面板内可点击元素均 ≥44×44。
 
+### 11. 多 POU 与功能块（v3，本轮）
+
+v2 之前一个项目只有一张梯形图（等于一个程序体），本轮补上最核心的工程化缺口：**项目可以有多个 POU，用户可以把重复逻辑抽成功能块并多实例复用**，编译与执行层都真正按 POU 组织。第一阶段只做「模型 + 编译 + 执行 + 最小可用 UI」，ST 体与库管理留给下一阶段。
+
+**数据模型**
+
+| 概念 | 字段 / 语义 |
+| --- | --- |
+| POU 类型 | `PROGRAM`（周期执行，可多个，按项目中的顺序依次执行）、`FUNCTION_BLOCK`（有实例数据，可被多次调用）、`FUNCTION`（无状态、可有返回值；**本阶段只建模与校验，不执行**） |
+| POU | `Pou { id, name, kind, returnType?, variables, rungs, comment? }`；项目里 `pous: Pou[]`，`pous[0]` 恒为 `PROGRAM MAIN` |
+| 变量作用域 | `VAR_GLOBAL`（项目级全局表，带 I/Q/M/T/C/IW/QW/MW 地址）、`VAR_INPUT` / `VAR_OUTPUT` / `VAR_IN_OUT` / `VAR`（静态，跨调用保持）/ `VAR_TEMP`（每次调用重新初始化）；局部变量**纯符号、不占 I/Q/M 地址** |
+| 兼容不变量 | `project.rungs` 仍是 `pous[0].rungs` 的**同一数组引用**（`withPous()` 维护），旧消费者（规则 / 故障盲盒 / AI / 旧解释引擎）读到的就是 MAIN，零改动 |
+| 调用元件 | 新元件 `CALL`，属性为 `实例名 : FB类型` + 按类型定义的引脚绑定（`TON` 的 `IN/PT/Q/ET`、`FB_MotorRev` 的 `fwd/rev/stop → fwdOut/revOut` 等）；同一个 FB 可以声明多个实例（`motorA`、`motorB`） |
+| 内建功能块 | `TON/TOF/TP/TONR/CTU/CTD/CTUD/PID` 注册为**内建 FB 类型**（`src/fblib/`，带引脚表与实例字段数），与自定义 FB 走同一套实例化 / 调用 / 实例区语义，不再是"绑死 T/C/PID 地址"的特例 |
+
+**迁移方案**（`src/project/migrations.ts` + `src/project/pous.ts`）
+
+- 项目 schema `2 → 3`、文件信封 `3 → 4`；迁移函数把旧 `rungs` / `variables` 包成 `PROGRAM MAIN`，写入 `metadata.migratedFrom: 3`，并保证 `pous[0].rungs === project.rungs`。
+- localStorage 启动读取、JSON 导入、模板构建、版本快照恢复都走同一条迁移链；旧文件（v1 扁平 / v2 / v3 封装）都能直接导入。
+- 对拍验证：8 个模板在新模型下与迁移前终态零差异（见 [docs/vm-shadow-report.md](docs/vm-shadow-report.md) 与 `npm run compat:check`）。
+
+**编译（`compileProject()` 编译全部 POU）**
+
+- 先在 `src/compiler/pouScope.ts` 建**项目布局**：按 POU 顺序给每个 PROGRAM 分配绝对块基址，再沿实例声明递归展开嵌套实例，得到实例路径（`MAIN.motorA`、`MAIN.motorA.revDelay`）与实例区偏移；每实例 1 字段 = 16 字节。
+- POU 之间的调用生成 `CALL inst, fb, enable` + `RET`；所有局部操作数都是 `local`（相对当前实例基址）或 `frame`（`VAR_TEMP` 帧）操作数，新增 `LOAD_LOCAL / STORE_LOCAL / SET_LOCAL / RST_LOCAL`。
+- 递归调用在**编译期**报错（调用图 DFS 找环），静态调用深度超过 16 也报错；未定义 POU / 未声明实例 / 引脚类型不匹配都有独立诊断码（见下表）。
+- 交叉引用带 `pouId / pouName`（工程视图可按 POU 过滤）；内存映射新增 **FB 实例区**分区，每个实例的路径、所属 POU、基址字段、字节偏移与大小都可查；指令表新增 `POU` 列与 POU 过滤。
+
+**执行（`src/engine/vm.ts`）**
+
+- VM 有调用栈与帧栈：每次 `CALL` 压一个帧（`frame.instanceBase` 指向被调实例），`RET` 返回；`VAR_TEMP` 在**每次调用**新建并清零的 `Float64Array` 里，不跨调用保持；`VAR`（静态）落在实例区，跨扫描保持。
+- 调用深度上限 16，超深运行期报 `R2001`（编译期能静态判定的报 `E6002`）；未知调用目标报 `R2002`。
+- 定时器 / 计数器 / PID 状态：绑 T/C/PID 地址的仍走实例槽（v1/v2 行为不变），声明为局部实例的（如 `revDelay : TON`）按实例字段存状态，多个实例互不影响。
+- 单步可跨 POU：进入调用 → 执行 FB 体 → 返回，调用轨迹面板逐步显示「进入 / 返回 哪个 POU 第几梯级」；梯形图区顶部显示当前 POU，暂停态高亮「当前 POU / 梯级」。
+
+**最小可用 UI**
+
+| 入口 | 现在能做什么 |
+| --- | --- |
+| 梯形图面板顶部 POU 条 | 列出全部 POU（含类型徽标），新建 `＋ 程序` / `＋ 功能块`、重命名、两步确认删除（被调用时禁止删除并提示调用点）、点击切换编辑对象；顶栏同时显示 `POU 当前名` |
+| 梯形图 / 局部变量页签 | 梯形图按 POU 切换梯级集合；局部变量页签按 `VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT / VAR / VAR_TEMP` 分组增删改，类型下拉含基本类型、内建 FB 与自定义 FB，实例变量给出 `POU.实例名` 路径提示 |
+| 变量表 | 保持 v1/v2 能力，标题标注 `全局 VAR_GLOBAL` |
+| 工程视图 | 交叉引用新增 POU 维度（列 + 过滤），指令表新增 POU 列与过滤 |
+| 手机端 | 可切换 POU 并查看；POU 条 / 页签 / 顶栏 POU 控件均 ≥44px，无横向溢出 |
+
+**诊断码（v3 新增）**：`E6001` 调用图存在环（递归）、`E6002` 静态调用深度超 16、`E6003` 实例类型嵌套成环、`E6004` POU / 实例名为空、`E6005` 未定义 POU 或 FB 类型、`E6006` 同名 FB 重复定义、`E6008` CALL 缺实例名 / 类型、`E6009` 引用了未声明的实例、`E6010` 实例类型与调用类型不一致、`E6011` 局部变量重名、`E6012` 局部变量名形似地址、`E6013` `VAR_TEMP` 类型非法、`E6014` 引脚类型不匹配、`E6016` 未定义 POU / 把 FB 实例当触点用、`E6019` 本阶段不支持 FUNCTION 调用；警告 `W6002` 写 `VAR_INPUT`；运行期 `R2001` 调用深度超限、`R2002` 调用目标未定义。完整语义见 [docs/compiler-and-instruction-set.md](docs/compiler-and-instruction-set.md) 附录 A.1。
+
+**实测（64 梯级 + 20 个 FB 实例，`node scripts/compiler-check.mjs`）**
+
+| 指标 | 实测 | 预算 |
+| --- | --- | --- |
+| 编译全部 POU（131 条指令 / 40 个实例，含嵌套实例） | avg **2.96ms** / p95 **4.52ms** | ≤ 50ms |
+| 单次扫描（VM，含 20 个实例调用） | avg **0.349ms** / p95 **0.426ms** | ≤ 8ms |
+| 64 梯级 × 16 元件编译 | avg **11.55ms** / p95 **25.04ms** | ≤ 50ms |
+
+**能力边界（本阶段明确不做）**：ST 体（FB 只支持梯形图体）、功能块库管理（导入 / 导出 / 版本）、`FUNCTION` 的执行与返回值绑定、数组 / UDT / 结构体、`VAR_IN_OUT` 引用传参（当前按值绑定）、规则引擎与故障盲盒只扫描 `PROGRAM MAIN`（FB 体内不做规则检查）。
+
 ## 三、技术栈与零后端架构
 
 | 项 | 选型 |
@@ -267,8 +325,10 @@ npm run build      # 类型检查 + 生产构建，产物在 dist/
 npm run preview    # 本地预览构建产物
 npm run typecheck  # 仅类型检查（tsc --noEmit）
 npm run rules:check # 规则引擎自检 + 64×16 扫描性能采样
-npm run compat:check # 旧 JSON 兼容性断言（v1/v2/v3 迁移）
+npm run compat:check # 旧 JSON 兼容性断言（v1/v2/v3 → v4 迁移）
 npm run qa          # 无头浏览器端到端自检（需本机 Chromium）
+node scripts/compiler-check.mjs # 多 POU / FB 实例编译断言 + 编译与扫描性能采样
+node scripts/shadow-compare.mjs # VM 与旧解释引擎影子对拍（模板随机扫描）
 ```
 
 首次打开会加载默认示例《电机正反转互锁》（10 梯级 / 14 变量），数据写入 localStorage；之后启动读取本地项目。
@@ -311,11 +371,12 @@ server {
 
 ## 七、示例场景
 
-`src/templates/` 内置 8 个模板，覆盖演示与教学所需的正常/异常对照：
+`src/templates/` 内置 9 个模板，覆盖演示与教学所需的正常/异常对照：
 
 | 模板 | 规模 | 用途 |
 | --- | --- | --- |
 | 电机正反转互锁（默认） | 10 梯级 / 14 变量 | 正反转互锁 + 启动自锁并联支路 + 停止 / 热继电器常闭 + TON 延时指示；3 分钟演示主场景 |
+| 功能块多实例：电机正反转（v3） | 2 个 POU：MAIN 3 梯级 + FB_MotorRev 4 梯级 / 11 全局变量 + 8 局部变量 | 把正反转互锁抽成 `FB_MotorRev`，MAIN 里 `motorA` / `motorB` 两个实例复用；演示同一 FB 多实例状态隔离、FB 内部 TON 实例（`revDelay`）按实例存状态、`VAR_TEMP` 每次清零 |
 | 传送带延时停止 | 11 梯级 / 13 变量 | 启动 SET 锁存、停止 TON 延时 5s、物料检测、故障锁存与人工复位 |
 | 交通灯循环 | 13 梯级 / 14 变量 | 红 8s → 绿 6s → 黄 2s 定时器链、相位标志 M、行人请求锁存 |
 | 装箱计数与满箱报警 | 12 梯级 / 11 变量 | I0.0 脉冲 → CTU C0 预设 10 → Q0.0 报警 1.5s → 自复位归零；MW0（ADD）累计总件数；`MW0 >= 20` 比较触点 → Q0.1 |
@@ -392,6 +453,14 @@ server {
 | [v2-pid-inspector-bottom.png](docs/screenshots/v2-pid-inspector-bottom.png) | PID 属性面板：MV、自动位、手动输出值 |
 | [v2-blindbox-address.png](docs/screenshots/v2-blindbox-address.png) | 盲盒地址归一化：I0.0 与 X0 都接受并回显同一规范地址 |
 | [v2-mobile-v2-components.png](docs/screenshots/v2-mobile-v2-components.png) | 手机端新元件选择器：28 项、44px 命中区、无横向溢出 |
+| [pou-list.png](docs/screenshots/pou-list.png) | POU 列表：MAIN 与 FB_MotorRev 两个 POU、类型徽标、新建 / 重命名 / 删除，顶栏显示当前 POU |
+| [fb-editor-call.png](docs/screenshots/fb-editor-call.png) | 功能块编辑：切到 FB_MotorRev，梯级里是 `revDelay : TON` 调用元件 |
+| [pou-local-variables.png](docs/screenshots/pou-local-variables.png) | 局部变量表：VAR_INPUT / VAR_OUTPUT / VAR / VAR_TEMP 分组，实例给出 `MAIN.motorA` 路径提示 |
+| [fb-two-instances.png](docs/screenshots/fb-two-instances.png) | 两实例状态：按 I0.0 与 I0.3 后 `Q0.0=1 / Q0.2=1`，两实例互不影响 |
+| [fb-single-step-trace.png](docs/screenshots/fb-single-step-trace.png) | 单步跨 POU：调用轨迹显示「进入 / 返回 MAIN 与 FB_MotorRev 第 N 梯级」 |
+| [xref-cross-pou.png](docs/screenshots/xref-cross-pou.png) | 跨 POU 交叉引用：每条引用标注 POU，可按 POU 过滤 |
+| [listing-pou-filter.png](docs/screenshots/listing-pou-filter.png) | 指令表 POU 列与 POU 过滤 |
+| [mobile-pou-switch.png](docs/screenshots/mobile-pou-switch.png) | 手机端切换 POU（390×844）：44px 控件、无横向溢出 |
 
 ## 九、文档索引
 
@@ -404,6 +473,6 @@ server {
 | [docs/submission.md](docs/submission.md) | 大赛提交材料清单：赛道、主张、演示脚本、创新点、技术要点、截图、开发过程记录表 |
 | [docs/compat-report.md](docs/compat-report.md) | 旧数据兼容性报告：v1/v2 → v3 迁移、I/Q ↔ X/Y 映射断言 |
 | [docs/rules-report.md](docs/rules-report.md) | 规则自检与性能报告：12 条规则断言、地址等价性、64×16 扫描实测 |
-| [docs/compiler-and-instruction-set.md](docs/compiler-and-instruction-set.md) | IR / 指令集 / 扫描确定性契约设计，附 v1 + v2 指令实现进度与诊断码 |
+| [docs/compiler-and-instruction-set.md](docs/compiler-and-instruction-set.md) | IR / 指令集 / 扫描确定性契约设计，附 v1 + v2 指令实现进度、v3 多 POU / 功能块的调用约定、实例区与 `VAR_TEMP` 规则、诊断码（附录 A.1） |
 | [docs/vm-shadow-report.md](docs/vm-shadow-report.md) | VM 影子对拍报告：场景、扫描数、差异数、每条差异的判定与依据、性能 |
 | [docs/v2-acceptance-report.json](docs/v2-acceptance-report.json) | v2 浏览器验收原始记录：TOF/TP/TONR、数学转换、PID 收敛与限幅、盲盒地址归一化、手机端新元件 |
