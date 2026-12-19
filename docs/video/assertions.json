@@ -1,0 +1,603 @@
+[
+  {
+    "t": 3.73,
+    "step": "准备：页面进入待机（四窗口可见）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "四窗口 + 字幕层就位，状态 待机，网格底 836 ≤ 字幕顶 836"
+  },
+  {
+    "t": 3.73,
+    "step": "准备：顶栏 PLC 模式为「模拟 PLC」",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "模拟 PLC / Key：未配置（演示） 演示模式完全离线：剧本 + 7 "
+  },
+  {
+    "t": 5.74,
+    "step": "概览：四窗口 + 字幕层就位",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "4 窗口 · 10 梯级 · 14 变量 · 网格底 836 ≤ 字幕顶 836"
+  },
+  {
+    "t": 5.74,
+    "step": "概览：顶栏 PLC 模式=模拟 PLC",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "模拟 PLC / 运行状态 待机 | PLC 模式 模拟 PLC | 连接状态 未连接"
+  },
+  {
+    "t": 5.74,
+    "step": "概览：Copilot 无后端 / 无 Key 说明可见",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "Key：未配置（演示） 演示模式完全离线：剧本 + 7 条规则 + ST 生成器，不发起"
+  },
+  {
+    "t": 9.93,
+    "step": "概览：仿真区 I/O 4 入 6 出",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "输入 4 / 输出 6，首地址 I0.0"
+  },
+  {
+    "t": 14.33,
+    "step": "概览：变量表 14 行且来源列可见",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "14 行，I0.0 来源 示例初值"
+  },
+  {
+    "t": 18.53,
+    "step": "概览：顶栏「工程 / 库」入口可见",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "工程 60px / 库 48px"
+  },
+  {
+    "t": 24.6,
+    "step": "运行：启动仿真",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "运行中 · 扫描 2 0.10ms 输出映像扫描末刷新"
+  },
+  {
+    "t": 28.02,
+    "step": "运行：按下 I0.0 正转",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "I0.0=1 → Q0.0=1，电机 is-spinning"
+  },
+  {
+    "t": 31.41,
+    "step": "运行：变量表按 Q 输出定位",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "6 个输出，Q0.0=1"
+  },
+  {
+    "t": 35.02,
+    "step": "运行：按 I0.1 反转被互锁按住",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "I0.1=1，Q0.1 仍为 0（NC Q0.0 互锁）"
+  },
+  {
+    "t": 38.01,
+    "step": "运行：暂停",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "已暂停"
+  },
+  {
+    "t": 39.34,
+    "step": "单步：暂停态按下 I0.2（尚未扫描，Q 不变）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "I0.2=1 进入输入映像，输出仍是上一扫描的值"
+  },
+  {
+    "t": 42.31,
+    "step": "单步：一次 = 一个完整扫描（I0.2 停止立即生效）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "扫描 133 → 134，Q0.0 同一扫描断开"
+  },
+  {
+    "t": 45.11,
+    "step": "单步：再走一个扫描（状态保持）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "扫描 135"
+  },
+  {
+    "t": 47.2,
+    "step": "运行：复位后恢复运行",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "复位：输入 / 输出清空"
+  },
+  {
+    "t": 48.8,
+    "step": "运行：重新运行并再按 I0.0",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "运行中"
+  },
+  {
+    "t": 50,
+    "step": "运行：I0.0 → Q0.0（变量表全量）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "14 行"
+  },
+  {
+    "t": 51.58,
+    "step": "运行：再按 I0.0 自锁",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "I0.0=1 → Q0.0=1"
+  },
+  {
+    "t": 55.74,
+    "step": "规则：展开示例场景菜单",
+    "status": "RETRY",
+    "attempt": 1,
+    "detail": "菜单未展开"
+  },
+  {
+    "t": 56.55,
+    "step": "规则：展开示例场景菜单",
+    "status": "PASS",
+    "attempt": 2,
+    "detail": "12 个模板"
+  },
+  {
+    "t": 57.03,
+    "step": "规则：载入错误示例",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "错误示例：缺少互锁 / 双线圈 · 4 梯级"
+  },
+  {
+    "t": 60.5,
+    "step": "规则：点「逻辑检查」",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "3 张诊断卡"
+  },
+  {
+    "t": 60.5,
+    "step": "规则：error 级诊断卡标红",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "2 条 error：Q0.0 / Q0.1 缺少互锁 / Q0.0 双线圈冲突（2 处写入）"
+  },
+  {
+    "t": 63.98,
+    "step": "规则：点「定位」跳到问题梯级",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "梯级 1 高亮"
+  },
+  {
+    "t": 66.8,
+    "step": "规则：点「一键修复」打开 Diff 预览",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "Diff 可见 · 3 项修改 · +0-0~3"
+  },
+  {
+    "t": 72,
+    "step": "规则：Diff 确认应用",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "弹窗关闭 · 已应用「为 Y0/Y1 补充互锁触点」 撤销"
+  },
+  {
+    "t": 75.7,
+    "step": "规则：复检（error 减少）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "逻辑检查完成：1 个 error / 1 个 warning，最严重的一条在 R"
+  },
+  {
+    "t": 78.6,
+    "step": "规则：再修双线圈",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "1 项修改"
+  },
+  {
+    "t": 80.8,
+    "step": "规则：应用双线圈修复",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "已应用"
+  },
+  {
+    "t": 84.51,
+    "step": "规则：复检 0 error",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "0 error / 1 warning · 逻辑检查完成：0 个 error / 1 个 warning，最严重的一条在 R3。  "
+  },
+  {
+    "t": 87.04,
+    "step": "工程：切回电机正反转示例",
+    "status": "RETRY",
+    "attempt": 1,
+    "detail": "菜单未展开"
+  },
+  {
+    "t": 87.84,
+    "step": "工程：切回电机正反转示例",
+    "status": "PASS",
+    "attempt": 2,
+    "detail": "12 个模板"
+  },
+  {
+    "t": 88.46,
+    "step": "工程：载入示例",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "电机正反转互锁 · 10 梯级"
+  },
+  {
+    "t": 90.82,
+    "step": "工程：打开工程视图",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "编译成功 · 56 条 · 显示 62 / 62 行"
+  },
+  {
+    "t": 90.82,
+    "step": "工程：指令表 62 行（56 条指令 + 6 个标签）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "显示 62 / 62 行，前三行 MOV / LOAD_BIT / JMPC"
+  },
+  {
+    "t": 94.93,
+    "step": "工程：切到交叉引用",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "14 个地址；Q0.0 读 5 处 / 写 1 处，梯级 1, 2, 3, 5, 10，POU MAIN"
+  },
+  {
+    "t": 99.52,
+    "step": "工程：切到内存映射",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "总字节 992 B · 位区 12 / 228 · 字区 12 / 60 · 13 个分区"
+  },
+  {
+    "t": 103.44,
+    "step": "工程：回到指令表",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "显示 62 / 62 行"
+  },
+  {
+    "t": 104.6,
+    "step": "工程：点指令行跳回梯级",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "面板关闭，梯级 1 选中"
+  },
+  {
+    "t": 106.18,
+    "step": "IL：切到 IL 视图",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "IL 62 行 = 指令表 62 行；首行 0000MOVEt0, FALSE(* 并联组初值 FALSE（2 条支路） *)"
+  },
+  {
+    "t": 108.4,
+    "step": "IL：切回梯形图",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "10 梯级"
+  },
+  {
+    "t": 110.94,
+    "step": "ST：载入多实例模板",
+    "status": "RETRY",
+    "attempt": 1,
+    "detail": "菜单未展开"
+  },
+  {
+    "t": 111.74,
+    "step": "ST：载入多实例模板",
+    "status": "PASS",
+    "attempt": 2,
+    "detail": "12 个模板"
+  },
+  {
+    "t": 112.24,
+    "step": "ST：选择多实例模板",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "功能块多实例：电机正反转 · POU MAIN / FB_MotorRev"
+  },
+  {
+    "t": 114.32,
+    "step": "ST：切到 FB_MotorRev",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "FB_MotorRev · 4 梯级 · 含 FB 调用元件"
+  },
+  {
+    "t": 116.3,
+    "step": "ST：打开 ST 页签（当前为自动生成预览）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "当前为梯形图体 · 下方是自动生成的 ST 预览 · 0 error · 1 warning"
+  },
+  {
+    "t": 118.42,
+    "step": "ST：转为 ST 体（Diff 确认）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "Diff 预览 · 梯形图 → ST · +15-1~0"
+  },
+  {
+    "t": 121.47,
+    "step": "ST：确认转换",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "15 行 ST · 0 error · 1 warning"
+  },
+  {
+    "t": 123.82,
+    "step": "ST：改一行（反向延时 500ms → 800ms）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "已改为 T#800ms · 0 error · 0 warning · 保存按钮可用"
+  },
+  {
+    "t": 126.84,
+    "step": "ST：保存并编译（0 error）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "0 error · 0 warning（已保存，按钮置灰）"
+  },
+  {
+    "t": 128.72,
+    "step": "ST：回到 MAIN 并运行",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "MAIN"
+  },
+  {
+    "t": 129.19,
+    "step": "ST：MAIN 切回梯形图页签",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "3 梯级"
+  },
+  {
+    "t": 129.8,
+    "step": "ST：启动仿真",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "运行中"
+  },
+  {
+    "t": 131.58,
+    "step": "多实例：按 I0.0（实例 motorA）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "Q0.0=1"
+  },
+  {
+    "t": 133.48,
+    "step": "多实例：按 I0.3（实例 motorB）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "Q0.0=1 且 Q0.2=1，Q0.1/Q0.3=0（两实例独立）"
+  },
+  {
+    "t": 136.12,
+    "step": "多实例：变量表按 Q 输出筛选",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "Q0.0=1 Q0.1=0 Q0.2=1 Q0.3=0 Q0.4=1"
+  },
+  {
+    "t": 138.73,
+    "step": "PID：载入恒温箱模板",
+    "status": "RETRY",
+    "attempt": 1,
+    "detail": "菜单未展开"
+  },
+  {
+    "t": 139.54,
+    "step": "PID：载入恒温箱模板",
+    "status": "PASS",
+    "attempt": 2,
+    "detail": "12 个模板"
+  },
+  {
+    "t": 140.06,
+    "step": "PID：选择恒温箱",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "恒温箱 PID 调温 · 4 梯级 · PID 面板已挂载"
+  },
+  {
+    "t": 142.4,
+    "step": "PID：运行",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "运行中"
+  },
+  {
+    "t": 145.1,
+    "step": "PID：I0.2 切自动",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "PID0 自动模式"
+  },
+  {
+    "t": 145.95,
+    "step": "PID：记录起始 PV",
+    "status": "PASS",
+    "detail": "PV=27.2"
+  },
+  {
+    "t": 153.74,
+    "step": "PID：PV 上升（闭环收敛中）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "PV 27.2 → 36.5，SP 60PV 36.5误差 23.5MV 68.14500000000004"
+  },
+  {
+    "t": 157.12,
+    "step": "PID：变量表看 IW0 / QW0",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "IW0=42 QW0=78 MW1=60"
+  },
+  {
+    "t": 160.93,
+    "step": "手机：回到电机正反转示例",
+    "status": "RETRY",
+    "attempt": 1,
+    "detail": "菜单未展开"
+  },
+  {
+    "t": 161.75,
+    "step": "手机：回到电机正反转示例",
+    "status": "PASS",
+    "attempt": 2,
+    "detail": "12 个模板"
+  },
+  {
+    "t": 162.36,
+    "step": "手机：载入示例",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "10 梯级"
+  },
+  {
+    "t": 164.81,
+    "step": "手机：启动仿真",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "运行中"
+  },
+  {
+    "t": 165.27,
+    "step": "手机：变量表恢复全部",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "14 行"
+  },
+  {
+    "t": 166.81,
+    "step": "手机：打开电脑端配对面板",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "配对码 416897 · 二维码已渲染"
+  },
+  {
+    "t": 168.22,
+    "step": "手机：配对面板已关闭",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "已关闭"
+  },
+  {
+    "t": 169.83,
+    "step": "手机：iframe 为 375×812 视口",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "375×812 · 当前 Tab 远程控制"
+  },
+  {
+    "t": 170.64,
+    "step": "手机：显示手机壳",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "手机壳 340×724"
+  },
+  {
+    "t": 171.21,
+    "step": "手机：切到「远程控制」页",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "配对面板可见"
+  },
+  {
+    "t": 172.6,
+    "step": "手机：输入 6 位配对码",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "输入框聚焦"
+  },
+  {
+    "t": 172.76,
+    "step": "手机：配对码已填满 6 位",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "输入 416897，连接按钮可用"
+  },
+  {
+    "t": 175.4,
+    "step": "手机：连接电脑端",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "通道已建立，变量 14 个"
+  },
+  {
+    "t": 176.15,
+    "step": "手机：首次控制触发电脑端确认条",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "桌面浏览器 · Chrome 请求远程控制权 允许后本次配对会话内有效；急停不受权限限制"
+  },
+  {
+    "t": 177.8,
+    "step": "手机：电脑端允许本次会话",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "已授权（本次会话有效）"
+  },
+  {
+    "t": 180.11,
+    "step": "手机：再次置位 I0.0",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "来源 手机远程 · I0.0=1 · Q0.0=1"
+  },
+  {
+    "t": 181.21,
+    "step": "手机：变量表按 I 输入筛选（看清来源列）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "I0.0 来源=手机远程"
+  },
+  {
+    "t": 181.43,
+    "step": "急停：长按保持 600ms 确认",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "按钮进入保持确认态"
+  },
+  {
+    "t": 182.19,
+    "step": "急停：电脑端横幅出现（来源=手机远程）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "急停已触发 · 输出全部断开 手机远程 · 桌面浏览器 · Chrome · 扫描 #174 · 当时得电 Y0/Y5 · 触发"
+  },
+  {
+    "t": 182.2,
+    "step": "急停：手机端横幅出现（本机触发）",
+    "status": "PASS",
+    "attempt": 1,
+    "detail": "急停已触发 · 输出全部断开 本机（手机端）触发 · 扫描 #174 · 当时无输出得电 · 触发于 19:32"
+  }
+]

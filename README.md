@@ -756,10 +756,10 @@ server {
 | --- | --- |
 | 线上播放 | **https://lxh407.github.io/LadderMind-AI/video/laddermind-demo-3min.mp4**（`video/mp4`，Pages 静态托管） |
 | 仓库文件 | [docs/video/laddermind-demo-3min.mp4](docs/video/laddermind-demo-3min.mp4)（与 `public/video/` 同一文件，供 Pages 构建复制到 `dist/video/`） |
-| 规格 | 1440×900 · 30fps · H.264（yuv420p, faststart）· 约 3 分钟 · ≤ 25MB |
+| 规格 | 1440×900 · 30fps · H.264（High / yuv420p / faststart）· 3 分 04 秒（184.0s）· 7.8MB |
 | 关键帧 | `docs/video/keyframes/01-overview.png` … `07-mobile-estop.png`（7 张） |
 | 录制方式 | `/workspace/submission-video-v3/record.mjs`：选择器 + 文本定位、DOM 事件点击（不用裸坐标）、每步轮询断言、失败重试 ≤3 次并写日志 |
-| 断言日志 | `/workspace/submission-video-v3/logs/assertions.json`（含 PASS / RETRY / FAIL 与耗时） |
+| 断言日志 | [docs/video/assertions.json](docs/video/assertions.json)：86 条（81 PASS / 5 RETRY / 0 FAIL），字幕脚本 [.srt](docs/video/laddermind-demo-3min.srt) |
 
 > 视频在 Pages 上通过 `public/video/laddermind-demo-3min.mp4` 进入 `dist/`；`docs/video/` 是给仓库读者直接点开的副本。两处内容一致，Git 按内容哈希去重，不会把仓库体积翻倍。
 

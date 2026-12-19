@@ -16,7 +16,7 @@
 | 当前版本 | `0.1.0`。阶段 1–7 完成；在此基础上已落地 **IR + 编译器 + VM**、**多 POU / 功能块**、**ST 前端**、**数组 / UDT**、**FBD / IL 视图**、**功能块库**、**工程视图**、**网关适配器链路** |
 | 代码仓库 | https://github.com/LXH407/LadderMind-AI （公开） |
 | 公开访问链接 | **https://lxh407.github.io/LadderMind-AI/** （GitHub Pages，`main` 推送自动部署；首页 gzip 187KB） |
-| 演示视频 | [仓库内 MP4](video/laddermind-demo-3min.mp4) ｜ **https://lxh407.github.io/LadderMind-AI/video/laddermind-demo-3min.mp4** |
+| 演示视频 | [仓库内 MP4](video/laddermind-demo-3min.mp4) ｜ **https://lxh407.github.io/LadderMind-AI/video/laddermind-demo-3min.mp4** （184s / 1440×900 / 30fps / 7.8MB；关键帧与断言日志见 `docs/video/`） |
 
 ## 2. 一句话主张展开（评委 15 秒版）
 
@@ -36,7 +36,7 @@ PLC 教学长期停在「看教材、抄梯形图、猜运行结果」：教材�
 
 > 盲盒 / 教练三问与 PID 为二选一：视频正文演示 PID（画面更清楚），盲盒与教练追问以字幕带过，截图见第 6 节。
 >
-> 录制的每一步都有轮询断言（Q0.0=1、Diff 弹窗可见、指令表 62 行、ST 编译 0 error、PID PV 上升、来源列、急停横幅），失败重试 ≤3 次并写日志；断言日志与 7 张关键帧见 `/workspace/submission-video-v3/`。
+> 录制的每一步都有轮询断言（Q0.0=1、Diff 弹窗可见、指令表 62 行、ST 编译 0 error、PID PV 上升、来源列、急停横幅），失败重试 ≤3 次并写日志。最终 86 条断言：81 PASS / 5 RETRY / 0 FAIL；断言日志 [video/assertions.json](video/assertions.json)，7 张关键帧在 [video/keyframes/](video/keyframes/)，交付副本在 `/workspace/submission-video-v3/`。
 
 ## 4. 能力矩阵（三档）
 
