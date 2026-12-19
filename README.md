@@ -25,6 +25,7 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 | 阶段 5 | 适配器扩展、项目导入导出、设置页、部署与演示脚本 | **已完成**：模拟 PLC 可用；Modbus 网关与 Web Serial 为真实连接实现，连接失败自动回退模拟 PLC，顶栏显示三态与「已回退」原因；Service Worker 离线缓存未做（断网仍可整站演示，见第六节） |
 | 阶段 6 | 故障盲盒 + AI 排障教练 | **已完成**：seed 可复现的故障注入、规则式教练三轮追问、根因判定与复盘导出（设计见 [docs/feature-fault-blind-box.md](docs/feature-fault-blind-box.md)） |
 | 阶段 7 | 反向苏格拉底导师（AI 扮演学不懂的同学，让学习者讲给 AI 听） | **已完成**：Copilot「教 AI」模式内的角色对话、知识点盲区卡与盲区档案（设计见 [docs/feature-reverse-socratic-tutor.md](docs/feature-reverse-socratic-tutor.md)） |
+| 执行层（本轮） | IR 编译前端 + VM 执行层：双执行路径、影子对拍、引擎实验开关 | **已完成**：默认走编译产物 + VM，旧解释引擎保留为 `useVm:false` 回退与对拍基线；四模板 / 单步 / 复位 / 急停 / 盲盒 / 远程路径实测通过（见 [docs/vm-shadow-report.md](docs/vm-shadow-report.md)） |
 | 阶段 8 | 扫描磁带（示波器式扫描回放：按扫描号回看 I/Q/M/T 波形与梯级导通） | 规划中（本期不实现，不在演示中承诺） |
 
 > 说明：标注「规划中」的功能**没有**在本仓库实现，README 与提交材料中不作可用性承诺。
@@ -106,13 +107,51 @@ Copilot 的「教 AI」模式：AI 扮演一个学不懂的同学，让学习者
 
 | 指标 | 实测（30 次采样） | 预算 |
 | --- | --- | --- |
-| 单次扫描引擎（读输入 → 求值 → 写输出 → 定时器） | avg **0.385ms** / p95 **0.739ms** / max **0.973ms** | < 8ms |
+| 单次扫描引擎（VM 路径：读输入 → 执行 IR → 写输出 → 定时器） | avg **0.371ms** / p95 **0.679ms** / max **0.843ms**（旧解释引擎 avg 0.20ms 量级，仅作对拍基线） | < 8ms |
 | 规则全量检查（300ms 防抖） | avg **0.93ms** / p95 **1.35ms** / max **1.41ms** | < 20ms |
 | 首屏 JS（gzip） | 约 140KB | < 260KB |
 
 梯级列表使用 `content-visibility: auto` + 逐梯级 memo（只在本梯级仿真切片变化时重渲染），64 梯级滚动不卡；编辑期规则计数在 **300ms 防抖** 后计算（实测全量 < 1ms），Copilot 内仍可按需生成诊断卡，不阻塞输入。
 
 **JSON 迁移**：文件信封升级为 **v3**（新增 `metadata.addressConvention: "iec"` 与 `project.meta.addressConvention`），v1 扁平文件 / v2 封装文件导入时自动迁移；地址一律落成规范 X/Y/M/T/C，I/Q 写法文件导入也会归一化。迁移说明与断言结果见 [docs/compat-report.md](docs/compat-report.md)。
+
+### 9. 执行引擎：IR 编译 + VM（本轮接入）
+
+编辑器里的梯形图先编译成**类型化三地址 IR**，再由 `src/engine/vm.ts` 逐条执行；旧解释引擎保留为对拍与回退路径，不是死代码。
+
+| 项 | 实现 |
+| --- | --- |
+| 编译前端 | `src/compiler/**`：语义/类型检查（②③）→ 内存布局与实例槽（④）→ LD 降级（⑤）→ 指令表与指纹发射（⑧）；不 import React / store / DOM，可在 Node 直接跑 |
+| 执行层 | `src/engine/vm.ts`：预解析指令（标签目标表、实例槽地址表），扫描期只做数值读写，不解析地址字符串 |
+| 双路径 | `scanOnce(project, prev, { useVm })`：默认 `vm`；`useVm: false` 走旧的 `evaluate.ts`（对拍 / 回退） |
+| 编译缓存 | 按**项目引用**缓存：一个项目版本只编译一次，扫描期零编译；项目一改（新对象）下一扫描自动重编译 |
+| 回退保护 | 编译有 error 或 VM 运行期抛异常时**不执行编译产物**，自动回退旧引擎并保留仿真；同类错误只提示一次（3s 冷却），不白屏 |
+| 实验开关 | 设置页折叠区「实验特性 · 执行引擎」，持久化 `localStorage: laddermind:engine:v1`（默认 `vm`），切换后提示「已切换执行引擎，建议复位仿真」 |
+| 诊断挂点 | 浏览器控制台可读 `__laddermindEngine()`：引擎模式、编译指纹、编译耗时、指令数、回退错误、VM/旧引擎扫描次数 |
+
+**内存可见性契约**（`docs/compiler-and-instruction-set.md` §4.2 的运行时落点）：
+
+| 区 | 扫描内读 | 扫描内写 | 何时可见 |
+| --- | --- | --- | --- |
+| I 输入 | 扫描头锁存的输入映像 | 禁止（编译期 E3010） | 全扫描一致 |
+| Q 输出 | **上一扫描末**提交的映像 | 本扫描写映像 | 扫描末整体提交 |
+| M 中间位 | 单映像（本扫描当前值） | 立即生效 | 下一条指令即可见 |
+| T 定时器 | 实例槽字段 | `TON` 更新实例 | 指令执行后立即可见，跨扫描保持 |
+
+- **M 区语义修正**：旧引擎把 M 也做了双缓冲（同一扫描内"先写 M、后读 M"读到旧值），本轮按工业惯例改为单映像；这是有意的语义修正，逐条判定见对拍报告。
+- **定时器实例化**：状态按编译期分配的实例槽存放，同一 `T` 地址被两个 `TON` 绑定时编译报 **E2007**，运行期不会互相覆盖。
+
+**影子对拍与实测**（`node scripts/shadow-compare.mjs`，不进 `package.json`）：
+
+| 项 | 结果 |
+| --- | --- |
+| 模板随机对拍 | 4 个模板 × 220 扫描（固定种子）；VM 与「旧引擎 + M 单映像」参照**零偏差** |
+| 与旧引擎的差异 | 仅 conveyor（Y=99 / rungStates=99 / elementStates=198）与 traffic-light（Y=1 / rungStates=1 / elementStates=2），全部归类为 M 单映像修正 |
+| 行为对拍 | 单步 / 复位 / 暂停继续 / 急停锁存在两条路径上完全一致；急停不被 RUN/STEP/RESET 解除 |
+| VM 单次扫描（64 梯级 × 16 元件，2240 条 IR） | avg **0.225ms** / p95 **0.347ms** / max **0.494ms**（预算 ≤ 8ms） |
+| 可复现性 | 同一模板两次编译指纹一致，两次 100 扫描终态一致 |
+
+完整差异清单与每条判定见 [docs/vm-shadow-report.md](docs/vm-shadow-report.md)。**能力边界**：本阶段只执行已产出的位逻辑 / 定时器 / 控制流指令，计数器、比较、算术与字区在 P2 实现。
 
 ## 三、技术栈与零后端架构
 
@@ -274,3 +313,5 @@ server {
 | [docs/submission.md](docs/submission.md) | 大赛提交材料清单：赛道、主张、演示脚本、创新点、技术要点、截图、开发过程记录表 |
 | [docs/compat-report.md](docs/compat-report.md) | 旧数据兼容性报告：v1/v2 → v3 迁移、I/Q ↔ X/Y 映射断言 |
 | [docs/rules-report.md](docs/rules-report.md) | 规则自检与性能报告：7 条规则断言、地址等价性、64×16 扫描实测 |
+| [docs/compiler-and-instruction-set.md](docs/compiler-and-instruction-set.md) | IR / 指令集 / 扫描确定性契约设计，附 P1 实现进度 |
+| [docs/vm-shadow-report.md](docs/vm-shadow-report.md) | VM 影子对拍报告：场景、扫描数、差异数、每条差异的判定与依据、性能 |

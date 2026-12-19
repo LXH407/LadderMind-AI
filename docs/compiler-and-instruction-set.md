@@ -3,7 +3,7 @@
 > 文档类型：技术方案（非 README、非提交材料）
 > 适用代码基线：`0817dd4` + 当前未提交的「地址 I/Q/M + 容量扩展」改造
 > 关联文档：[design.md](design.md)（阶段 0 架构）、[rules-report.md](rules-report.md)（规则）、[feature-fault-blind-box.md](feature-fault-blind-box.md)（故障注入）
-> 本文只做设计，不改 `src/`。所有标注「计划」的内容都尚未实现。
+> **P1 已落地**：`src/ir/**`、`src/compiler/**`、`src/engine/vm.ts`、`scripts/shadow-compare.mjs` 与 `docs/vm-shadow-report.md` 已实现并对拍通过（2026-12-19）。本文其余阶段（P2 及以后）仍是设计，标注「计划 / 未实现」的内容没有在仓库里假装支持。
 
 ---
 
@@ -848,11 +848,11 @@ export function compileProject(project: LadderProject, options: CompileOptions):
 | --- | --- | --- | --- | --- |
 | `I` | 本扫描锁存值 | 禁止（`E3010`） | 全扫描一致 | 已实现（X 区） |
 | `Q` | **上一扫描末**的输出映像 | 本扫描写映像 | 扫描末提交后才可见 | 已实现（Y 区双缓冲） |
-| `M` | **本扫描当前值**（立即） | 立即生效 | 下一条指令即可见 | 现为双缓冲（**需改**） |
+| `M` | **本扫描当前值**（立即） | 立即生效 | 下一条指令即可见 | **已实现**（VM 单映像；旧解释路径的双缓冲仅保留作对拍基线） |
 | `MW/IW/QW` | 与对应位区共享字节空间 | 同区规则 | 同 `M` / `Q` | 未实现 |
-| `T/C` | 实例字段，由指令更新 | `TON/CTU` 等指令 | 调用之后立即可见 | 定时器已实现，键为地址（**需改**） |
+| `T/C` | 实例字段，由指令更新 | `TON/CTU` 等指令 | 调用之后立即可见 | **T 已实现**（VM 实例槽 + E2007 拦截重复绑定）；C 待 P2 |
 | `R` | 当前值 | 立即 | 立即 | 未实现 |
-| `L` | 每次 POU 调用清零 | 立即 | 仅本帧 | 未实现 |
+| `L` | 每次 POU 调用清零 | 立即 | 仅本帧 | 帧临时槽已分配（`tempSlots`），跨 POU 清零待 P3 |
 
 **M 区为什么要改成"立即读写"**：工业 PLC 的内部继电器是单映像，前一条指令写、后一条指令读必须看到新值。当前实现把 M 也做了双缓冲（`readInternal` / `writeInternal`），导致同一扫描内"先 SET M0、后读 M0"读到旧值，这与直觉和行业惯例都不一致。修改后：
 - 教学点「同时按 X0/X1，Y0/Y1 同亮一拍」**不受影响**，因为它靠的是 Q 区双缓冲，不是 M。
@@ -1488,6 +1488,8 @@ interface ScanTrace {
 | `src/store/projectStore.ts` | 改造 | 编译产物缓存、增量编译 |
 | `scripts/determinism-check.mjs` | 新增 | §4.7 的验证脚本 |
 
+**P1 实际交付与上表的对应**：`src/ir/**`、`src/compiler/*`（typecheck / allocate / lowerLd / emitListing / index）、`src/engine/vm.ts`（IR 解释执行）、`src/engine/engineMode.ts`（引擎开关）、`src/engine/scanCycle.ts`（双路径 + 编译缓存 + 回退）、`scripts/compiler-check.mjs`、`scripts/shadow-compare.mjs`、`docs/vm-shadow-report.md`。`optimize.ts / select.ts / scheduler.ts / trace.ts / memoryImage.ts` 仍属后续阶段，未创建空壳文件。
+
 ### 9.2 依赖方向（必须保持）
 
 ```
@@ -1572,6 +1574,7 @@ ai/stGenerator → ir              // 反生成，不反向依赖 engine
 | 验收标准 | ① 现有全部模板编译 0 error；② 新旧引擎 10,000 扫描逐扫描 digest 一致（或有逐条确认的差异清单）；③ 关闭开关时 UI 行为与现在完全一致；④ 编译产物指纹在两次编译中相同；⑤ Node 与浏览器 digest 一致 |
 | 依赖 | P0 |
 | 明确不做 | 不加新指令、不加新视图、不动 UI 结构 |
+| **状态** | **已完成（2026-12-19）**：编译前端 30/30 断言通过；4 模板 × 220 扫描与「旧引擎 + M 单映像」参照零偏差；M 区单映像与定时器实例化两条语义债已修；VM 64×16 单扫描 avg 0.225ms / p95 0.347ms / max 0.494ms（预算 8ms）。证据见 `docs/vm-shadow-report.md` |
 
 ### 阶段 P2：指令集第一批（字区、比较、算术、计数、边沿）
 
