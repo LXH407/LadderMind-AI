@@ -43,10 +43,14 @@ mkdirSync(OUT, { recursive: true });
 
 const results = [];
 const t0 = Date.now();
+let lastRecordAt = t0;
 function record(name, ok, detail, extra = {}) {
-  results.push({ name, ok, detail, ms: Date.now() - t0, ...extra });
+  const now = Date.now();
+  const durationMs = now - lastRecordAt;
+  lastRecordAt = now;
+  results.push({ name, ok, detail, ms: now - t0, durationMs, ...extra });
   const mark = ok ? '\u001b[32mPASS\u001b[0m' : '\u001b[31mFAIL\u001b[0m';
-  console.log(`${mark} ${name}${detail ? ` — ${detail}` : ''}`);
+  console.log(`${mark} ${name}${detail ? ` — ${detail}` : ''}（${durationMs}ms）`);
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -538,7 +542,7 @@ async function main() {
   const statusShot = readFileSync(path.join(OUT, 'gateway-reconnect.png')).toString('base64');
   const logText = allStubLogs.slice(-24).join('\n');
   const summary = results
-    .map((item) => `${item.ok ? 'PASS' : 'FAIL'} ${item.name} (${item.ms}ms)`)
+    .map((item) => `${item.ok ? 'PASS' : 'FAIL'} ${item.name} (${item.durationMs}ms)`)
     .join('\n');
   const escape = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
   const compose = `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -642,7 +646,7 @@ async function main() {
   console.log('\n===== 网关 E2E 汇总 =====');
   console.log(
     results
-      .map((item) => `${item.ok ? 'PASS' : 'FAIL'} ${item.name} (${item.ms}ms)`)
+      .map((item) => `${item.ok ? 'PASS' : 'FAIL'} ${item.name} (${item.durationMs}ms / 累计 ${item.ms}ms)`)
       .join('\n'),
   );
   console.log(`\n合计 ${results.length} 条，FAIL ${failed.length} 条，总耗时 ${Date.now() - t0}ms`);

@@ -519,25 +519,25 @@ node tools/gateway-stub/gateway-stub.mjs --port 8090 --ws-path /ws --token <可�
 - 设置页可填地址与端口（端口单列，与地址同源），连接测试明确区分 **网关无响应 / 请求超时 / HTTP 错误 / 协议错误 / 配置不合法**；
 - 网关恢复后可手动「重新连接」（回退状态也会保留回退来源，按钮不会因为当前是模拟 PLC 而禁用）。
 
-**验收**：`node scripts/gateway-e2e.mjs`（21 条断言，全部通过，总耗时约 7.8s）：
+**验收**：`node scripts/gateway-e2e.mjs`（21 条断言，全部通过，总耗时 8.2s；耗时为该条断言自身耗时）：
 
 | # | 断言 | 实测 |
 | --- | --- | --- |
-| 00 | stub 启动（HTTP + WS） | 180ms |
-| 01 | 设置页打开（懒加载 + 骨架） | 91ms |
-| 02 | 设置页可填地址与端口 | 端口由地址派生为 18999 |
-| 03 | 连接测试识别「网关无响应」 | 27ms，`data-test-kind=unreachable` |
-| 04 | 连接测试识别「协议错误」（200 但不是网关 JSON） | `data-test-kind=protocol` |
-| 05 | 连接测试通过（网关可达 + 协议匹配） | 服务 `laddermind-gateway-stub` / 协议 `modbus-tcp` |
-| 06 | 顶栏显示「真实 PLC 网关 · 已连接」 | 137ms |
-| 07–08 | stub 强制 X0 → 前端变量表读到 1 | `I0.0 = 1` |
-| 09 | 前端扫描写 Q0.0 → stub 线圈 100 = 1 | Y 区 `100000…` |
-| 10 | 停掉 stub → 5s 内转「已回退」 | **415ms** |
-| 11–13 | 原因可见（Toast / 设置页横幅）+ 仿真继续扫描 | 扫描 10 → 14 |
-| 14–16 | 重启 stub → 手动重连成功 → I/O 继续可用 | 重连 22ms，`I0.1 = 1` |
-| 18–19 | 切到 WebSocket 传输 → 重连成功 → WS 推送读输入 | stub 日志 `ws:open` + `ws:write`，`I0.2 = 1` |
-| 20 | 全流程无前端 JS 运行时错误 | 0 error（断线期网络噪声按设计排除） |
-| 17 | stub 日志与前端状态条同屏截图 | `gateway-stub-log-and-status.png` |
+| 00 | stub 启动（HTTP + WS） | 189ms |
+| 01 | 设置页打开（懒加载 + 骨架） | 面板出现 150ms |
+| 02 | 设置页可填地址与端口 | 217ms，端口由地址派生为 18999 |
+| 03 | 连接测试识别「网关无响应」 | 185ms（探测本身 32ms），`data-test-kind=unreachable` |
+| 04 | 连接测试识别「协议错误」（200 但不是网关 JSON） | 470ms，`data-test-kind=protocol` |
+| 05 | 连接测试通过（网关可达 + 协议匹配） | 399ms，服务 `laddermind-gateway-stub` / 协议 `modbus-tcp` |
+| 06 | 顶栏显示「真实 PLC 网关 · 已连接」 | 360ms |
+| 07–08 | stub 强制 X0 → 前端变量表读到 1 | 795ms / 102ms，`I0.0 = 1` |
+| 09 | 前端扫描写 Q0.0 → stub 线圈 100 = 1 | 5ms，Y 区 `100000…` |
+| 10 | 停掉 stub → 5s 内转「已回退」 | 588ms（其中回退耗时 **410ms**） |
+| 11–13 | 原因可见（Toast / 设置页横幅）+ 仿真继续扫描 | 1ms / 1ms / 157ms，扫描 10 → 14 |
+| 14–16 | 重启 stub → 手动重连成功 → I/O 继续可用 | 149ms / 15ms / 210ms，`I0.1 = 1` |
+| 18–19 | 切到 WebSocket 传输 → 重连成功 → WS 推送读输入 | 575ms / 207ms，stub 日志 `ws:open`，`I0.2 = 1` |
+| 20 | 全流程无前端 JS 运行时错误 | 1ms，0 error（断线期网络噪声 4 条按设计排除） |
+| 17 | stub 日志与前端状态条同屏截图 | 499ms，`gateway-stub-log-and-status.png` |
 
 原始记录：[`docs/screenshots/gateway-e2e-result.json`](docs/screenshots/gateway-e2e-result.json)；
 截图：[设置页连接成功](docs/screenshots/gateway-settings-connected.png) ·

@@ -1,131 +1,152 @@
 {
-  "generatedAt": "2026-12-19T10:52:26.689Z",
+  "generatedAt": "2026-12-19T10:58:01.356Z",
   "results": [
     {
       "name": "E2E-00 本地网关 stub 启动（HTTP + WS）",
       "ok": true,
       "detail": "http://127.0.0.1:8090（ws /ws）",
-      "ms": 179
+      "ms": 189,
+      "durationMs": 189
     },
     {
       "name": "E2E-01 设置页打开（含按需加载）",
       "ok": true,
-      "detail": "打开耗时 135ms（懒加载 SettingsOverlay）",
-      "ms": 3098
+      "detail": "打开耗时 150ms（懒加载 SettingsOverlay）",
+      "ms": 3235,
+      "durationMs": 3046
     },
     {
       "name": "E2E-02 设置页可填地址与端口（端口由地址派生）",
       "ok": true,
       "detail": "地址 http://127.0.0.1:18999 · 端口框 18999",
-      "ms": 3309
+      "ms": 3452,
+      "durationMs": 217
     },
     {
       "name": "E2E-03 连接测试识别「网关无响应」",
       "ok": true,
-      "detail": "连接测试 18:52:21 · 错误类型：网关无响应：【网关无响应】http://127.0.0.1:18999/api/health（请确认网关已启动、端口正（29ms）",
-      "ms": 3491
+      "detail": "连接测试 18:57:56 · 错误类型：网关无响应：【网关无响应】http://127.0.0.1:18999/api/health（请确认网关已启动、端口正（32ms）",
+      "ms": 3637,
+      "durationMs": 185
     },
     {
       "name": "E2E-04 连接测试识别「协议错误」（200 但不是网关 JSON）",
       "ok": true,
-      "detail": "连接测试 18:52:22 · 错误类型：协议错误：【协议错误】健康检查返回的不是 JSON（http://127.0.0.1:8091/api/health），请确认这是 Mod",
-      "ms": 3935
+      "detail": "连接测试 18:57:57 · 错误类型：协议错误：【协议错误】健康检查返回的不是 JSON（http://127.0.0.1:8091/api/health），请确认这是 Mod",
+      "ms": 4107,
+      "durationMs": 470
     },
     {
       "name": "E2E-05 连接测试通过：网关可达 + 协议匹配",
       "ok": true,
-      "detail": "连接测试 18:52:23：网关可达：http://127.0.0.1:8090（服务 laddermind-gateway-stub / 协议 modbus-tcp；传输 HTTP，站号 1）（端口 8090）",
-      "ms": 4670
+      "detail": "连接测试 18:57:57：网关可达：http://127.0.0.1:8090（服务 laddermind-gateway-stub / 协议 modbus-tcp；传输 HTTP，站号 1）（端口 8090）",
+      "ms": 4506,
+      "durationMs": 399
     },
     {
       "name": "E2E-06 连接后顶栏显示「真实 PLC 网关 · 已连接」",
       "ok": true,
-      "detail": "顶栏 已连接 / PLC 模式徽标「PLC 模式真实 PLC 网关」（24ms）",
-      "ms": 5044
+      "detail": "顶栏 已连接 / PLC 模式徽标「PLC 模式真实 PLC 网关」（26ms）",
+      "ms": 4866,
+      "durationMs": 360
     },
     {
       "name": "E2E-07 stub 侧强制 X0 = 1",
       "ok": true,
       "detail": "POST /api/force → 200",
-      "ms": 5827
+      "ms": 5661,
+      "durationMs": 795
     },
     {
       "name": "E2E-08 前端变量表读到 X0 = 1（网关 → 前端）",
       "ok": true,
       "detail": "I0.0 = 1（来源 本地程序）",
-      "ms": 5934
+      "ms": 5763,
+      "durationMs": 102
     },
     {
       "name": "E2E-09 前端写 Q0.0 → stub 侧线圈 100（Y0）= 1",
       "ok": true,
       "detail": "GET /api/coils?start=100 → values[0]=1，Y 区 100000000000000000",
-      "ms": 5937
+      "ms": 5768,
+      "durationMs": 5
     },
     {
       "name": "E2E-10 停掉 stub → N 秒内转「已回退」",
       "ok": true,
-      "detail": "回退耗时 406ms（预算 5000ms）；顶栏徽标「PLC 模式真实 PLC 网关未连接已回退」",
-      "ms": 6505
+      "detail": "回退耗时 410ms（预算 5000ms）；顶栏徽标「PLC 模式真实 PLC 网关未连接已回退」",
+      "ms": 6356,
+      "durationMs": 588
     },
     {
       "name": "E2E-11 回退原因可见（Toast 文案含原因）",
       "ok": true,
       "detail": "真实 PLC 网关连接中断：【网关无响应】http://127.0.0.1:8090/api/coils?start=0&count=18&unitId=1（请确认网关已启动、端口正确，并允许本站跨域）。已回退到模拟 PLC，演示不受影响。",
-      "ms": 6506
+      "ms": 6357,
+      "durationMs": 1
     },
     {
       "name": "E2E-12 回退后仿真继续扫描（未暂停 / 未复位）",
       "ok": true,
       "detail": "扫描 10 → 14",
-      "ms": 6507
+      "ms": 6358,
+      "durationMs": 1
     },
     {
       "name": "E2E-13 设置页显示回退横幅（含原因）",
       "ok": true,
       "detail": "已自动回退模拟 PLC原因：【网关无响应】http://127.0.0.1:8090/api/coils?start=0&count=18&unitId=1（请确认网关已启动、端口正确，并允许本站跨域）（来自modbus-gateway）。仿真与演示不受影响。",
-      "ms": 6658
+      "ms": 6515,
+      "durationMs": 157
     },
     {
       "name": "E2E-14 重启 stub 成功",
       "ok": true,
       "detail": "http://127.0.0.1:8090 再次可达",
-      "ms": 6807
+      "ms": 6664,
+      "durationMs": 149
     },
     {
       "name": "E2E-15 重启后手动重连成功（顶栏回到「已连接」）",
       "ok": true,
-      "detail": "重连耗时 18ms",
-      "ms": 6825
+      "detail": "重连耗时 15ms",
+      "ms": 6679,
+      "durationMs": 15
     },
     {
       "name": "E2E-16 重连后 I/O 继续可用（X1 = 1）",
       "ok": true,
       "detail": "I0.1 = 1",
-      "ms": 7034
+      "ms": 6889,
+      "durationMs": 210
     },
     {
       "name": "E2E-18 WebSocket 传输连接成功（/ws 通道）",
       "ok": true,
-      "detail": "切到 ws 后顶栏仍为已连接（配置 http://127.0.0.1:8090）；stub 日志：[2026-12-19T10:52:25.994Z] ws:open {\"clients\":1}",
-      "ms": 7609
+      "detail": "切到 ws 后顶栏仍为已连接（配置 http://127.0.0.1:8090）；stub 日志：[2026-12-19T10:58:00.549Z] ws:open {\"clients\":1}",
+      "ms": 7464,
+      "durationMs": 575
     },
     {
       "name": "E2E-19 WS 推送通道读输入（X2 = 1）",
       "ok": true,
       "detail": "I0.2 = 1",
-      "ms": 7716
+      "ms": 7671,
+      "durationMs": 207
     },
     {
       "name": "E2E-20 全流程无前端 JS 运行时错误",
       "ok": true,
       "detail": "0 error（断线期间浏览器网络噪声 4 条已按设计排除）",
-      "ms": 7716
+      "ms": 7672,
+      "durationMs": 1
     },
     {
       "name": "E2E-17 stub 日志与前端状态条同屏截图",
       "ok": true,
       "detail": "docs/screenshots/gateway-stub-log-and-status.png",
-      "ms": 8196
+      "ms": 8171,
+      "durationMs": 499
     }
   ],
   "failures": 0
