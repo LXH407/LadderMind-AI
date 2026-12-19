@@ -23,6 +23,7 @@ import { simStore } from '../store/simStore';
 import { aiStore } from '../store/aiStore';
 import { uiStore } from '../store/uiStore';
 import { recordEmergencyStop, releaseEmergencyStop } from '../store/logStore';
+import { normalizeAddress } from '../utils/address';
 import { appendLog } from '../store/logStore';
 import { buildTemplateProject, listTemplates } from '../templates';
 import { selectVariableRows } from '../store/selectors';
@@ -288,10 +289,13 @@ export function executeCommand<T extends RemoteWireCommandType>(
     }
     case 'FORCE_INPUT': {
       const payload = command.payload as RemoteCommandPayloadMap['FORCE_INPUT'];
-      const address = String(payload.address ?? '').toUpperCase();
+      const check = normalizeAddress(String(payload.address ?? ''));
+      const address = check.normalized;
       const variable = project.variables.find((item) => item.address === address);
-      if (!/^X\d{1,3}$/.test(address) || !variable) {
-        return reject(`地址非法：仅支持工程中已定义的 X 区输入（收到 ${address || '空'}）`);
+      if (!check.ok || !address.startsWith('X') || !variable) {
+        return reject(
+          `地址非法：仅支持工程中已定义的输入（X 或 I 写法，收到 ${String(payload.address ?? '空')}）`,
+        );
       }
       if (variable.remoteState === 'blocked') return reject(`${address} 禁止远程写入`);
       const current = Boolean(sim.values[address]);
@@ -308,8 +312,9 @@ export function executeCommand<T extends RemoteWireCommandType>(
     }
     case 'RELEASE_FORCE': {
       const payload = command.payload as RemoteCommandPayloadMap['RELEASE_FORCE'];
-      const address = String(payload.address ?? '').toUpperCase();
-      if (!/^[XM]\d{1,3}$/.test(address)) return reject(`地址非法：${address || '空'}`);
+      const check = normalizeAddress(String(payload.address ?? ''));
+      const address = check.normalized;
+      if (!check.ok || !/^[XM]/.test(address)) return reject(`地址非法：${String(payload.address ?? '空')}`);
       simStore.dispatch({ type: 'sim/force', address, value: null });
       appendLog(context.source === 'remote' ? 'remote' : 'local', 'RELEASE_FORCE', `解除 ${address} 强制`, {
         commandId: command.id,

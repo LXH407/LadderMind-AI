@@ -1,6 +1,7 @@
-import { Fragment } from 'react';
+import { Fragment, memo } from 'react';
 import type { LadderElement, Rung, SimTimerRuntime } from '../../types';
 import { ELEMENT_GLYPHS, ELEMENT_KIND_LABELS } from '../../constants/addresses';
+import { useFormatAddress } from '../../hooks/useAddressDisplay';
 import { projectStore } from '../../store/projectStore';
 import { formatDuration } from '../../utils/time';
 import { toPercent } from '../../utils/format';
@@ -8,6 +9,7 @@ import { toPercent } from '../../utils/format';
 interface Stage {
   key: string;
   kind: 'single' | 'group';
+  branches: LadderElement[][];
   elements: LadderElement[];
 }
 
@@ -19,29 +21,46 @@ function buildStages(elements: LadderElement[]): Stage[] {
     const element = elements[cursor];
     if (element.parallelGroup) {
       const groupId = element.parallelGroup;
-      const group: LadderElement[] = [];
+      const groupElements: LadderElement[] = [];
       let scan = cursor;
       while (scan < elements.length && elements[scan].parallelGroup === groupId) {
-        group.push(elements[scan]);
+        groupElements.push(elements[scan]);
         scan += 1;
       }
-      stages.push({ key: `group-${groupId}-${cursor}`, kind: 'group', elements: group });
+      // 同一 parallelBranch 的元件在同一支路内串联
+      const branchMap = new Map<string, LadderElement[]>();
+      groupElements.forEach((groupElement, branchIndex) => {
+        const key =
+          groupElement.parallelBranch !== undefined ? `b${groupElement.parallelBranch}` : `i${branchIndex}`;
+        const list = branchMap.get(key);
+        if (list) list.push(groupElement);
+        else branchMap.set(key, [groupElement]);
+      });
+      stages.push({
+        key: `group-${groupId}-${cursor}`,
+        kind: 'group',
+        branches: Array.from(branchMap.values()),
+        elements: groupElements,
+      });
       cursor = scan;
       continue;
     }
-    stages.push({ key: element.id, kind: 'single', elements: [element] });
+    stages.push({ key: element.id, kind: 'single', branches: [[element]], elements: [element] });
     cursor += 1;
   }
   return stages;
 }
 
-function stageConductive(stage: Stage, elementStates: Record<string, boolean>): boolean {
-  if (stage.kind === 'group') {
-    return stage.elements.some((element) => Boolean(elementStates[element.id]));
-  }
-  const element = stage.elements[0];
+function elementConductive(element: LadderElement, elementStates: Record<string, boolean>): boolean {
   if (element.kind === 'TON' || element.kind === 'INTERLOCK') return true;
   return Boolean(elementStates[element.id]);
+}
+
+function stageConductive(stage: Stage, elementStates: Record<string, boolean>): boolean {
+  if (stage.kind === 'single') return elementConductive(stage.elements[0], elementStates);
+  return stage.branches.some((branch) =>
+    branch.every((element) => elementConductive(element, elementStates)),
+  );
 }
 
 interface ElementNodeProps {
@@ -54,9 +73,11 @@ interface ElementNodeProps {
 }
 
 function ElementNode({ element, energized, selected, names, timer, onSelect }: ElementNodeProps) {
-  const address = element.address;
+  const format = useFormatAddress();
+  const address = format(element.address);
   const isInterlock = element.kind === 'INTERLOCK';
-  const name = isInterlock ? element.interlock?.note ?? '互锁标注' : names[address] ?? '';
+  const interlockTarget = element.interlock?.targetAddress ? format(element.interlock.targetAddress) : '';
+  const name = isInterlock ? element.interlock?.note ?? '互锁标注' : names[element.address] ?? '';
   const classes = [
     'lm-el',
     `lm-el--${element.kind.toLowerCase()}`,
@@ -70,12 +91,13 @@ function ElementNode({ element, energized, selected, names, timer, onSelect }: E
     <button
       type="button"
       className={classes}
-      data-address={address || undefined}
+      data-address={element.address || undefined}
+      data-display-address={address || undefined}
       aria-pressed={selected}
-      aria-label={`${ELEMENT_KIND_LABELS[element.kind]} ${isInterlock ? element.interlock?.targetAddress ?? '' : address} ${
+      aria-label={`${ELEMENT_KIND_LABELS[element.kind]} ${isInterlock ? interlockTarget : address} ${
         energized ? '得电' : '未得电'
       }`}
-      title={`${ELEMENT_KIND_LABELS[element.kind]} ${isInterlock ? `互锁 ${element.interlock?.targetAddress ?? ''}` : address}${
+      title={`${ELEMENT_KIND_LABELS[element.kind]} ${isInterlock ? `互锁 ${interlockTarget}` : address}${
         name ? ` · ${name}` : ''
       }${element.kind === 'TON' && element.presetMs ? ` · 预设 ${formatDuration(element.presetMs)}` : ''}`}
       onClick={(event) => {
@@ -87,7 +109,7 @@ function ElementNode({ element, energized, selected, names, timer, onSelect }: E
         {ELEMENT_GLYPHS[element.kind]}
       </span>
       {isInterlock ? (
-        <span className="lm-el__addr">互锁 {element.interlock?.targetAddress ?? ''}</span>
+        <span className="lm-el__addr">互锁 {interlockTarget}</span>
       ) : (
         <span className="lm-el__addr">{address}</span>
       )}
@@ -127,7 +149,7 @@ interface RungRowProps {
 }
 
 /** 单个梯级：序号 + 可编辑注释 + 串联/并联元件 + 行内操作 */
-export function RungRow({
+function RungRowComponent({
   rung,
   index,
   selected,
@@ -146,6 +168,13 @@ export function RungRow({
   const stages = buildStages(rung.elements);
   const hasGroup = rung.elements.some((element) => element.group);
   const parallelGroups = new Set(rung.elements.map((element) => element.parallelGroup).filter(Boolean)).size;
+  const branchCount = new Set(
+    rung.elements
+      .filter((element) => element.parallelGroup)
+      .map((element, branchIndex) =>
+        element.parallelBranch !== undefined ? `${element.parallelGroup}#${element.parallelBranch}` : `${element.parallelGroup}#i${branchIndex}`,
+      ),
+  ).size;
 
   let prefix = true;
   const wires = stages.map((stage) => {
@@ -158,11 +187,28 @@ export function RungRow({
   const timerOf = (element: LadderElement): SimTimerRuntime | undefined =>
     timers.find((timer) => timer.elementId === element.id) ?? timers.find((timer) => timer.address === element.address);
 
+  // 支路内导线：串联链上「前面全部导通」才点亮
+  const branchWires = new Map<string, boolean[]>();
+  stages.forEach((stage) => {
+    if (stage.kind !== 'group') return;
+    stage.branches.forEach((branch, branchIndex) => {
+      const flags: boolean[] = [];
+      let accumulator = true;
+      branch.forEach((element) => {
+        flags.push(accumulator);
+        accumulator = accumulator && elementConductive(element, elementStates);
+      });
+      branchWires.set(`${stage.key}-b${branchIndex}`, flags);
+    });
+  });
+
   return (
     <div
       className={`lm-rung${selected ? ' is-selected' : ''}${active ? ' is-active' : ''}${
         rung.disabled ? ' is-disabled' : ''
       }`}
+      data-rung-id={rung.id}
+      data-rung-order={index + 1}
       data-energized={energized ? 'true' : 'false'}
       onClick={onSelectRung}
     >
@@ -182,7 +228,14 @@ export function RungRow({
           onClick={(event) => event.stopPropagation()}
         />
         {hasGroup ? <span className="lm-rung__tag">互锁组</span> : null}
-        {parallelGroups > 0 ? <span className="lm-rung__tag lm-rung__tag--parallel">并联 {parallelGroups}</span> : null}
+        {parallelGroups > 0 ? (
+          <span
+            className="lm-rung__tag lm-rung__tag--parallel"
+            title={`共 ${parallelGroups} 个并联组 / ${branchCount} 条支路（支路内可串联）`}
+          >
+            并联 {parallelGroups}
+          </span>
+        ) : null}
         {energized ? <span className="lm-rung__tag lm-rung__tag--on">导通</span> : null}
         <div className="lm-rung__actions">
           <button
@@ -244,16 +297,28 @@ export function RungRow({
               />
             ) : (
               <span className="lm-stage" role="group" aria-label="并联支路">
-                {stage.elements.map((element) => (
-                  <span key={element.id} className="lm-branch">
-                    <ElementNode
-                      element={element}
-                      energized={Boolean(elementStates[element.id])}
-                      selected={element.id === selectedElementId}
-                      names={names}
-                      timer={timerOf(element)}
-                      onSelect={() => onSelectElement(element.id)}
-                    />
+                {stage.branches.map((branch, branchIndex) => (
+                  <span key={`${stage.key}-b${branchIndex}`} className="lm-branch">
+                    {branch.map((element, elementIndex) => (
+                      <Fragment key={element.id}>
+                        {elementIndex > 0 ? (
+                          <span
+                            className={`lm-branch__wire${
+                              branchWires.get(`${stage.key}-b${branchIndex}`)?.[elementIndex] ? ' is-active' : ''
+                            }`}
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                        <ElementNode
+                          element={element}
+                          energized={Boolean(elementStates[element.id])}
+                          selected={element.id === selectedElementId}
+                          names={names}
+                          timer={timerOf(element)}
+                          onSelect={() => onSelectElement(element.id)}
+                        />
+                      </Fragment>
+                    ))}
                   </span>
                 ))}
               </span>
@@ -266,5 +331,39 @@ export function RungRow({
     </div>
   );
 }
+
+/**
+ * 只在与本梯级相关的仿真切片变化时重渲染：
+ * 64 梯级 × 16 元件时，扫描每帧只更新少数梯级，避免整表重绘。
+ */
+function areEqual(previous: RungRowProps, next: RungRowProps): boolean {
+  if (
+    previous.rung !== next.rung ||
+    previous.index !== next.index ||
+    previous.selected !== next.selected ||
+    previous.active !== next.active ||
+    previous.energized !== next.energized ||
+    previous.selectedElementId !== next.selectedElementId ||
+    previous.locked !== next.locked ||
+    previous.names !== next.names ||
+    previous.onSelectRung !== next.onSelectRung
+  ) {
+    return false;
+  }
+  for (const element of next.rung.elements) {
+    if (Boolean(previous.elementStates[element.id]) !== Boolean(next.elementStates[element.id])) return false;
+  }
+  if (previous.timers !== next.timers) {
+    for (const element of next.rung.elements) {
+      if (element.kind !== 'TON') continue;
+      const before = previous.timers.find((timer) => timer.elementId === element.id || timer.address === element.address);
+      const after = next.timers.find((timer) => timer.elementId === element.id || timer.address === element.address);
+      if (before?.elapsedMs !== after?.elapsedMs || before?.done !== after?.done) return false;
+    }
+  }
+  return true;
+}
+
+export const RungRow = memo(RungRowComponent, areEqual);
 
 export default RungRow;

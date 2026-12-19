@@ -8,6 +8,7 @@ import type {
   SimExplainCard,
   SimVerdict,
 } from '../../types';
+import { useFormatAddress, useLocalizeAddressText } from '../../hooks/useAddressDisplay';
 import { useStoreSelector } from '../../store/hooks';
 import { simStore } from '../../store/simStore';
 import type { SimState } from '../../types';
@@ -159,11 +160,12 @@ export function DiagnosisCardView({
   onLocate: CardCallbacks['onLocate'];
 }) {
   const canFix = Boolean(card.diff && card.diff.ops.length > 0);
+  const localize = useLocalizeAddressText();
   return (
     <CardShell
       kind="diagnosis"
       level={card.level}
-      title={card.title}
+      title={localize(card.title)}
       badge={card.rungIndex ? `R${card.rungIndex}` : '全局'}
       applyState={card.applyState}
       footer={
@@ -196,11 +198,11 @@ export function DiagnosisCardView({
         </div>
         <div className="lm-card__field">
           <dt>原因</dt>
-          <dd>{card.reason}</dd>
+          <dd>{localize(card.reason)}</dd>
         </div>
         <div className="lm-card__field">
           <dt>修复建议</dt>
-          <dd>{card.suggestion}</dd>
+          <dd>{localize(card.suggestion)}</dd>
         </div>
       </dl>
     </CardShell>
@@ -210,17 +212,18 @@ export function DiagnosisCardView({
 /* ============================ 预测卡 ============================ */
 
 export function PredictCardView({ card, onOpenDiff }: { card: PredictCard; onOpenDiff: CardCallbacks['onOpenDiff'] }) {
+  const format = useFormatAddress();
   const preview = card.rungSuggestion ? describeRungElements(card.rungSuggestion.elements) : '';
   const variableTags = useMemo(() => {
     const tags: string[] = [];
     card.diff?.ops.forEach((op) => {
-      if (op.type === 'add-variable') tags.push(`${op.variable.address} ${op.variable.name}`);
+      if (op.type === 'add-variable') tags.push(`${format(op.variable.address)} ${op.variable.name}`);
     });
     if (tags.length === 0 && card.variableSuggestion) {
-      tags.push(`${card.variableSuggestion.address} ${card.variableSuggestion.name}`);
+      tags.push(`${format(card.variableSuggestion.address)} ${card.variableSuggestion.name}`);
     }
     return tags;
-  }, [card]);
+  }, [card, format]);
   const canApply = Boolean(card.diff && card.diff.ops.length > 0);
 
   return (
@@ -275,6 +278,7 @@ export function PredictCardView({ card, onOpenDiff }: { card: PredictCard; onOpe
 const VERDICT_LABEL: Record<SimVerdict, string> = { pass: '排除', fail: '命中', check: '核对' };
 
 export function SimExplainCardView({ card }: { card: SimExplainCard }) {
+  const format = useFormatAddress();
   const addresses = card.refs.map((ref) => ref.address);
   const selectSignature = useCallback(
     (state: SimState) => addresses.map((address) => String(state.values[address] ?? '')).join('|'),
@@ -310,7 +314,7 @@ export function SimExplainCardView({ card }: { card: SimExplainCard }) {
       <div className="lm-card__chips">
         {card.refs.map((ref) => (
           <span key={ref.address} className={`lm-card__chip${ref.key ? ' is-key' : ''}`}>
-            <span className="lm-card__chip-addr">{ref.address}</span>
+            <span className="lm-card__chip-addr">{format(ref.address)}</span>
             <span className="lm-card__chip-value">{renderValue(ref.address, ref.value)}</span>
             <span className="lm-card__chip-name">{ref.name}</span>
           </span>
@@ -322,7 +326,7 @@ export function SimExplainCardView({ card }: { card: SimExplainCard }) {
           {card.checkOrder.map((step) => (
             <li key={`${step.step}-${step.address}`} className={`lm-card__check-row is-${step.verdict}`}>
               <span className="lm-card__check-step">{step.step}</span>
-              <span className="lm-card__check-addr">{step.address}</span>
+              <span className="lm-card__check-addr">{format(step.address)}</span>
               <span className="lm-card__check-value">{renderValue(step.address, step.value)}</span>
               <span className={`lm-card__check-verdict is-${step.verdict}`}>{VERDICT_LABEL[step.verdict]}</span>
               <span className="lm-card__check-note">{step.note}</span>

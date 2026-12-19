@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { deleteRung, moveRung } from '../../store/actions';
 import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
@@ -22,9 +22,23 @@ export function RungList({ selectedRungId, selectedElementId, locked, onSelectRu
   const timers = useStoreSelector(simStore, (state) => state.timers);
   const activeRungId = useStoreSelector(simStore, (state) => state.activeRungId);
   const names = useMemo(() => selectVariableNames(project), [project]);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  // 新增 / 插入 / 复制 / 移动后自动滚动定位到目标梯级
+  useEffect(() => {
+    if (!selectedRungId) return;
+    const list = listRef.current;
+    const node = list?.querySelector(`[data-rung-id="${selectedRungId}"]`);
+    if (!list || !(node instanceof HTMLElement)) return;
+    const listRect = list.getBoundingClientRect();
+    const nodeRect = node.getBoundingClientRect();
+    // 目标放到列表上部 1/3，长梯级与 64 梯级时都能立刻看到
+    const offset = nodeRect.top - listRect.top - list.clientHeight / 3;
+    list.scrollTop = Math.max(0, list.scrollTop + offset);
+  }, [selectedRungId, project.rungs.length]);
 
   return (
-    <div className="lm-rung-list">
+    <div className="lm-rung-list" ref={listRef}>
       {project.rungs.map((rung, index) => (
         <RungRow
           key={rung.id}

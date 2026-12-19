@@ -1,4 +1,5 @@
 import type { CoachTurn } from '../../types/faults';
+import { useFormatAddress } from '../../hooks/useAddressDisplay';
 import { noteObserve } from '../../store/blindBoxStore';
 
 function formatCiteValue(value: boolean | number): string {
@@ -16,6 +17,7 @@ interface CoachTurnItemProps {
  * 卡上没有「应用 / 一键修复 / 采纳」按钮 —— 教练只引导观测，不产出修复补丁。
  */
 export function CoachTurnItem({ turn, index }: CoachTurnItemProps) {
+  const format = useFormatAddress();
   if (turn.role === 'student') {
     return (
       <div className="lm-coach-student" aria-label={`学生第 ${index + 1} 轮`}>
@@ -41,7 +43,7 @@ export function CoachTurnItem({ turn, index }: CoachTurnItemProps) {
               title="定位到变量表"
               onClick={() => noteObserve(cite.address)}
             >
-              {cite.address} = {formatCiteValue(cite.value)} · #{cite.scanCount}
+              {format(cite.address)} = {formatCiteValue(cite.value)} · #{cite.scanCount}
             </button>
           ))}
         </div>

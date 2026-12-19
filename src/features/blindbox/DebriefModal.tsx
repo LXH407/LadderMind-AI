@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useFormatAddress } from '../../hooks/useAddressDisplay';
 import { useStoreSelector } from '../../store/hooks';
 import { blindBoxStore, closeDebrief, exportCurrentDebrief } from '../../store/blindBoxStore';
 import type { DebriefReport } from '../../types/faults';
@@ -48,6 +49,7 @@ const GRADE_LABELS: Record<DebriefReport['score']['grade'], string> = {
 export function DebriefModal() {
   const report = useStoreSelector(blindBoxStore, (state) => state.debrief);
   const open = useStoreSelector(blindBoxStore, (state) => state.debriefOpen);
+  const format = useFormatAddress();
   if (!report || !open) return null;
 
   return (
@@ -93,7 +95,7 @@ export function DebriefModal() {
             ) : (
               report.observations.map((item) => (
                 <div key={item.address} className="lm-debrief__obs">
-                  <span className="lm-debrief__mono">{item.address}</span>
+                  <span className="lm-debrief__mono">{format(item.address)}</span>
                   <span className="lm-debrief__mono">
                     {item.samples.map((sample) => `#${sample.scanCount}=${String(sample.value)}`).join(' → ')}
                   </span>
@@ -103,7 +105,7 @@ export function DebriefModal() {
             )}
             {report.integrity.forceMasked ? (
               <p className="lm-debrief__muted">
-                强制记录：{report.integrity.forcedInputs.map((item) => `${item.address}×${item.times}`).join('、')}
+                强制记录：{report.integrity.forcedInputs.map((item) => `${format(item.address)}×${item.times}`).join('、')}
               </p>
             ) : null}
           </Section>
@@ -115,7 +117,7 @@ export function DebriefModal() {
               <ol className="lm-debrief__list">
                 {report.hypotheses.map((item) => (
                   <li key={item.id}>
-                    [{item.category}] {item.address || '—'} · {item.narrative}
+                    [{item.category}] {item.address ? format(item.address) : '—'} · {item.narrative}
                   </li>
                 ))}
               </ol>
@@ -141,7 +143,7 @@ export function DebriefModal() {
             <p>学生表述：{report.rootCause.studentText}</p>
             <p>
               判定：{report.rootCause.verdict} · 标准答案类别 {report.rootCause.groundTruth.category} / 地址{' '}
-              {report.rootCause.groundTruth.address}
+              {format(report.rootCause.groundTruth.address)}
             </p>
             <p className="lm-debrief__muted">{report.rootCause.groundTruth.summary}</p>
           </Section>

@@ -87,6 +87,9 @@
   transition:
     border-color 0.15s ease,
     box-shadow 0.15s ease;
+  /* 64 梯级时浏览器跳过屏外梯级的布局 / 绘制，滚动与扫描保持流畅 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
 }
 
 .lm-rung::before {
@@ -170,6 +173,7 @@
   background: var(--color-bg);
   color: var(--color-text);
   outline: none;
+  box-shadow: 0 0 0 2px var(--color-primary-soft);
 }
 
 .lm-rung__tag {
@@ -277,6 +281,19 @@
 .lm-branch {
   display: flex;
   align-items: center;
+}
+
+/* 支路内串联导线 */
+.lm-branch__wire {
+  flex: 0 0 10px;
+  width: 10px;
+  height: 2px;
+  background: var(--color-border-strong);
+}
+
+.lm-branch__wire.is-active {
+  background: var(--color-success);
+  box-shadow: 0 0 0 0.5px var(--color-success);
 }
 
 /* 元件 */
@@ -548,6 +565,13 @@
 .lm-chip:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.lm-inspector__hint {
+  margin-top: var(--space-2);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--color-text-subtle);
 }
 
 .lm-ladder__hint {

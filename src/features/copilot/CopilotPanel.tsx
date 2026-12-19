@@ -5,6 +5,7 @@ import Panel from '../../components/layout/Panel';
 import { IconCopilot } from '../../components/icons';
 import type { AIDiff, AIIntent, AIProviderConfig, ChatMessage, DiagnosisCard } from '../../types';
 import { SIM_STATUS_LABELS } from '../../constants/addresses';
+import { useLocalizeAddressText } from '../../hooks/useAddressDisplay';
 import { useStoreSelector } from '../../store/hooks';
 import { aiStore } from '../../store/aiStore';
 import { projectStore } from '../../store/projectStore';
@@ -57,6 +58,7 @@ function MessageBubble({
 }) {
   const isUser = message.role === 'user';
   const providerLabel = PROVIDER_LABEL[message.providerId ?? 'demo'] ?? '演示模式';
+  const localize = useLocalizeAddressText();
 
   return (
     <div className={`lm-msg lm-msg--${message.role}`}>
@@ -70,7 +72,7 @@ function MessageBubble({
           <div className="lm-msg__content">
             {message.content.split('\n').map((line, lineIndex) => (
               <p key={`${message.id}-${lineIndex}`} className="lm-msg__line">
-                {line || '\u00a0'}
+                {line ? (isUser ? line : localize(line)) : '\u00a0'}
               </p>
             ))}
           </div>

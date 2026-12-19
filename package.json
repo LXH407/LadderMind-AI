@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "rules:check": "node scripts/rules-check.mjs",
+    "compat:check": "node scripts/compat-check.mjs",
     "qa": "node scripts/qa/run-qa.mjs"
   },
   "dependencies": {

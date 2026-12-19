@@ -3,6 +3,7 @@
  * 供上下文摘要、ST 生成、Diff 预览共用（纯函数，无副作用）。
  */
 import type { LadderElement, Rung } from '../types';
+import { formatAddress } from '../utils/address';
 
 /** 会写入地址的元件 */
 const WRITE_KINDS: ReadonlyArray<LadderElement['kind']> = ['COIL', 'SET', 'RESET', 'TON'];
@@ -11,17 +12,35 @@ export function isWriteKind(kind: LadderElement['kind']): boolean {
   return WRITE_KINDS.includes(kind);
 }
 
-/** 单个元件的简短描述，例如 `NC X2` / `TON T0 3000ms` */
+/** 单个元件的简短描述，例如 `NC I0.2` / `TON T0 3000ms`（地址按 IEC 习惯显示） */
 export function describeElement(element: LadderElement): string {
-  const base = `${element.kind} ${element.address}`.trim();
+  const address = element.address ? formatAddress(element.address, 'iec') : '';
+  const base = `${element.kind} ${address}`.trim();
   if (element.kind === 'TON' && element.presetMs) return `${base} ${element.presetMs}ms`;
-  if (element.kind === 'INTERLOCK') return `互锁 ${element.address || element.interlock?.targetAddress || ''}`.trim();
+  if (element.kind === 'INTERLOCK') {
+    const target = element.interlock?.targetAddress ? formatAddress(element.interlock.targetAddress, 'iec') : '';
+    return `互锁 ${target || element.address || ''}`.trim();
+  }
   return base;
+}
+
+/** 并联组按 parallelBranch 拆支路：支路内 `·`，支路间 `∥` */
+function describeGroup(groupElements: LadderElement[]): string {
+  const branches = new Map<string, string[]>();
+  groupElements.forEach((element, branchIndex) => {
+    const key = element.parallelBranch !== undefined ? `b${element.parallelBranch}` : `i${branchIndex}`;
+    const branch = branches.get(key) ?? [];
+    branch.push(describeElement(element));
+    branches.set(key, branch);
+  });
+  return Array.from(branches.values())
+    .map((branch) => (branch.length > 1 ? `(${branch.join(' · ')})` : branch[0]))
+    .join(' ∥ ');
 }
 
 /**
  * 梯级元件序列 → 一个字符串。
- * 并联组（parallelGroup 相同且连续）写成 `(X1 ∥ M0)`。
+ * 并联组写成 `(X1 ∥ M0)`；并联中再串联写成 `((A · B) ∥ C)`。
  */
 export function describeRungElements(elements: LadderElement[]): string {
   const parts: string[] = [];
@@ -34,12 +53,12 @@ export function describeRungElements(elements: LadderElement[]): string {
       index += 1;
       continue;
     }
-    const branches: string[] = [];
+    const groupElements: LadderElement[] = [];
     while (index < elements.length && elements[index].parallelGroup === group) {
-      branches.push(describeElement(elements[index]));
+      groupElements.push(elements[index]);
       index += 1;
     }
-    parts.push(branches.length > 1 ? `(${branches.join(' ∥ ')})` : branches[0]);
+    parts.push(`(${describeGroup(groupElements)})`);
   }
   return parts.join(' → ');
 }
@@ -59,12 +78,12 @@ export function rungToLines(rung: Rung): string[] {
   return rung.elements.map((element) => describeElement(element));
 }
 
-/** 变量一行：`X0 · 正转启动按钮 · BOOL · 初值 0` */
+/** 变量一行：`I0.0 · 正转启动按钮 · BOOL · 初值 0` */
 export function describeVariableLine(variable: {
   address: string;
   name: string;
   type: string;
   value: boolean | number;
 }): string {
-  return `${variable.address} · ${variable.name} · ${variable.type} · 初值 ${variable.type === 'BOOL' ? (variable.value ? '1' : '0') : String(variable.value)}`;
+  return `${formatAddress(variable.address, 'iec')} · ${variable.name} · ${variable.type} · 初值 ${variable.type === 'BOOL' ? (variable.value ? '1' : '0') : String(variable.value)}`;
 }

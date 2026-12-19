@@ -1,4 +1,5 @@
 import type { PlantState, SimTimerRuntime } from '../../../types';
+import { useFormatAddress } from '../../../hooks/useAddressDisplay';
 import { formatDuration } from '../../../utils/time';
 import { toPercent } from '../../../utils/format';
 
@@ -10,6 +11,7 @@ interface MotorPlantProps {
 
 /** 电机正反转：Y0 正转、Y1 反转，转向与转速由真实输出驱动 */
 export function MotorPlant({ plant, timers, animations }: MotorPlantProps) {
+  const format = useFormatAddress();
   const direction = plant.motorDirection;
   const label = direction === 1 ? '正转' : direction === -1 ? '反转' : '停止';
   const timer = timers[0];
@@ -33,7 +35,7 @@ export function MotorPlant({ plant, timers, animations }: MotorPlantProps) {
         <span className="lm-plant__meta">Y0 正转 / Y1 反转</span>
         {timer ? (
           <span className="lm-plant__meta">
-            {timer.address} {timer.done ? '已完成' : formatDuration(timer.remainMs)}
+            {format(timer.address)} {timer.done ? '已完成' : formatDuration(timer.remainMs)}
             <span className="lm-plant__bar" aria-hidden="true">
               <span style={{ width: `${toPercent(timer.elapsedMs, timer.presetMs)}%` }} />
             </span>

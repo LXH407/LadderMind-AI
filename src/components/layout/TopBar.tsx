@@ -6,7 +6,15 @@ import Badge from '../common/Badge';
 import Button from '../common/Button';
 import { IconDownload, IconLogo, IconTheme, IconUpload } from '../icons';
 import { CONNECTION_LABELS, SIM_STATUS_LABELS } from '../../constants/addresses';
-import { exportCurrentProject, importProjectFile, setMobileMode, setPlcMode, toggleTheme } from '../../store/actions';
+import {
+  exportCurrentProject,
+  importProjectFile,
+  setAddressConvention,
+  setMobileMode,
+  setPlcMode,
+  toggleTheme,
+} from '../../store/actions';
+import { useAddressConvention } from '../../hooks/useAddressDisplay';
 import { adapterStore } from '../../store/adapterStore';
 import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
@@ -64,6 +72,7 @@ export function TopBar({ variant }: TopBarProps) {
   const simStatus = useStoreSelector(simStore, (state) => state.status);
   const connection = useStoreSelector(remoteStore, (state) => state.session.connection);
   const theme = useStoreSelector(uiStore, (state) => state.theme);
+  const addressConvention = useAddressConvention();
   const plcMode = useStoreSelector(uiStore, (state) => state.plcMode);
   const mobileMode = useStoreSelector(uiStore, (state) => state.mobileMode);
   const adapterMode = useStoreSelector(adapterStore, (state) => state.mode);
@@ -121,6 +130,16 @@ export function TopBar({ variant }: TopBarProps) {
             <Button
               size="sm"
               variant="ghost"
+              className="lm-topbar__addr-toggle"
+              aria-label="切换地址显示约定"
+              title={addressConvention === 'iec' ? '当前显示 I/Q/M，点击切换为 X/Y' : '当前显示 X/Y，点击切换为 I/Q/M'}
+              onClick={() => setAddressConvention(addressConvention === 'iec' ? 'legacy' : 'iec')}
+            >
+              {addressConvention === 'iec' ? 'I/Q' : 'X/Y'}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
               aria-label="导入项目 JSON"
               icon={<IconUpload size={16} />}
               onClick={() => fileInputRef.current?.click()}
@@ -133,13 +152,6 @@ export function TopBar({ variant }: TopBarProps) {
               onClick={exportCurrentProject}
             />
             <TemplateMenu compact />
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-label="切换主题"
-              icon={<IconTheme size={16} />}
-              onClick={toggleTheme}
-            />
           </div>
         </div>
 
@@ -262,6 +274,19 @@ export function TopBar({ variant }: TopBarProps) {
           导出
         </Button>
         <TemplateMenu />
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label="切换地址显示约定"
+          title={
+            addressConvention === 'iec'
+              ? '地址按 IEC 习惯显示为 I/Q/M；点击切换为 X/Y（不改变工程数据）'
+              : '地址按传统写法显示为 X/Y；点击切换为 I/Q/M（不改变工程数据）'
+          }
+          onClick={() => setAddressConvention(addressConvention === 'iec' ? 'legacy' : 'iec')}
+        >
+          地址 {addressConvention === 'iec' ? 'I/Q' : 'X/Y'}
+        </Button>
         <Button
           size="sm"
           variant="ghost"

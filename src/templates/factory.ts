@@ -9,7 +9,7 @@ import type {
   RemoteValueState,
 } from '../types';
 import { PROJECT_SCHEMA_VERSION } from '../types/project';
-import { parseArea } from '../utils/address';
+import { normalizeAddress, parseArea } from '../utils/address';
 import { nowIso } from '../utils/time';
 
 /** 元件配置 */
@@ -22,6 +22,8 @@ export interface ElementSpec {
   group?: string;
   /** 并联分组：同组连续元件构成并联支路 */
   parallelGroup?: string;
+  /** 并联支路编号：同组同号元件在支路内串联 */
+  parallelBranch?: number;
   /** 互锁标注（kind === 'INTERLOCK'） */
   interlock?: { targetAddress: string; note: string };
   comment?: string;
@@ -77,11 +79,13 @@ export function buildProject(spec: ProjectSpec): LadderProject {
     const elements: LadderElement[] = rungSpec.elements.map((elementSpec, elementIndex) => ({
       id: `${rungId}-e${elementIndex + 1}`,
       kind: elementSpec.kind,
-      address: elementSpec.address.toUpperCase(),
+      // 模板允许写 X0 或 I0.0，统一落成规范地址（X0）
+      address: normalizeAddress(elementSpec.address).normalized || elementSpec.address.toUpperCase(),
       label: elementSpec.label,
       presetMs: elementSpec.presetMs,
       group: elementSpec.group,
       parallelGroup: elementSpec.parallelGroup,
+      parallelBranch: elementSpec.parallelBranch,
       interlock: elementSpec.interlock,
       comment: elementSpec.comment,
     }));
@@ -95,7 +99,7 @@ export function buildProject(spec: ProjectSpec): LadderProject {
   });
 
   const variables: Variable[] = spec.variables.map((variableSpec) => {
-    const address = variableSpec.address.toUpperCase();
+    const address = normalizeAddress(variableSpec.address).normalized || variableSpec.address.toUpperCase();
     const area = parseArea(address) ?? 'M';
     const type = deriveType(variableSpec, address);
     const initialValue = variableSpec.initial ?? (type === 'BOOL' ? false : 0);
@@ -128,6 +132,7 @@ export function buildProject(spec: ProjectSpec): LadderProject {
       templateId: spec.templateId,
       tags: spec.tags ?? [],
       intentionalErrors: spec.intentionalErrors ?? false,
+      addressConvention: 'iec',
       author: 'LadderMind AI 示例库',
     },
   };

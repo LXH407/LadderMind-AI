@@ -4,6 +4,7 @@ import Button from '../../components/common/Button';
 import Panel from '../../components/layout/Panel';
 import { IconPause, IconPlay, IconReset, IconStep, IconStop } from '../../components/icons';
 import { SIM_STATUS_LABELS, SPEED_OPTIONS } from '../../constants/addresses';
+import { useAddressConvention, useFormatAddress } from '../../hooks/useAddressDisplay';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { controlSim, setSimSpeed, toggleInput } from '../../store/actions';
 import { openSettings } from '../../store/adapterStore';
@@ -27,6 +28,8 @@ export function SimulationPanel() {
   const project = useStoreSelector(projectStore, (state) => state.project);
   const sim = useStoreSelector(simStore, (state) => state);
   const isMobile = useMediaQuery('(max-width: 899px)');
+  const convention = useAddressConvention();
+  const format = useFormatAddress();
   const inputs = useMemo(() => selectInputs(project), [project]);
   const outputs = useMemo(() => selectOutputs(project), [project]);
   const activeRung = project.rungs.find((rung) => rung.id === sim.activeRungId);
@@ -137,7 +140,8 @@ export function SimulationPanel() {
         <div className="lm-sim__io">
           <div className="lm-sim__io-group">
             <h3 className="lm-sim__io-title">
-              输入 X<span className="lm-sim__io-hint">点击切换（写入输入映像）</span>
+              输入 {convention === 'iec' ? 'I' : 'X'}
+              <span className="lm-sim__io-hint">点击切换（写入输入映像）</span>
             </h3>
             <div className="lm-sim__io-list">
               {inputs.map((variable) => {
@@ -149,10 +153,10 @@ export function SimulationPanel() {
                     className={`lm-io${on ? ' is-on' : ''}`}
                     onClick={() => toggleInput(variable.address, 'local')}
                     aria-pressed={on}
-                    title={`${variable.address} ${variable.name}`}
+                    title={`${format(variable.address)} ${variable.name}`}
                   >
                     <span className="lm-io__dot" aria-hidden="true" />
-                    <span className="lm-io__addr">{variable.address}</span>
+                    <span className="lm-io__addr">{format(variable.address)}</span>
                     <span className="lm-io__name">{variable.name}</span>
                   </button>
                 );
@@ -162,7 +166,8 @@ export function SimulationPanel() {
 
           <div className="lm-sim__io-group">
             <h3 className="lm-sim__io-title">
-              输出 Y<span className="lm-sim__io-hint">只读 · 扫描写入</span>
+              输出 {convention === 'iec' ? 'Q' : 'Y'}
+              <span className="lm-sim__io-hint">只读 · 扫描写入</span>
             </h3>
             <div className="lm-sim__io-list">
               {outputs.map((variable) => {
@@ -171,10 +176,10 @@ export function SimulationPanel() {
                   <div
                     key={variable.id}
                     className={`lm-io lm-io--readonly${on ? ' is-on' : ''}`}
-                    title={`${variable.address} ${variable.name}`}
+                    title={`${format(variable.address)} ${variable.name}`}
                   >
                     <span className="lm-io__dot" aria-hidden="true" />
-                    <span className="lm-io__addr">{variable.address}</span>
+                    <span className="lm-io__addr">{format(variable.address)}</span>
                     <span className="lm-io__name">{variable.name}</span>
                   </div>
                 );
@@ -195,7 +200,7 @@ export function SimulationPanel() {
           ) : (
             sim.timers.map((timer) => (
               <div key={timer.address} className={`lm-timer${timer.done ? ' is-done' : ''}`}>
-                <span className="lm-timer__addr">{timer.address}</span>
+                <span className="lm-timer__addr">{format(timer.address)}</span>
                 <span className="lm-timer__track" aria-hidden="true">
                   <span
                     className="lm-timer__fill"

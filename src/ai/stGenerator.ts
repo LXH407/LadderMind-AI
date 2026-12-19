@@ -1,19 +1,28 @@
 /**
  * 梯形图 → ST（结构化文本）生成器。
  * 演示模式在没有模型的情况下也用它现场生成代码卡，保证「像真的」。
+ *
+ * 地址统一输出 IEC 习惯的 I/Q/M/T（X0 → I0.0、Y0 → Q0.0、M0 → M0.0、T0 → T0），
+ * 与界面默认显示一致；内部项目数据仍是规范 X/Y/M/T 地址。
  */
 import type { LadderElement, LadderProject, Rung } from '../types';
+import { formatAddress } from '../utils/address';
 
 const WRITE_KINDS: ReadonlyArray<LadderElement['kind']> = ['COIL', 'SET', 'RESET', 'TON'];
+
+/** ST 中的地址写法（IEC） */
+function stAddress(address: string): string {
+  return formatAddress(address, 'iec');
+}
 
 function isWrite(element: LadderElement): boolean {
   return WRITE_KINDS.includes(element.kind);
 }
 
-/** 触点表达式：NO → X0，NC → NOT X2；并联组 → (a OR b)；定时器触点写成 T0.Q */
+/** 并联组按 parallelBranch 拆支路：支路内 AND，支路间 OR；老数据每个元件一条支路 */
 function contactsExpression(elements: LadderElement[], timerAddresses: Set<string>): string {
   const contact = (element: LadderElement): string => {
-    const name = timerAddresses.has(element.address) ? `${element.address}.Q` : element.address;
+    const name = timerAddresses.has(element.address) ? `${stAddress(element.address)}.Q` : stAddress(element.address);
     return element.kind === 'NC' ? `NOT ${name}` : name;
   };
   const parts: string[] = [];
@@ -30,28 +39,40 @@ function contactsExpression(elements: LadderElement[], timerAddresses: Set<strin
       index += 1;
       continue;
     }
-    const branches: string[] = [];
+    const groupElements: LadderElement[] = [];
     while (index < elements.length && elements[index].parallelGroup === group) {
-      branches.push(contact(elements[index]));
+      groupElements.push(elements[index]);
       index += 1;
     }
-    parts.push(branches.length > 1 ? `(${branches.join(' OR ')})` : branches[0]);
+    const branches = new Map<string, string[]>();
+    groupElements.forEach((groupElement, branchIndex) => {
+      const key =
+        groupElement.parallelBranch !== undefined ? `b${groupElement.parallelBranch}` : `i${branchIndex}`;
+      const branch = branches.get(key) ?? [];
+      branch.push(contact(groupElement));
+      branches.set(key, branch);
+    });
+    const expressions = Array.from(branches.values()).map((branch) =>
+      branch.length > 1 ? `(${branch.join(' AND ')})` : branch[0],
+    );
+    parts.push(expressions.length > 1 ? `(${expressions.join(' OR ')})` : expressions[0]);
   }
   return parts.length > 0 ? parts.join(' AND ') : 'TRUE';
 }
 
 function writeStatement(write: LadderElement, expression: string): string {
+  const address = stAddress(write.address);
   switch (write.kind) {
     case 'COIL':
-      return `${write.address} := ${expression};`;
+      return `${address} := ${expression};`;
     case 'SET':
-      return `${write.address} := TRUE;`;
+      return `${address} := TRUE;`;
     case 'RESET':
-      return `${write.address} := FALSE;`;
+      return `${address} := FALSE;`;
     case 'TON': {
       const presetMs = write.presetMs ?? 3000;
       const seconds = Math.round((presetMs / 1000) * 10) / 10;
-      return `${write.address}(IN := ${expression}, PT := T#${seconds}s);`;
+      return `${address}(IN := ${expression}, PT := T#${seconds}s);`;
     }
     default:
       return '';
@@ -91,7 +112,7 @@ export function generateSt(project: LadderProject): string {
   const lines: string[] = [`PROGRAM ${programName(project)}`, 'VAR'];
   project.variables.forEach((variable) => {
     const timer = variable.type === 'TIMER' ? ` PT = ${Math.round((variable.presetMs ?? 0) / 100) / 10}s` : '';
-    lines.push(`  ${variable.address} : ${stType(variable)};  (* ${variable.name}${timer} *)`);
+    lines.push(`  ${stAddress(variable.address)} : ${stType(variable)};  (* ${variable.name}${timer} *)`);
   });
   lines.push('END_VAR', '');
 

@@ -7,6 +7,7 @@
  * - 因此同一扫描内同时按下 X0 与 X1 时，Y0、Y1 可能同时亮一个扫描周期（互锁下一扫描生效）。
  */
 import type { LadderProject, SimState } from '../types';
+import { parseAddress } from '../utils/address';
 import type { TimerMemory } from './timers';
 
 /** X 区长度（X0..X17） */
@@ -42,9 +43,8 @@ export function padBits(source: boolean[] | undefined, length: number): boolean[
 
 function parseIndex(address: string | undefined): { area: string; index: number } | null {
   if (!address) return null;
-  const match = /^([XYMT])(\d{1,3})$/i.exec(address.trim());
-  if (!match) return null;
-  return { area: match[1].toUpperCase(), index: Number(match[2]) };
+  const parsed = parseAddress(address);
+  return parsed ? { area: parsed.area, index: parsed.index } : null;
 }
 
 /** 读位：X → 本扫描输入映像；Y/M → 上一扫描末映像；T → 定时器完成位（本扫描实时） */

@@ -3,8 +3,11 @@
  */
 import type { Variable } from './variable';
 
-/** 项目 JSON 结构版本号，用于持久化迁移 */
-export const PROJECT_SCHEMA_VERSION = 1;
+/**
+ * 项目模型版本号（用于持久化与导入迁移）。
+ * v2：新增并联支路内串联（parallelBranch）与地址显示约定元信息。
+ */
+export const PROJECT_SCHEMA_VERSION = 2;
 
 /**
  * 梯形图元件种类。
@@ -25,11 +28,16 @@ export interface LadderElement {
   /** 互锁组标记，例如 'forward-reverse'（梯级级互锁分组） */
   group?: string;
   /**
-   * 并联分组：同一梯级中 parallelGroup 相同的**连续**元件构成一组并联支路，
-   * 每个元件即一条支路。undefined 表示串联主干。
-   * 一个梯级允许多组（不同 id）并联，但不允许嵌套。
+   * 并联分组：同一梯级中 parallelGroup 相同的**连续**元件构成一组并联支路。
+   * undefined 表示串联主干。一个梯级允许多组（不同 id）并联，但不允许嵌套。
+   * 老数据没有 parallelBranch 时，组内每个元件各自算一条支路（向后兼容）。
    */
   parallelGroup?: string;
+  /**
+   * 并联支路编号（可选）：同一 parallelGroup 内编号相同的元件在**同一条支路内串联**，
+   * 不同编号是 OR 关系。用于表达 (A·B) ∥ C 这类「并联中再串联」组合。
+   */
+  parallelBranch?: number;
   /** 互锁标注（kind === 'INTERLOCK' 时填写） */
   interlock?: {
     targetAddress: string;
@@ -59,6 +67,11 @@ export interface ProjectMeta {
   templateId?: string;
   /** 是否为故意包含错误的示例 */
   intentionalErrors?: boolean;
+  /**
+   * 地址显示约定：`iec`（I/Q/M，默认）或 `legacy`（X/Y/M）。
+   * 仅影响展示与输入习惯，内部数据始终保存规范地址（X/Y/M/T/C）。
+   */
+  addressConvention?: 'iec' | 'legacy';
 }
 
 /** 完整梯形图项目 */

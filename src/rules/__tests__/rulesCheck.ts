@@ -8,6 +8,8 @@
 import type { AIDiff, AnyDiffOp, LadderProject, RuleIssue, Rung, Variable } from '../../types';
 import { buildProject, getTemplate } from '../../templates';
 import type { ElementSpec, RungSpec, VariableSpec } from '../../templates';
+import { createInitialSimState, stepSimState } from '../../engine';
+import { formatAddress, normalizeAddress } from '../../utils/address';
 import { BUILTIN_RULES, buildFix, listRules, runRules } from '..';
 
 export interface RuleCheckResult {
@@ -44,11 +46,13 @@ const TEMPLATE_IDS = [
   'broken-interlock',
 ];
 
-const PERF_RUNG_COUNT = 100;
-const PERF_ELEMENTS_PER_RUNG = 12;
+const PERF_RUNG_COUNT = 64;
+const PERF_ELEMENTS_PER_RUNG = 16;
 const PERF_RUNS = 30;
 const PERF_WARMUP = 5;
 const PERF_BUDGET_MS = 20;
+/** 单次扫描预算（64 梯级 × 16 元件，含读输入 / 求值 / 刷新输出） */
+const SCAN_BUDGET_MS = 8;
 
 function cloneProject(project: LadderProject): LadderProject {
   return JSON.parse(JSON.stringify(project)) as LadderProject;
@@ -130,17 +134,39 @@ function buildPerfProject(): LadderProject {
     for (let c = 0; c < contactsPerRung; c += 1) {
       elements.push({ kind: c % 3 === 0 ? ('NC' as const) : ('NO' as const), address: `X${c}` });
     }
-    elements.push({ kind: 'COIL' as const, address: `M${r}` });
+    elements.push({ kind: 'COIL' as const, address: `M${r % 32}` });
     rungs.push({ comment: `性能梯级 ${r + 1}`, elements });
   }
   const variables: VariableSpec[] = [];
   for (let c = 0; c < contactsPerRung; c += 1) {
     variables.push({ address: `X${c}`, name: `输入 X${c}` });
   }
-  for (let r = 0; r < PERF_RUNG_COUNT; r += 1) {
+  for (let r = 0; r < 32; r += 1) {
     variables.push({ address: `M${r}`, name: `中间继电器 M${r}` });
   }
-  return fixture('perf-100x12', rungs, variables);
+  return fixture(`perf-${PERF_RUNG_COUNT}x${PERF_ELEMENTS_PER_RUNG}`, rungs, variables);
+}
+
+/** 扫描引擎性能：连续 stepSimState，统计单次耗时 */
+function measureScanPerformance(project: LadderProject) {
+  let state = createInitialSimState(project);
+  for (let i = 0; i < PERF_WARMUP; i += 1) state = stepSimState(project, state);
+  const samples: number[] = [];
+  for (let i = 0; i < PERF_RUNS; i += 1) {
+    const start = performance.now();
+    state = stepSimState(project, state);
+    samples.push(performance.now() - start);
+  }
+  const sorted = [...samples].sort((left, right) => left - right);
+  const total = samples.reduce((sum, value) => sum + value, 0);
+  return {
+    min: sorted[0],
+    avg: total / samples.length,
+    max: sorted[sorted.length - 1],
+    p95: sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))],
+    samples: samples.length,
+    scanCount: state.scanCount,
+  };
 }
 
 function measurePerformance(project: LadderProject) {
@@ -310,6 +336,146 @@ export function runRuleChecks(): RuleCheckResult {
     if (issue.fix) fixSamples.push({ ruleId: issue.ruleId, diff: issue.fix });
   }
 
+  // ---- 地址约定：I/Q/M ↔ X/Y/M 双向映射与非法提示 ----
+  const addressPairs: Array<[string, string]> = [
+    ['X0', 'I0.0'],
+    ['X9', 'I1.1'],
+    ['Y0', 'Q0.0'],
+    ['Y12', 'Q1.4'],
+    ['M0', 'M0.0'],
+    ['M9', 'M1.1'],
+    ['T0', 'T0'],
+  ];
+  const mapFailures = addressPairs.filter(([canonical, iec]) => {
+    const forward = formatAddress(canonical, 'iec');
+    const backward = normalizeAddress(iec);
+    return forward !== iec || backward.normalized !== canonical || formatAddress(canonical, 'legacy') !== canonical;
+  });
+  check(
+    '地址映射 X0↔I0.0 / Y0↔Q0.0 / M0↔M0.0 / T0↔T0',
+    mapFailures.length === 0,
+    mapFailures.length === 0
+      ? `${addressPairs.map(([c, i]) => `${c}↔${i}`).join(' / ')}`
+      : mapFailures.map(([c, i]) => `${c}→${formatAddress(c, 'iec')}（期望 ${i}）`).join('，'),
+  );
+
+  const legacyInput = normalizeAddress('X0');
+  const iecInput = normalizeAddress('I0.2');
+  check(
+    '输入框同时接受 X0 与 I0.0 并归一化',
+    legacyInput.ok &&
+      legacyInput.normalized === 'X0' &&
+      legacyInput.display === 'I0.0' &&
+      iecInput.ok &&
+      iecInput.normalized === 'X2' &&
+      iecInput.display === 'I0.2',
+    `X0 → 规范 ${legacyInput.normalized} / 显示 ${legacyInput.display}；I0.2 → 规范 ${iecInput.normalized} / 显示 ${iecInput.display}`,
+  );
+
+  const illegalSamples = ['I0.8', 'I3.0', 'NO', ''];
+  const illegalErrors = illegalSamples.map((sample) => normalizeAddress(sample));
+  check(
+    '非法地址给出明确中文错误',
+    illegalErrors.every((result) => !result.ok && Boolean(result.error && /[\u4e00-\u9fa5]/.test(result.error))),
+    illegalErrors.map((result) => `${result.error ?? '缺少错误'}`).join('；'),
+  );
+
+  // ---- 新旧写法规则等价：同一套逻辑分别用 X/Y 与 I/Q 写，判定结果必须一致 ----
+  const eqRungsLegacy: RungSpec[] = [
+    {
+      comment: '启动自锁',
+      elements: [
+        { kind: 'NO', address: 'X0' },
+        { kind: 'NC', address: 'X2' },
+        { kind: 'COIL', address: 'Y0' },
+      ],
+    },
+    { comment: '延时', elements: [{ kind: 'NO', address: 'Y0' }, { kind: 'TON', address: 'T0', presetMs: 1000 }] },
+    { comment: '指示', elements: [{ kind: 'NO', address: 'T0' }, { kind: 'COIL', address: 'Y1' }] },
+  ];
+  const eqRungsIec: RungSpec[] = [
+    {
+      comment: '启动自锁',
+      elements: [
+        { kind: 'NO', address: 'I0.0' },
+        { kind: 'NC', address: 'I0.2' },
+        { kind: 'COIL', address: 'Q0.0' },
+      ],
+    },
+    { comment: '延时', elements: [{ kind: 'NO', address: 'Q0.0' }, { kind: 'TON', address: 'T0', presetMs: 1000 }] },
+    { comment: '指示', elements: [{ kind: 'NO', address: 'T0' }, { kind: 'COIL', address: 'Q0.1' }] },
+  ];
+  const eqVarsLegacy: VariableSpec[] = [
+    { address: 'X0', name: '启动' },
+    { address: 'X2', name: '停止' },
+    { address: 'Y0', name: '电机' },
+    { address: 'Y1', name: '指示灯' },
+    { address: 'T0', name: '延时', type: 'TIMER', presetMs: 1000 },
+  ];
+  const eqVarsIec: VariableSpec[] = [
+    { address: 'I0.0', name: '启动' },
+    { address: 'I0.2', name: '停止' },
+    { address: 'Q0.0', name: '电机' },
+    { address: 'Q0.1', name: '指示灯' },
+    { address: 'T0', name: '延时', type: 'TIMER', presetMs: 1000 },
+  ];
+  const legacyEq = fixture('eq-legacy', eqRungsLegacy, eqVarsLegacy);
+  const iecEq = fixture('eq-iec', eqRungsIec, eqVarsIec);
+  const signature = (project: LadderProject) =>
+    runRules(project)
+      .map((issue) => `${issue.ruleId}|${issue.severity}|${issue.address ?? ''}|${issue.title}`)
+      .sort()
+      .join('\n');
+  const addressSignature = (project: LadderProject) =>
+    project.rungs.flatMap((rung) => rung.elements.map((element) => element.address)).join(',');
+  check(
+    'I/Q 与 X/Y 写法规则判定一致',
+    signature(legacyEq) === signature(iecEq) && addressSignature(legacyEq) === addressSignature(iecEq),
+    `规范地址序列一致=${addressSignature(legacyEq) === addressSignature(iecEq)}；问题签名一致=${signature(legacyEq) === signature(iecEq)}（${signature(iecEq).split('\n').filter(Boolean).length} 条）`,
+  );
+
+  // 并联中再串联：同一支路内 A·B 与另一支路 C 并联，求值等价 (A·B) ∥ C
+  const branchFixture = fixture(
+    'fixture-branch',
+    [
+      {
+        comment: '(I0.0·I0.1) ∥ I0.2 → Q0.0',
+        elements: [
+          { kind: 'NO', address: 'X0', parallelGroup: 'pg', parallelBranch: 0 },
+          { kind: 'NO', address: 'X1', parallelGroup: 'pg', parallelBranch: 0 },
+          { kind: 'NO', address: 'X2', parallelGroup: 'pg', parallelBranch: 1 },
+          { kind: 'COIL', address: 'Y0' },
+        ],
+      },
+    ],
+    [
+      { address: 'X0', name: 'A' },
+      { address: 'X1', name: 'B' },
+      { address: 'X2', name: 'C' },
+      { address: 'Y0', name: '输出' },
+    ],
+  );
+  const branchScan = (inputs: boolean[]): boolean => {
+    let state = createInitialSimState(branchFixture);
+    state = { ...state, values: { ...state.values, X0: inputs[0], X1: inputs[1], X2: inputs[2] }, io: { ...state.io, inputs } };
+    const next = stepSimState(branchFixture, state);
+    return Boolean(next.values.Y0);
+  };
+  const branchCases: Array<[boolean[], boolean, string]> = [
+    [[true, true, false], true, 'A·B 成立 → 输出'],
+    [[true, false, false], false, 'A 单独不成立 → 不输出'],
+    [[false, false, true], true, 'C 单独成立 → 输出'],
+    [[true, true, true], true, '两条支路都成立 → 输出'],
+  ];
+  const branchFailures = branchCases.filter(([inputs, expected]) => branchScan(inputs) !== expected);
+  check(
+    '并联中再串联 (A·B) ∥ C 求值正确',
+    branchFailures.length === 0,
+    branchFailures.length === 0
+      ? branchCases.map(([, expected, label]) => `${label}=${expected}`).join('；')
+      : branchFailures.map(([, expected, label]) => `${label}（期望 ${expected}）结果不符`).join('；'),
+  );
+
   // ---- 性能 ----
   const perfProject = buildPerfProject();
   const perfIssues = runRules(perfProject);
@@ -318,6 +484,13 @@ export function runRuleChecks(): RuleCheckResult {
     `性能 ${PERF_RUNG_COUNT} 梯级 × ${PERF_ELEMENTS_PER_RUNG} 元件 < ${PERF_BUDGET_MS}ms`,
     perf.avg < PERF_BUDGET_MS && perf.p95 < PERF_BUDGET_MS,
     `avg ${perf.avg.toFixed(2)}ms / p95 ${perf.p95.toFixed(2)}ms / max ${perf.max.toFixed(2)}ms`,
+  );
+
+  const scanPerf = measureScanPerformance(perfProject);
+  check(
+    `扫描性能 ${PERF_RUNG_COUNT} 梯级 × ${PERF_ELEMENTS_PER_RUNG} 元件单次 < ${SCAN_BUDGET_MS}ms`,
+    scanPerf.avg < SCAN_BUDGET_MS && scanPerf.p95 < SCAN_BUDGET_MS,
+    `avg ${scanPerf.avg.toFixed(3)}ms / p95 ${scanPerf.p95.toFixed(3)}ms / max ${scanPerf.max.toFixed(3)}ms`,
   );
 
   // ---- 控制台输出 ----
@@ -365,8 +538,9 @@ export function runRuleChecks(): RuleCheckResult {
   logLines.push(
     `五、性能：${PERF_RUNG_COUNT} 梯级 × ${PERF_ELEMENTS_PER_RUNG} 元件（${PERF_RUNG_COUNT * PERF_ELEMENTS_PER_RUNG} 个元件，${PERF_RUNS} 次采样）`,
   );
-  logLines.push(`avg ${perf.avg.toFixed(2)}ms / p95 ${perf.p95.toFixed(2)}ms / max ${perf.max.toFixed(2)}ms / min ${perf.min.toFixed(2)}ms`);
-  logLines.push(`性能夹具问题数：${perfIssues.length}（预期 0）`);
+  logLines.push(`规则检查 avg ${perf.avg.toFixed(2)}ms / p95 ${perf.p95.toFixed(2)}ms / max ${perf.max.toFixed(2)}ms / min ${perf.min.toFixed(2)}ms`);
+  logLines.push(`扫描引擎 avg ${scanPerf.avg.toFixed(3)}ms / p95 ${scanPerf.p95.toFixed(3)}ms / max ${scanPerf.max.toFixed(3)}ms（预算 < ${SCAN_BUDGET_MS}ms）`);
+  logLines.push(`性能夹具问题数：${perfIssues.length}`);
   logLines.push('');
   logLines.push('六、断言');
   for (const assertion of assertions) {
@@ -483,7 +657,7 @@ export function runRuleChecks(): RuleCheckResult {
     ...markdownTable(
       ['规模', '元件总数', '采样次数', 'min', 'avg', 'p95', 'max', '预算'],
       [[
-        `${PERF_RUNG_COUNT} 梯级 × ${PERF_ELEMENTS_PER_RUNG} 元件`,
+        `规则检查 ${PERF_RUNG_COUNT} 梯级 × ${PERF_ELEMENTS_PER_RUNG} 元件`,
         String(PERF_RUNG_COUNT * PERF_ELEMENTS_PER_RUNG),
         String(perf.samples),
         `${perf.min.toFixed(2)}ms`,
@@ -491,9 +665,20 @@ export function runRuleChecks(): RuleCheckResult {
         `${perf.p95.toFixed(2)}ms`,
         `${perf.max.toFixed(2)}ms`,
         `< ${PERF_BUDGET_MS}ms`,
+      ], [
+        `扫描引擎 ${PERF_RUNG_COUNT} 梯级 × ${PERF_ELEMENTS_PER_RUNG} 元件`,
+        String(PERF_RUNG_COUNT * PERF_ELEMENTS_PER_RUNG),
+        String(scanPerf.samples),
+        `${scanPerf.min.toFixed(3)}ms`,
+        `${scanPerf.avg.toFixed(3)}ms`,
+        `${scanPerf.p95.toFixed(3)}ms`,
+        `${scanPerf.max.toFixed(3)}ms`,
+        `< ${SCAN_BUDGET_MS}ms`,
       ]],
     ),
   );
+  reportLines.push('');
+  reportLines.push('> 地址约定：内部统一保存规范地址 X/Y/M/T/C，界面默认按 I/Q/M 显示（X0 ↔ I0.0、Y0 ↔ Q0.0、M0 ↔ M0.0、T0 ↔ T0），可切换到 X/Y 显示；两种写法共用同一套规则判定。');
   reportLines.push('');
   reportLines.push('## 8. 断言明细');
   reportLines.push('');

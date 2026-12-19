@@ -9,6 +9,7 @@
  */
 import type { LadderProject } from '../types';
 import { PROJECT_SCHEMA_VERSION } from '../types';
+import { normalizeAddress } from '../utils/address';
 import { validateProject } from '../utils/validate';
 import { isFutureVersion, migrateDocument } from './migrations';
 import { PROJECT_FILE_KIND, PROJECT_FILE_SCHEMA_VERSION } from './schema';
@@ -17,7 +18,6 @@ import { PROJECT_FILE_KIND, PROJECT_FILE_SCHEMA_VERSION } from './schema';
 const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 
 const ELEMENT_KINDS = new Set(['NO', 'NC', 'COIL', 'SET', 'RESET', 'TON', 'INTERLOCK']);
-const ADDRESS_RE = /^[XYMTC]\d{1,3}$/i;
 
 export type ImportProjectResult =
   | { ok: true; project: LadderProject; migratedFrom?: number; warnings: string[] }
@@ -55,14 +55,21 @@ function checkStructure(project: Record<string, unknown>, variables: unknown): s
       if (element.kind !== 'INTERLOCK' && typeof element.address !== 'string') {
         return `rungs[${i}].elements[${j}].address 缺失或不是字符串`;
       }
+      if (element.kind !== 'INTERLOCK') {
+        const check = normalizeAddress(String(element.address));
+        if (!check.ok) {
+          return `rungs[${i}].elements[${j}].address「${String(element.address)}」不是合法地址：${check.error}`;
+        }
+      }
     }
   }
 
   for (let k = 0; k < variables.length; k += 1) {
     const variable = variables[k];
     if (!isRecord(variable)) return `variables[${k}] 不是对象`;
-    if (typeof variable.address !== 'string' || !ADDRESS_RE.test(variable.address.trim())) {
-      return `variables[${k}].address「${String(variable.address)}」不是合法地址（X/Y/M/T/C + 数字，如 X0、Y12、M3）`;
+    const check = normalizeAddress(typeof variable.address === 'string' ? variable.address : '');
+    if (!check.ok) {
+      return `variables[${k}].address「${String(variable.address)}」不是合法地址：${check.error}`;
     }
   }
 

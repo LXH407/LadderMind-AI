@@ -1,3 +1,4 @@
+import { useLocalizeAddressText } from '../../hooks/useAddressDisplay';
 import { useStoreSelector } from '../../store/hooks';
 import { logStore } from '../../store/logStore';
 import { formatClock } from '../../utils/time';
@@ -23,6 +24,7 @@ interface ConnectionLogListProps {
 }
 
 function EstopRow({ record }: { record: EmergencyStopRecord }) {
+  const localize = useLocalizeAddressText();
   return (
     <li className="lm-logline lm-logline--estop">
       <span className="lm-logline__time">{formatClock(record.at)}</span>
@@ -33,7 +35,7 @@ function EstopRow({ record }: { record: EmergencyStopRecord }) {
         {record.commandId ? ` · 指令 ${record.commandId}` : ''}
         {` · 扫描 #${record.snapshot.scanCount}`}
         {record.snapshot.activeOutputs.length > 0
-          ? ` · 得电输出 ${record.snapshot.activeOutputs.join('/')}`
+          ? ` · 得电输出 ${localize(record.snapshot.activeOutputs.join('/'))}`
           : ' · 无输出得电'}
       </span>
       <span className="lm-logline__result">
@@ -49,6 +51,7 @@ function EstopRow({ record }: { record: EmergencyStopRecord }) {
 export function ConnectionLogList({ limit = 8, compact = false, className }: ConnectionLogListProps) {
   const logs = useStoreSelector(logStore, (state) => state.logs);
   const estops = useStoreSelector(logStore, (state) => state.estops);
+  const localize = useLocalizeAddressText();
   const recentLogs = logs.slice(-limit).reverse();
   const recentEstops = estops.slice(-3).reverse();
 
@@ -62,7 +65,7 @@ export function ConnectionLogList({ limit = 8, compact = false, className }: Con
             <li key={entry.id} className={`lm-logline lm-logline--${entry.result}`}>
               <span className="lm-logline__time">{formatClock(entry.at)}</span>
               <span className="lm-logline__action">{ACTOR_LABELS[entry.actor]}</span>
-              <span className="lm-logline__detail">{entry.detail}</span>
+              <span className="lm-logline__detail">{localize(entry.detail)}</span>
               <span className="lm-logline__result">{RESULT_LABELS[entry.result]}</span>
             </li>
           ))

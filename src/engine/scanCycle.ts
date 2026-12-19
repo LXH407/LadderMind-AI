@@ -10,6 +10,7 @@
  * 同时按下 X0 与 X1 时 Y0、Y1 可能同时亮一个扫描周期（教学点，非 bug）。
  */
 import type { LadderProject, ScanResult, SimSpeed, SimState, SimTimerRuntime } from '../types';
+import { parseAddress } from '../utils/address';
 import { evaluateRung } from './evaluate';
 import { buildInputImage, createMemory, padBits, INTERNAL_COUNT, OUTPUT_COUNT } from './memory';
 import { derivePlant } from './plantModels';
@@ -31,9 +32,8 @@ export interface ScanOptions {
 }
 
 function areaIndex(address: string): { area: string; index: number } | null {
-  const match = /^([XYMT])(\d{1,3})$/i.exec(address.trim());
-  if (!match) return null;
-  return { area: match[1].toUpperCase(), index: Number(match[2]) };
+  const parsed = parseAddress(address);
+  return parsed ? { area: parsed.area, index: parsed.index } : null;
 }
 
 function toRuntimeTimers(project: LadderProject, memoryTimers: ReturnType<typeof createMemory>['timers']): SimTimerRuntime[] {

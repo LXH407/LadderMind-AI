@@ -5,7 +5,17 @@ import Button from '../../components/common/Button';
 import Panel from '../../components/layout/Panel';
 import { LIMITS } from '../../constants/limits';
 import { SIM_STATUS_LABELS } from '../../constants/addresses';
-import { addElement, addRung, deleteRung, moveRung, toast } from '../../store/actions';
+import {
+  addElement,
+  addRung,
+  clearRungs,
+  deleteRung,
+  duplicateRung,
+  insertRung,
+  moveRung,
+  toast,
+} from '../../store/actions';
+import { useFormatAddress } from '../../hooks/useAddressDisplay';
 import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
 import { simStore } from '../../store/simStore';
@@ -20,6 +30,7 @@ export function LadderEditorPanel() {
   const status = useStoreSelector(simStore, (state) => state.status);
   const activeRungId = useStoreSelector(simStore, (state) => state.activeRungId);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  const format = useFormatAddress();
 
   const locked = status === 'running';
   const rung = project.rungs.find((item) => item.id === selectedRungId) ?? project.rungs[0] ?? null;
@@ -67,7 +78,7 @@ export function LadderEditorPanel() {
           <span>
             已选梯级：
             {rung ? `${rung.order}. ${rung.comment || '（未命名）'}` : '未选择'}
-            {element ? ` · 元件 ${element.address || '互锁标注'}` : ''}
+            {element ? ` · 元件 ${element.address ? format(element.address) : '互锁标注'}` : ''}
           </span>
           <span className="lm-ladder__status-right">
             {locked ? '运行中禁止结构编辑，请先暂停或复位' : '点击元件可改地址 / 类型 / 并联 / 互锁'}
@@ -83,6 +94,22 @@ export function LadderEditorPanel() {
             </Button>
             <Button
               size="sm"
+              onClick={() => insertRung(rung?.id ?? null, 'after')}
+              disabled={locked || project.rungs.length >= LIMITS.maxRungs}
+              title="在选中梯级之后插入空梯级"
+            >
+              ＋ 插入
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => (rung ? duplicateRung(rung.id) : undefined)}
+              disabled={locked || !rung || project.rungs.length >= LIMITS.maxRungs}
+              title="复制选中梯级（含元件与并联结构）"
+            >
+              复制
+            </Button>
+            <Button
+              size="sm"
               onClick={() => (rung ? deleteRung(rung.id) : undefined)}
               disabled={locked || !rung || project.rungs.length <= 1}
             >
@@ -94,8 +121,13 @@ export function LadderEditorPanel() {
             <Button size="sm" onClick={() => (rung ? moveRung(rung.id, 1) : undefined)} disabled={locked || !rung}>
               ↓ 下移
             </Button>
+            <Button size="sm" variant="danger" onClick={clearRungs} disabled={locked} title="清空全部梯级（变量表保留）">
+              清空
+            </Button>
             <span className="lm-ladder__toolbar-hint">
-              {locked ? '运行中结构锁定' : '编辑即写回 projectStore 并自动保存'}
+              {locked
+                ? '运行中结构锁定'
+                : `上限 ${LIMITS.maxRungs} 梯级 × ${LIMITS.maxElementsPerRung} 元件 · 编辑即自动保存`}
             </span>
           </div>
           <ElementPalette disabled={locked} onInsert={insertElement} />

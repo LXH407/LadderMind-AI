@@ -5,12 +5,14 @@ import SearchInput from '../../components/common/SearchInput';
 import Panel from '../../components/layout/Panel';
 import type { VariableArea } from '../../types';
 import { AREA_LABELS } from '../../constants/addresses';
+import { useAddressConvention, useAreaLetter } from '../../hooks/useAddressDisplay';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { blindBoxStore, noteArea, noteObserve } from '../../store/blindBoxStore';
 import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
 import { selectVariableRows } from '../../store/selectors';
 import { simStore } from '../../store/simStore';
+import { formatAddress, normalizeAddress } from '../../utils/address';
 import VariableTable from './VariableTable';
 
 const AREA_FILTERS: Array<VariableArea | 'all'> = ['all', 'X', 'Y', 'M', 'T'];
@@ -20,6 +22,8 @@ export function VariableTablePanel() {
   const project = useStoreSelector(projectStore, (state) => state.project);
   const sim = useStoreSelector(simStore, (state) => state);
   const isMobile = useMediaQuery('(max-width: 899px)');
+  const convention = useAddressConvention();
+  const areaLetter = useAreaLetter();
   const blindBoxActive = useStoreSelector(blindBoxStore, (state) =>
     Boolean(state.session && (state.session.status === 'active' || state.session.status === 'suspended')),
   );
@@ -35,10 +39,12 @@ export function VariableTablePanel() {
       if (area !== 'all' && row.variable.area !== area) return false;
       if (onlyForced && !row.forced) return false;
       if (!keyword) return true;
-      const haystack = `${row.variable.address} ${row.variable.name} ${row.variable.comment ?? ''}`.toLowerCase();
+      const haystack = `${row.variable.address} ${formatAddress(row.variable.address, convention)} ${row.variable.name} ${
+        row.variable.comment ?? ''
+      }`.toLowerCase();
       return haystack.includes(keyword);
     });
-  }, [rows, query, area, onlyForced]);
+  }, [rows, query, area, onlyForced, convention]);
 
   return (
     <Panel
@@ -56,7 +62,7 @@ export function VariableTablePanel() {
           <span>
             显示 {filtered.length} / {rows.length} 个变量
           </span>
-          <span>X 可点击当前值切换；X / M 可强制，Y 输出与 T 定时器不可强制</span>
+          <span>输入区可点击当前值切换；输入 / M 可强制，输出与定时器不可强制</span>
           <span className="lm-vars__status-right">值变化 0.7s 闪烁高亮</span>
         </div>
       }
@@ -68,9 +74,12 @@ export function VariableTablePanel() {
             onChange={(value) => {
               setQuery(value);
               // 盲盒期间：学生按地址搜索也算一次观测（不改变任何展示）
-              if (blindBoxActive && /^[XYMT]\d{1,3}$/i.test(value.trim())) noteObserve(value.trim());
+              if (blindBoxActive) {
+                const check = normalizeAddress(value);
+                if (check.ok) noteObserve(check.normalized);
+              }
             }}
-            placeholder="搜索地址或名称，例如 X0 / 正转"
+            placeholder={convention === 'iec' ? '搜索地址或名称，例如 I0.0 / 正转' : '搜索地址或名称，例如 X0 / 正转'}
             ariaLabel="搜索变量"
           />
           <div className="lm-vars__filters" role="group" aria-label="按地址区筛选">
@@ -85,7 +94,7 @@ export function VariableTablePanel() {
                   if (blindBoxActive && item !== 'all') noteArea(item);
                 }}
               >
-                {item === 'all' ? '全部' : `${item} ${AREA_LABELS[item]}`}
+                {item === 'all' ? '全部' : `${areaLetter(item)} ${AREA_LABELS[item]}`}
               </button>
             ))}
           </div>

@@ -14,6 +14,7 @@ import type {
 } from '../../types';
 import { ORIGIN_LABELS, SIM_STATUS_LABELS } from '../../constants/addresses';
 import { toast } from '../../store/actions';
+import { useFormatAddress, useLocalizeAddressText } from '../../hooks/useAddressDisplay';
 import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
 import { remoteStore } from '../../store/remoteStore';
@@ -55,6 +56,8 @@ export function RemotePanel() {
   const aiFeed = useStoreSelector(remoteStore, (state) => state.aiFeed);
   const sent = useStoreSelector(remoteStore, (state) => state.sent);
   const estop = useStoreSelector(remoteStore, (state) => state.estop);
+  const format = useFormatAddress();
+  const localize = useLocalizeAddressText();
 
   const [estopArming, setEstopArming] = useState(false);
   const estopTimer = useRef<number | undefined>(undefined);
@@ -225,7 +228,7 @@ export function RemotePanel() {
                 const canWrite = view.area === 'X' && view.remoteWritable;
                 return (
                   <div key={view.address} className={`lm-vscroll__row${view.origin === 'mobile-remote' ? ' is-remote' : ''}`}>
-                    <span className={`lm-addr lm-addr--${view.area.toLowerCase()}`}>{view.address}</span>
+                    <span className={`lm-addr lm-addr--${view.area.toLowerCase()}`}>{format(view.address)}</span>
                     <span className="lm-vscroll__name" title={view.name}>
                       {view.name}
                     </span>
@@ -241,7 +244,7 @@ export function RemotePanel() {
                           className="lm-vscroll__toggle"
                           aria-pressed={Boolean(view.value)}
                           onClick={() => issue('FORCE_INPUT', { address: view.address, value: !Boolean(view.value) })}
-                          title={`${view.address} 远程切换`}
+                          title={`${format(view.address)} 远程切换`}
                         >
                           {Boolean(view.value) ? '置 0' : '置 1'}
                         </button>
@@ -254,7 +257,7 @@ export function RemotePanel() {
               })}
             </div>
           </div>
-          <p className="lm-remote__hint">X 区可远程写入，来源列会显示「手机远程」；Y 区由扫描周期写入。</p>
+          <p className="lm-remote__hint">输入区可远程写入，来源列会显示「手机远程」；输出区由扫描周期写入。</p>
         </section>
 
         <section className="lm-remote__card">
@@ -386,21 +389,21 @@ export function RemotePanel() {
               {[...aiFeed].reverse().map((item) => (
                 <li key={item.messageId} className={`lm-remote__ai-row is-${item.level}`}>
                   <div className="lm-remote__ai-head">
-                    <strong>{item.title}</strong>
+                    <strong>{localize(item.title)}</strong>
                     <span className={`lm-remote__ai-level is-${item.level}`}>
                       {item.level === 'error' ? '严重' : item.level === 'warning' ? '警告' : '提示'}
                     </span>
                     {item.rungIndex !== null ? <span className="lm-remote__ai-rung">梯级 {item.rungIndex}</span> : null}
                   </div>
-                  <span>{item.summary}</span>
+                  <span>{localize(item.summary)}</span>
                   {item.addresses.length > 0 ? (
                     <span className="lm-remote__ai-addrs">
                       {item.addresses.map((address) => (
-                        <code key={`${item.messageId}-${address}`}>{address}</code>
+                        <code key={`${item.messageId}-${address}`}>{format(address)}</code>
                       ))}
                     </span>
                   ) : null}
-                  {item.suggestion ? <span className="lm-remote__ai-fix">建议：{item.suggestion}</span> : null}
+                  {item.suggestion ? <span className="lm-remote__ai-fix">建议：{localize(item.suggestion)}</span> : null}
                   <span className="lm-remote__ai-time">{formatClock(item.ts)}</span>
                 </li>
               ))}

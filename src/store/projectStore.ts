@@ -3,7 +3,7 @@ import type { ElementKind, LadderElement, LadderProject, Rung, Variable } from '
 import { buildTemplateProject } from '../templates';
 import { DEFAULT_ELEMENT_ADDRESS } from '../constants/addresses';
 import { LIMITS } from '../constants/limits';
-import { parseArea } from '../utils/address';
+import { normalizeAddress, parseArea } from '../utils/address';
 import { createId } from '../utils/id';
 import { nowIso } from '../utils/time';
 
@@ -25,6 +25,9 @@ export type ProjectAction =
   | { type: 'project/rename'; name: string }
   | { type: 'variable/toggleMonitor'; variableId: string }
   | { type: 'rung/add' }
+  | { type: 'rung/insert'; index: number }
+  | { type: 'rung/duplicate'; rungId: string }
+  | { type: 'rung/clearAll' }
   | { type: 'rung/delete'; rungId: string }
   | { type: 'rung/move'; rungId: string; direction: -1 | 1 }
   | { type: 'rung/update'; rungId: string; patch: { comment?: string; disabled?: boolean } }
@@ -32,7 +35,8 @@ export type ProjectAction =
   | { type: 'element/update'; rungId: string; elementId: string; patch: Partial<LadderElement> }
   | { type: 'element/delete'; rungId: string; elementId: string }
   | { type: 'element/move'; rungId: string; elementId: string; direction: -1 | 1 }
-  | { type: 'element/toggleParallel'; rungId: string; elementId: string };
+  | { type: 'element/toggleParallel'; rungId: string; elementId: string }
+  | { type: 'element/joinBranch'; rungId: string; elementId: string };
 
 const defaultProject = buildTemplateProject();
 
@@ -59,16 +63,51 @@ function normalizeParallelGroups(elements: LadderElement[]): LadderElement[] {
   return elements.map((element) => {
     if (!element.parallelGroup) return element;
     if ((counts.get(element.parallelGroup) ?? 0) > 1) return element;
-    return { ...element, parallelGroup: undefined };
+    return { ...element, parallelGroup: undefined, parallelBranch: undefined };
   });
+}
+
+/**
+ * 把并联组的支路编号补齐：老数据（没有 parallelBranch）按组内顺序每条元件一条支路，
+ * 新数据保留已有编号，未编号的元件顺延成独立支路。
+ */
+function materializeBranches(elements: LadderElement[]): LadderElement[] {
+  const counters = new Map<string, number>();
+  return elements.map((element) => {
+    if (!element.parallelGroup) return element;
+    const next = counters.get(element.parallelGroup) ?? 0;
+    const branch = element.parallelBranch ?? next;
+    counters.set(element.parallelGroup, Math.max(next, branch) + 1);
+    return element.parallelBranch === branch ? element : { ...element, parallelBranch: branch };
+  });
+}
+
+/** 组内最大支路号 + 1 */
+function nextBranchIndex(elements: LadderElement[], groupId: string): number {
+  let max = -1;
+  elements.forEach((element) => {
+    if (element.parallelGroup !== groupId) return;
+    max = Math.max(max, element.parallelBranch ?? 0);
+  });
+  return max + 1;
+}
+
+function createEmptyRung(order: number): Rung {
+  return {
+    id: createId('rung'),
+    order,
+    comment: `梯级 ${order}`,
+    elements: [],
+  };
 }
 
 const DEFAULT_ADDRESS = DEFAULT_ELEMENT_ADDRESS;
 
 /** 地址对应的变量不存在时自动补一条，保证变量表与梯形图始终同源 */
 function ensureVariable(project: LadderProject, address: string): LadderProject {
-  if (!/^[XYMT]\d{1,3}$/i.test(address)) return project;
-  const normalized = address.toUpperCase();
+  const check = normalizeAddress(address);
+  if (!check.ok) return project;
+  const normalized = check.normalized;
   if (project.variables.some((variable) => variable.address === normalized)) return project;
   if (project.variables.length >= LIMITS.maxVariables) return project;
 
@@ -133,17 +172,58 @@ export function projectReducer(state: ProjectState, action: ProjectAction): Proj
     case 'rung/add': {
       const { project } = state;
       if (project.rungs.length >= LIMITS.maxRungs) return state;
-      const rung: Rung = {
-        id: createId('rung'),
-        order: project.rungs.length + 1,
-        comment: `梯级 ${project.rungs.length + 1}`,
-        elements: [],
-      };
+      const rung = createEmptyRung(project.rungs.length + 1);
       return {
         ...state,
         dirty: true,
         selectedRungId: rung.id,
         project: { ...project, rungs: [...project.rungs, rung], updatedAt: nowIso() },
+      };
+    }
+    case 'rung/insert': {
+      const { project } = state;
+      if (project.rungs.length >= LIMITS.maxRungs) return state;
+      const index = Math.max(0, Math.min(project.rungs.length, Math.floor(action.index)));
+      const rung = createEmptyRung(index + 1);
+      const rungs = [...project.rungs];
+      rungs.splice(index, 0, rung);
+      return {
+        ...state,
+        dirty: true,
+        selectedRungId: rung.id,
+        project: { ...project, rungs: normalizeRungs(rungs), updatedAt: nowIso() },
+      };
+    }
+    case 'rung/duplicate': {
+      const { project } = state;
+      if (project.rungs.length >= LIMITS.maxRungs) return state;
+      const index = project.rungs.findIndex((rung) => rung.id === action.rungId);
+      if (index < 0) return state;
+      const source = project.rungs[index];
+      const rung: Rung = {
+        id: createId('rung'),
+        order: index + 2,
+        comment: `${source.comment || `梯级 ${index + 1}`}（副本）`,
+        elements: source.elements.map((element) => ({ ...element, id: createId('el') })),
+        disabled: source.disabled,
+      };
+      const rungs = [...project.rungs];
+      rungs.splice(index + 1, 0, rung);
+      return {
+        ...state,
+        dirty: true,
+        selectedRungId: rung.id,
+        project: { ...project, rungs: normalizeRungs(rungs), updatedAt: nowIso() },
+      };
+    }
+    case 'rung/clearAll': {
+      const { project } = state;
+      const rung = createEmptyRung(1);
+      return {
+        ...state,
+        dirty: true,
+        selectedRungId: rung.id,
+        project: { ...project, rungs: [rung], updatedAt: nowIso() },
       };
     }
     case 'rung/delete': {
@@ -233,23 +313,48 @@ export function projectReducer(state: ProjectState, action: ProjectAction): Proj
     case 'element/toggleParallel': {
       const { project } = state;
       const next = updateRung(project, action.rungId, (rung) => {
-        const index = rung.elements.findIndex((element) => element.id === action.elementId);
+        const elements = materializeBranches(rung.elements.map((element) => ({ ...element })));
+        const index = elements.findIndex((element) => element.id === action.elementId);
         if (index < 0) return rung;
-        const elements = rung.elements.map((element) => ({ ...element }));
         const current = elements[index];
         // 并联组只容纳触点：线圈 / TON / 互锁标注不参与分叉
         if (current.kind !== 'NO' && current.kind !== 'NC') return rung;
         if (current.parallelGroup) {
-          delete current.parallelGroup;
+          current.parallelGroup = undefined;
+          current.parallelBranch = undefined;
           return { ...rung, elements: normalizeParallelGroups(elements) };
         }
         const previous = elements[index - 1];
         if (!previous || (previous.kind !== 'NO' && previous.kind !== 'NC')) return rung;
-        const groupId = previous.parallelGroup ?? createId('pg');
         const groups = new Set(elements.map((element) => element.parallelGroup).filter(Boolean));
         if (!previous.parallelGroup && groups.size >= LIMITS.maxParallelGroupsPerRung) return rung;
-        previous.parallelGroup = groupId;
+        const groupId = previous.parallelGroup ?? createId('pg');
+        if (previous.parallelGroup === undefined) {
+          previous.parallelGroup = groupId;
+          previous.parallelBranch = 0;
+        }
         current.parallelGroup = groupId;
+        // 与上一元件「并联」= 新增一条独立支路；支路内串联走 element/joinBranch
+        current.parallelBranch = nextBranchIndex(elements, groupId);
+        return { ...rung, elements };
+      });
+      return next === project ? state : { ...state, dirty: true, project: { ...next, updatedAt: nowIso() } };
+    }
+    case 'element/joinBranch': {
+      const { project } = state;
+      const next = updateRung(project, action.rungId, (rung) => {
+        const elements = materializeBranches(rung.elements.map((element) => ({ ...element })));
+        const index = elements.findIndex((element) => element.id === action.elementId);
+        if (index <= 0) return rung;
+        const current = elements[index];
+        const previous = elements[index - 1];
+        if (current.kind !== 'NO' && current.kind !== 'NC') return rung;
+        if (previous.kind !== 'NO' && previous.kind !== 'NC') return rung;
+        if (!previous.parallelGroup) return rung;
+        // 嵌套并联不支持：当前元件已在另一个并联组时拒绝
+        if (current.parallelGroup && current.parallelGroup !== previous.parallelGroup) return rung;
+        current.parallelGroup = previous.parallelGroup;
+        current.parallelBranch = previous.parallelBranch ?? 0;
         return { ...rung, elements };
       });
       return next === project ? state : { ...state, dirty: true, project: { ...next, updatedAt: nowIso() } };

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { AIDiff, AnyDiffOp, DiffOp, LadderProject } from '../../types';
 import { diffOpKey, isDiffStale, normalizeOps, computeStats } from '../../ai/diffBuilder';
 import { describeVariableLine, rungToLines } from '../../ai/ladderText';
+import { useLocalizeAddressText } from '../../hooks/useAddressDisplay';
 import { diffLines, type LineDiff } from './lineDiff';
 
 export interface DiffPreviewModalProps {
@@ -112,6 +113,7 @@ const BADGE_LABEL: Record<OpView['badge'], string> = { add: '新增', remove: '�
 
 /** Diff 预览弹窗：梯级级 before/after 对比 + 逐条勾选 + 应用/取消 */
 export function DiffPreviewModal({ diff, project, onCancel, onApply }: DiffPreviewModalProps) {
+  const localize = useLocalizeAddressText();
   const ops = useMemo(() => normalizeOps(diff.ops, project), [diff, project]);
   const views = useMemo(() => buildViews(ops, project), [ops, project]);
   const [selected, setSelected] = useState<Set<string>>(() => new Set(views.map((view) => view.key)));
@@ -185,7 +187,7 @@ export function DiffPreviewModal({ diff, project, onCancel, onApply }: DiffPrevi
                     onChange={() => toggle(view.key)}
                   />
                   <span className={`lm-diff__badge lm-diff__badge--${view.badge}`}>{BADGE_LABEL[view.badge]}</span>
-                  <span className="lm-diff__op-label">{view.label}</span>
+                  <span className="lm-diff__op-label">{localize(view.label)}</span>
                   {view.meta ? <span className="lm-diff__op-meta">{view.meta}</span> : null}
                 </div>
                 {view.lines.length > 0 ? (

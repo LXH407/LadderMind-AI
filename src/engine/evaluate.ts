@@ -52,20 +52,39 @@ export function evaluateRung(rung: Rung, memory: Memory, stepMs: number): RungEv
       continue;
     }
 
-    // 并联组：收集连续且 parallelGroup 相同的元件，每条支路一个元件
+    // 并联组：收集连续且 parallelGroup 相同的元件，按 parallelBranch 归并支路
+    // - 支路内多个触点 = 串联（AND）
+    // - 多条支路 = 并联（OR）
+    // - 老数据没有 parallelBranch：每个元件各自一条支路（向后兼容）
     if (element.parallelGroup) {
       const groupId = element.parallelGroup;
-      const branches: LadderElement[] = [];
+      const groupElements: LadderElement[] = [];
       let scan = cursor;
       while (scan < elements.length && elements[scan].parallelGroup === groupId) {
-        branches.push(elements[scan]);
+        groupElements.push(elements[scan]);
         scan += 1;
       }
+
+      const branches = new Map<string, LadderElement[]>();
+      groupElements.forEach((branchElement, branchIndex) => {
+        const key =
+          branchElement.parallelBranch !== undefined ? `b${branchElement.parallelBranch}` : `i${branchIndex}`;
+        const list = branches.get(key);
+        if (list) list.push(branchElement);
+        else branches.set(key, [branchElement]);
+      });
+
       let groupOn = false;
-      branches.forEach((branch) => {
-        const on = isContactKind(branch.kind) ? contactOn(branch, memory) : false;
-        elementStates[branch.id] = on;
-        groupOn = groupOn || on;
+      groupElements.forEach((branchElement) => {
+        elementStates[branchElement.id] = isContactKind(branchElement.kind)
+          ? contactOn(branchElement, memory)
+          : false;
+      });
+      branches.forEach((branchElements) => {
+        const branchOn = branchElements.every((branchElement) =>
+          isContactKind(branchElement.kind) ? contactOn(branchElement, memory) : false,
+        );
+        groupOn = groupOn || branchOn;
       });
       mainLine = mainLine && groupOn;
       cursor = scan;

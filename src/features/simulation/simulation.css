@@ -143,10 +143,11 @@
 
 .lm-io__addr {
   flex: none;
-  width: 24px;
+  width: 40px;
   font-family: var(--font-mono);
   font-size: var(--font-12);
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .lm-io__name {

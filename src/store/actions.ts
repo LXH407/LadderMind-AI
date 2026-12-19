@@ -9,6 +9,8 @@ import type {
 import type { ElementKind } from '../types';
 import { getTemplate } from '../templates';
 import { exportProjectJson, readProjectFile } from '../project';
+import { LIMITS } from '../constants/limits';
+import { type AddressConvention } from '../utils/address';
 import { createId } from '../utils/id';
 import { nowIso } from '../utils/time';
 import { aiStore } from './aiStore';
@@ -16,7 +18,7 @@ import { initAdapterStore, requestAdapterMode } from './adapterStore';
 import { projectStore, type ProjectSource } from './projectStore';
 import { remoteStore } from './remoteStore';
 import { simStore } from './simStore';
-import { uiStore, type ToastTone } from './uiStore';
+import { persistAddressConvention, uiStore, type ToastTone } from './uiStore';
 
 /** 轻提示：自动 2.6s 消失，最多堆叠 3 条 */
 export function toast(tone: ToastTone, message: string): void {
@@ -72,6 +74,13 @@ export function exportCurrentProject(): void {
 
 export function toggleTheme(): void {
   uiStore.dispatch({ type: 'ui/toggleTheme' });
+}
+
+/** 切换地址显示约定（I/Q/M ↔ X/Y/M），只改展示，不改项目数据 */
+export function setAddressConvention(convention: AddressConvention): void {
+  persistAddressConvention(convention);
+  uiStore.dispatch({ type: 'ui/setAddressConvention', convention });
+  toast('info', convention === 'iec' ? '地址显示已切换为 I/Q/M（IEC 习惯）' : '地址显示已切换为 X/Y（传统写法）');
 }
 
 export function setMobileMode(mode: 'remote' | 'local'): void {
@@ -131,7 +140,40 @@ export function setSimSpeed(speed: SimSpeed): void {
 
 /** 结构编辑 / 梯级操作统一入口（供编辑器与快捷键复用） */
 export function addRung(): void {
+  if (projectStore.getState().project.rungs.length >= LIMITS.maxRungs) {
+    toast('warning', `梯级数已达上限 ${LIMITS.maxRungs}`);
+    return;
+  }
   projectStore.dispatch({ type: 'rung/add' });
+}
+
+/** 在指定梯级之前 / 之后插入空梯级 */
+export function insertRung(afterRungId: string | null, position: 'before' | 'after' = 'after'): void {
+  const { project } = projectStore.getState();
+  if (project.rungs.length >= LIMITS.maxRungs) {
+    toast('warning', `梯级数已达上限 ${LIMITS.maxRungs}`);
+    return;
+  }
+  const index = afterRungId ? project.rungs.findIndex((rung) => rung.id === afterRungId) : project.rungs.length - 1;
+  const base = index < 0 ? project.rungs.length : index + (position === 'after' ? 1 : 0);
+  projectStore.dispatch({ type: 'rung/insert', index: base });
+  toast('success', '已插入空梯级');
+}
+
+/** 复制梯级（含元件地址与并联结构），插入到原梯级之后 */
+export function duplicateRung(rungId: string): void {
+  if (projectStore.getState().project.rungs.length >= LIMITS.maxRungs) {
+    toast('warning', `梯级数已达上限 ${LIMITS.maxRungs}`);
+    return;
+  }
+  projectStore.dispatch({ type: 'rung/duplicate', rungId });
+  toast('success', '已复制梯级');
+}
+
+/** 批量清空全部梯级（保留一个空梯级，变量表不变） */
+export function clearRungs(): void {
+  projectStore.dispatch({ type: 'rung/clearAll' });
+  toast('warning', '已清空全部梯级（变量表保留）');
 }
 
 export function deleteRung(rungId: string): void {
@@ -149,6 +191,11 @@ export function moveRung(rungId: string, direction: -1 | 1): void {
 
 export function addElement(rungId: string, kind: ElementKind): void {
   projectStore.dispatch({ type: 'element/add', rungId, kind });
+}
+
+/** 把当前触点并入上一元件所在的并联支路（支路内串联） */
+export function joinElementBranch(rungId: string, elementId: string): void {
+  projectStore.dispatch({ type: 'element/joinBranch', rungId, elementId });
 }
 
 /**

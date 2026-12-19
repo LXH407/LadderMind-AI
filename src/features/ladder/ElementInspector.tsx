@@ -6,6 +6,8 @@ import {
   PRESET_SHORTCUTS,
 } from '../../constants/addresses';
 import { LIMITS } from '../../constants/limits';
+import { useAddressConvention, useAddressPlaceholder, useFormatAddress } from '../../hooks/useAddressDisplay';
+import { joinElementBranch } from '../../store/actions';
 import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
 import { simStore } from '../../store/simStore';
@@ -26,31 +28,38 @@ interface ElementInspectorProps {
 export function ElementInspector({ rung, element, locked, onClose }: ElementInspectorProps) {
   const project = useStoreSelector(projectStore, (state) => state.project);
   const values = useStoreSelector(simStore, (state) => state.values);
-  const [address, setAddress] = useState(element.address);
+  const convention = useAddressConvention();
+  const format = useFormatAddress();
+  const placeholder = useAddressPlaceholder();
+  const [address, setAddress] = useState(element.address ? format(element.address) : '');
   const [preset, setPreset] = useState(String(element.presetMs ?? 3000));
-  const [interlockTarget, setInterlockTarget] = useState(element.interlock?.targetAddress ?? 'Y1');
+  const [interlockTarget, setInterlockTarget] = useState(
+    element.interlock?.targetAddress ? format(element.interlock.targetAddress) : '',
+  );
   const [interlockNote, setInterlockNote] = useState(element.interlock?.note ?? '互锁标注');
 
   useEffect(() => {
-    setAddress(element.address);
+    setAddress(element.address ? format(element.address) : '');
     setPreset(String(element.presetMs ?? 3000));
-    setInterlockTarget(element.interlock?.targetAddress ?? 'Y1');
+    setInterlockTarget(element.interlock?.targetAddress ? format(element.interlock.targetAddress) : '');
     setInterlockNote(element.interlock?.note ?? '互锁标注');
-  }, [element.id, element.address, element.presetMs, element.interlock?.targetAddress, element.interlock?.note]);
+  }, [element.id, element.address, element.presetMs, element.interlock?.targetAddress, element.interlock?.note, format]);
 
-  const check = validateElementAddress(element.kind, address);
+  const check = validateElementAddress(element.kind, address, convention);
   const variable = project.variables.find((item) => item.address === element.address.toUpperCase());
   const elementIndex = rung.elements.findIndex((item) => item.id === element.id);
   const isContact = element.kind === 'NO' || element.kind === 'NC';
   const previous = rung.elements[elementIndex - 1];
   const previousIsContact = previous?.kind === 'NO' || previous?.kind === 'NC';
   const canParallel = elementIndex > 0 && isContact && previousIsContact && !locked;
+  const canJoinBranch = canParallel && Boolean(previous?.parallelGroup);
 
   const dispatchUpdate = (patch: Partial<LadderElement>) =>
     projectStore.dispatch({ type: 'element/update', rungId: rung.id, elementId: element.id, patch });
 
   const commitAddress = () => {
     if (!check.ok) return;
+    setAddress(check.display);
     if (check.normalized !== element.address) dispatchUpdate({ address: check.normalized });
   };
 
@@ -63,13 +72,16 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
   };
 
   const isInterlock = element.kind === 'INTERLOCK';
-  const interlockCheck = validateElementAddress('NO', interlockTarget);
+  const interlockCheck = validateElementAddress('NO', interlockTarget, convention);
 
   return (
     <section className="lm-inspector" aria-label="元件属性">
       <header className="lm-inspector__head">
         <span className="lm-inspector__title">
-          {ELEMENT_KIND_LABELS[element.kind]} {isInterlock ? `互锁 ${element.interlock?.targetAddress ?? ''}` : element.address}
+          {ELEMENT_KIND_LABELS[element.kind]}{' '}
+          {isInterlock
+            ? `互锁 ${element.interlock?.targetAddress ? format(element.interlock.targetAddress) : ''}`
+            : format(element.address)}
         </span>
         {variable ? <span className="lm-inspector__name">{variable.name}</span> : null}
         <button type="button" className="lm-inspector__close" aria-label="关闭元件属性" onClick={onClose}>
@@ -114,10 +126,11 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
                 className={`lm-field__control${interlockCheck.ok ? '' : ' is-invalid'}`}
                 value={interlockTarget}
                 disabled={locked}
-                placeholder="Y1"
+                placeholder={convention === 'iec' ? 'Q0.1' : 'Y1'}
                 onChange={(event) => setInterlockTarget(event.target.value)}
                 onBlur={() => {
                   if (!interlockCheck.ok) return;
+                  setInterlockTarget(interlockCheck.display);
                   dispatchUpdate({
                     interlock: { targetAddress: interlockCheck.normalized, note: interlockNote || '互锁标注' },
                   });
@@ -152,7 +165,7 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
               disabled={locked}
               inputMode="text"
               autoCapitalize="characters"
-              placeholder="X0 / Y12 / M3 / T0"
+              placeholder={placeholder}
               aria-invalid={!check.ok}
               onChange={(event) => setAddress(event.target.value)}
               onBlur={commitAddress}
@@ -166,7 +179,7 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
             {check.ok ? (
               <span className="lm-field__hint">
                 当前值 {formatValue(values[element.address], element.kind === 'TON' ? 'TIMER' : 'BOOL')}
-                {variable?.comment ? ` · ${variable.comment}` : ''}
+                {check.normalized !== element.address ? ` · 将保存为 ${check.normalized}` : ''}
               </span>
             ) : (
               <span className="lm-field__error">{check.error}</span>
@@ -261,7 +274,7 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
           disabled={!canParallel}
           title={
             canParallel
-              ? '与前一个元件组成并联支路'
+              ? '与前一个元件组成并联支路（OR）'
               : isContact
                 ? '前一个元件必须是触点才能并联'
                 : '只有常开 / 常闭触点可以并联'
@@ -278,6 +291,19 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
         </button>
         <button
           type="button"
+          className="lm-chip"
+          disabled={!canJoinBranch}
+          title={
+            canJoinBranch
+              ? '并入上一元件所在的并联支路，与它串联（AND）'
+              : '上一元件需要在并联组里才能并入同一支路'
+          }
+          onClick={() => joinElementBranch(rung.id, element.id)}
+        >
+          并入支路（串联）
+        </button>
+        <button
+          type="button"
           className="lm-chip lm-chip--danger"
           disabled={locked}
           onClick={() => {
@@ -288,6 +314,10 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
           删除元件
         </button>
       </footer>
+      <p className="lm-inspector__hint">
+        支持多组并联与「并联中再串联」（如 (A·B) ∥ C）；嵌套并联暂不支持：一个元件只能属于一条并联支路，
+        需要 (A+B)·C 时请把 A/B 放在同一并联组，C 串联在组后。
+      </p>
     </section>
   );
 }

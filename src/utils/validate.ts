@@ -1,6 +1,6 @@
 import type { LadderElement, LadderProject, Rung, Variable } from '../types';
 import { PROJECT_SCHEMA_VERSION } from '../types/project';
-import { parseArea } from './address';
+import { normalizeAddress, parseArea } from './address';
 import { createId } from './id';
 import { nowIso } from './time';
 
@@ -28,11 +28,16 @@ function normalizeElement(raw: unknown, rungId: string, index: number): LadderEl
   ) {
     return null;
   }
-  const address = typeof raw.address === 'string' ? raw.address.trim().toUpperCase() : '';
+  const rawAddress = typeof raw.address === 'string' ? raw.address.trim() : '';
+  const addressCheck = normalizeAddress(rawAddress);
+  const address = addressCheck.ok ? addressCheck.normalized : rawAddress.toUpperCase();
   if (kind !== 'INTERLOCK' && !address) return null;
   const interlock = isRecord(raw.interlock)
     ? {
-        targetAddress: typeof raw.interlock.targetAddress === 'string' ? raw.interlock.targetAddress : '',
+        targetAddress:
+          typeof raw.interlock.targetAddress === 'string'
+            ? normalizeAddress(raw.interlock.targetAddress).normalized || raw.interlock.targetAddress
+            : '',
         note: typeof raw.interlock.note === 'string' ? raw.interlock.note : '',
       }
     : undefined;
@@ -44,6 +49,7 @@ function normalizeElement(raw: unknown, rungId: string, index: number): LadderEl
     presetMs: typeof raw.presetMs === 'number' ? raw.presetMs : undefined,
     group: typeof raw.group === 'string' ? raw.group : undefined,
     parallelGroup: typeof raw.parallelGroup === 'string' ? raw.parallelGroup : undefined,
+    parallelBranch: typeof raw.parallelBranch === 'number' ? raw.parallelBranch : undefined,
     interlock,
     comment: typeof raw.comment === 'string' ? raw.comment : undefined,
   };
@@ -66,9 +72,11 @@ function normalizeRung(raw: unknown, index: number): Rung | null {
 
 function normalizeVariable(raw: unknown): Variable | null {
   if (!isRecord(raw)) return null;
-  const address = typeof raw.address === 'string' ? raw.address.trim().toUpperCase() : '';
+  const check = normalizeAddress(typeof raw.address === 'string' ? raw.address : '');
+  if (!check.ok) return null;
+  const address = check.normalized;
   const area = parseArea(address);
-  if (!address || !area) return null;
+  if (!area) return null;
   const type = raw.type === 'TIMER' || raw.type === 'WORD' ? raw.type : 'BOOL';
   const value = typeof raw.value === 'number' || typeof raw.value === 'boolean' ? raw.value : type === 'BOOL' ? false : 0;
   const origin =

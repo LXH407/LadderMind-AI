@@ -41,9 +41,33 @@ const migrateV1ToV2: FileMigration = (raw) => {
   };
 };
 
+/** v2 → v3：补充地址显示约定元信息（地址本身保持规范 X/Y/M/T/C，不做改写） */
+const migrateV2ToV3: FileMigration = (raw) => {
+  const project = isRecord(raw.project) ? raw.project : {};
+  const meta = isRecord(project.meta) ? project.meta : {};
+  const metadata = isRecord(raw.metadata) ? raw.metadata : {};
+  return {
+    ...raw,
+    schemaVersion: 3,
+    project: {
+      ...project,
+      meta: { ...meta, addressConvention: meta.addressConvention ?? 'iec' },
+    },
+    metadata: {
+      ...metadata,
+      ...(typeof metadata.exportedAt === 'string' ? {} : { exportedAt: new Date().toISOString() }),
+      app: APP_NAME,
+      appVersion: APP_VERSION,
+      migratedFrom: 2,
+      note: '由 v2 文件迁移（v2 → v3）：补充地址显示约定，内部地址保持规范 X/Y/M/T/C 形式',
+    },
+  };
+};
+
 export const FILE_MIGRATIONS: Record<number, FileMigration> = {
   0: migrateV0ToV1,
   1: migrateV1ToV2,
+  2: migrateV2ToV3,
 };
 
 export interface MigrationOutcome {

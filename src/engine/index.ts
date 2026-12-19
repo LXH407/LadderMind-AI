@@ -3,6 +3,7 @@
  * 输入 (project, prevSimState) → 输出 SimState，UI 与 store 只消费结果。
  */
 import type { LadderProject, PLCConnectionState, SimState, SimTimerRuntime } from '../types';
+import { parseAddress } from '../utils/address';
 import { createPlantState, resolveScene } from './plantModels';
 import { scanOnce, SIM_STEP_MS, type ScanOptions } from './scanCycle';
 import { hookAfterScan, hookBeforeScan } from './faultHook';
@@ -27,9 +28,8 @@ export interface InitialSimOptions {
 }
 
 function areaIndex(address: string): { area: string; index: number } | null {
-  const match = /^([XYMT])(\d{1,3})$/i.exec(address.trim());
-  if (!match) return null;
-  return { area: match[1].toUpperCase(), index: Number(match[2]) };
+  const parsed = parseAddress(address);
+  return parsed ? { area: parsed.area, index: parsed.index } : null;
 }
 
 function collectTimers(project: LadderProject): SimTimerRuntime[] {

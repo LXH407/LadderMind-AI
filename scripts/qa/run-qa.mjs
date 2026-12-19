@@ -647,6 +647,26 @@ async function readVariableRow(page, address) {
   }, address);
 }
 
+/** 按显示地址找仿真区输入点动按钮 */
+async function findIoButton(page, displayAddress) {
+  const handle = await page.evaluateHandle((addr) => {
+    const buttons = [...document.querySelectorAll('.lm-sim__io-group button.lm-io')];
+    return buttons.find((button) => button.querySelector('.lm-io__addr')?.textContent?.trim() === addr) || null;
+  }, displayAddress);
+  const exists = await handle.evaluate((node) => Boolean(node));
+  return { handle, exists };
+}
+
+/** 关闭所有 toast，避免遮挡截图 */
+async function dismissToasts(page) {
+  const closes = await page.$$('.lm-toast__close');
+  for (const close of closes) {
+    await close.click().catch(() => {});
+  }
+  await sleep(150);
+}
+
+
 /* ============================== 5. 主流程 ============================== */
 
 async function main() {
@@ -1111,7 +1131,7 @@ async function main() {
     let searchResult = { skipped: true };
     if (searchInput) {
       await searchInput.click();
-      await page.keyboard.type('X0');
+      await page.keyboard.type('I0.0');
       await sleep(300);
       const filtered = await page.$$eval('.lm-var-row', (nodes) =>
         nodes.map((node) => ({
@@ -1120,7 +1140,7 @@ async function main() {
         })),
       );
       const footer = await page.$eval('.lm-panel--vars .lm-panel__footer', (node) => node.textContent.replace(/\s+/g, ' ').trim()).catch(() => '');
-      const onlyMatches = filtered.every((row) => `${row.address} ${row.name}`.toLowerCase().includes('x0'));
+      const onlyMatches = filtered.every((row) => `${row.address} ${row.name}`.toLowerCase().includes('i0.0'));
       searchResult = { totalRows, filteredCount: filtered.length, onlyMatches, footer, filtered: filtered.slice(0, 5) };
       await page.evaluate(() => {
         const input = document.querySelector('.lm-search__input');
@@ -1138,13 +1158,13 @@ async function main() {
       title: '变量表搜索生效',
       status: searchResult.skipped ? 'FAIL' : searchResult.filteredCount > 0 && searchResult.filteredCount < searchResult.totalRows && searchResult.onlyMatches ? 'PASS' : 'FAIL',
       severity: 'minor',
-      detail: searchResult.skipped ? '未找到 .lm-search__input' : `输入 X0：${searchResult.totalRows} → ${searchResult.filteredCount} 行；全部命中：${searchResult.onlyMatches}`,
+      detail: searchResult.skipped ? '未找到 .lm-search__input' : `输入 I0.0：${searchResult.totalRows} → ${searchResult.filteredCount} 行；全部命中：${searchResult.onlyMatches}`,
       evidence: searchResult,
     });
 
     // F4：地址区筛选
     const beforeFilter = await page.$$eval('.lm-var-row', (nodes) => nodes.length);
-    const filterClicked = await clickByText(page, '.lm-vars__filters button', 'X 输入', 'contains');
+    const filterClicked = await clickByText(page, '.lm-vars__filters button', 'I 输入', 'contains');
     await sleep(300);
     const filteredRows = await page.$$eval('.lm-var-row', (nodes) =>
       nodes.map((node) => ({
@@ -1159,57 +1179,60 @@ async function main() {
       title: '变量表按地址区筛选生效',
       status: filterOk ? 'PASS' : 'FAIL',
       severity: 'minor',
-      detail: filterOk ? `筛选 X 区：${beforeFilter} → ${filteredRows.length} 行，全部为 X 区` : `点击成功=${filterClicked}，行数 ${filteredRows.length}，非 X 行 ${filteredRows.filter((row) => !row.isX).length}`,
+      detail: filterOk ? `筛选 I 区：${beforeFilter} → ${filteredRows.length} 行，全部为 I 区（内部 X）` : `点击成功=${filterClicked}，行数 ${filteredRows.length}，非 X/I 行 ${filteredRows.filter((row) => !row.isX).length}`,
       evidence: { beforeFilter, filteredRows: filteredRows.slice(0, 8) },
     });
     await clickByText(page, '.lm-vars__filters button', '全部');
     await sleep(150);
 
-    // F5：X 点动 → Y 联动（含变量表）。用默认场景验证「按下 / 松开」双向：
-    // 不使用「错误示例」，因为它的 R3 双线圈会在同一扫描覆盖 Y0，属于故意埋的反例。
+    // F5：I0.0 点动 → Q0.0 自锁 → I0.2 停止（含变量表同步与并联自锁）
+    // 默认场景 R1 用「I0.0 ∥ Q0.0」并联支路做自锁；不使用「错误示例」，
+    // 因为它的 R3 双线圈会在同一扫描覆盖 Q0.0，属于故意埋的反例。
     await selectTemplate(page, '电机正反转互锁');
     await clickSim('复位');
     await sleep(150);
     await clickSim('运行');
     await sleep(300);
-    const x0Button = await page.evaluateHandle(() => {
-      const buttons = [...document.querySelectorAll('.lm-sim__io-group button.lm-io')];
-      return buttons.find((button) => button.querySelector('.lm-io__addr')?.textContent?.trim() === 'X0') || null;
-    });
-    const x0Exists = await x0Button.evaluate((node) => Boolean(node));
-    const readX0 = () =>
-      page.evaluate(() => {
-        const row = [...document.querySelectorAll('.lm-var-row')].find((item) => item.querySelector('.lm-addr')?.textContent?.trim() === 'X0');
-        return row?.querySelector('.lm-value')?.textContent?.trim() ?? null;
-      });
+    const x0Io = await findIoButton(page, 'I0.0');
+    const x2Io = await findIoButton(page, 'I0.2');
     let x0Before = null;
     let x0After = null;
     let y0After = null;
     let x0Released = null;
-    let y0Released = null;
-    if (x0Exists) {
-      x0Before = await readX0();
-      await x0Button.click();
+    let y0Held = null;
+    let y0Stopped = null;
+    if (x0Io.exists) {
+      x0Before = (await readVariableRow(page, 'I0.0'))?.value ?? null;
+      await x0Io.handle.click();
       await sleep(700);
-      x0After = await readX0();
-      y0After = await readVariableRow(page, 'Y0');
-      await x0Button.click();
+      x0After = (await readVariableRow(page, 'I0.0'))?.value ?? null;
+      y0After = await readVariableRow(page, 'Q0.0');
+      await x0Io.handle.click();
       await sleep(700);
-      x0Released = await readX0();
-      y0Released = await readVariableRow(page, 'Y0');
+      x0Released = (await readVariableRow(page, 'I0.0'))?.value ?? null;
+      y0Held = await readVariableRow(page, 'Q0.0');
+      if (x2Io.exists) {
+        await x2Io.handle.click();
+        await sleep(700);
+        y0Stopped = await readVariableRow(page, 'Q0.0');
+        await x2Io.handle.click();
+        await sleep(300);
+      }
     }
     const xToggled = x0Before === '0' && x0After === '1' && x0Released === '0';
-    const yFollows = Boolean(y0After?.trueState) && !Boolean(y0Released?.trueState);
+    const yFollows = Boolean(y0After?.trueState);
+    const ySelfHold = Boolean(y0Held?.trueState);
+    const yStops = y0Stopped !== null && !Boolean(y0Stopped.trueState);
     record({
       id: 'QA-F5',
       group: '功能冒烟',
-      title: 'X 输入点动 → Y 输出联动（变量表同步，按下/松开双向）',
-      status: xToggled && yFollows ? 'PASS' : 'FAIL',
+      title: 'I0.0 点动 → Q0.0 自锁 → I0.2 停止（变量表同步）',
+      status: xToggled && yFollows && ySelfHold && yStops ? 'PASS' : 'FAIL',
       severity: 'critical',
-      detail: x0Exists
-        ? `默认场景：X0 ${x0Before}→${x0After} 时 Y0=${y0After?.value ?? 'null'}；X0 松开回 ${x0Released} 时 Y0=${y0Released?.value ?? 'null'}`
-        : '仿真区未找到 X0 点动按钮',
-      evidence: { x0Exists, x0Before, x0After, y0After, x0Released, y0Released },
+      detail: x0Io.exists
+        ? `I0.0 ${x0Before}→${x0After}，Q0.0=${y0After?.value ?? 'null'}；松开 I0.0=${x0Released} 后 Q0.0=${y0Held?.value ?? 'null'}（自锁）；I0.2 停止后 Q0.0=${y0Stopped?.value ?? 'null'}`
+        : '仿真区未找到 I0.0 点动按钮',
+      evidence: { x0Exists: x0Io.exists, x2Exists: x2Io.exists, x0Before, x0After, y0After, x0Released, y0Held, y0Stopped },
     });
     // 收尾：停止并复位，避免影响后续检查
     await clickSim('暂停');
@@ -1217,44 +1240,323 @@ async function main() {
     await clickSim('复位');
     await sleep(150);
 
-    // F7：默认演示场景的启动链路（X0 按下 → Y0 吸合），三分钟演示与诊断剧本的前提
+    // F7：默认演示场景的启动链路（I0.0 按下 → Q0.0 吸合），三分钟演示与诊断剧本的前提
     const defaultSceneSelected = await selectTemplate(page, '电机正反转互锁');
     await clickSim('复位');
     await sleep(150);
     await clickSim('运行');
     await sleep(300);
-    const defaultX0 = await page.evaluateHandle(() => {
-      const buttons = [...document.querySelectorAll('.lm-sim__io-group button.lm-io')];
-      return buttons.find((button) => button.querySelector('.lm-io__addr')?.textContent?.trim() === 'X0') || null;
-    });
-    const defaultX0Exists = await defaultX0.evaluate((node) => Boolean(node));
+    const defaultX0 = await findIoButton(page, 'I0.0');
+    const defaultX0Exists = defaultX0.exists;
     let defaultResult = { x0Before: null, x0After: null, x2: null, y0: null, y2: null, t0: null };
     if (defaultX0Exists) {
-      defaultResult.x0Before = (await readVariableRow(page, 'X0'))?.value ?? null;
-      await defaultX0.click();
+      defaultResult.x0Before = (await readVariableRow(page, 'I0.0'))?.value ?? null;
+      await defaultX0.handle.click();
       await sleep(900);
-      defaultResult.x0After = (await readVariableRow(page, 'X0'))?.value ?? null;
-      defaultResult.x2 = (await readVariableRow(page, 'X2'))?.value ?? null;
-      defaultResult.y0 = await readVariableRow(page, 'Y0');
+      defaultResult.x0After = (await readVariableRow(page, 'I0.0'))?.value ?? null;
+      defaultResult.x2 = (await readVariableRow(page, 'I0.2'))?.value ?? null;
+      defaultResult.y0 = await readVariableRow(page, 'Q0.0');
       defaultResult.t0 = (await readVariableRow(page, 'T0'))?.value ?? null;
-      defaultResult.y2 = (await readVariableRow(page, 'Y2'))?.value ?? null;
+      defaultResult.y2 = (await readVariableRow(page, 'Q0.2'))?.value ?? null;
     }
     const defaultSceneOk = defaultSceneSelected && defaultResult.x0After === '1' && Boolean(defaultResult.y0?.trueState);
     record({
       id: 'QA-F7',
       group: '功能冒烟',
-      title: '默认场景：X0 按下 → Y0 吸合（启动/停止语义）',
+      title: '默认场景：I0.0 按下 → Q0.0 吸合（启动/停止语义）',
       status: defaultSceneOk ? 'PASS' : 'FAIL',
       severity: 'critical',
       detail: defaultSceneOk
-        ? `X0=${defaultResult.x0After}，Y0=${defaultResult.y0?.value}，T0=${defaultResult.t0}`
-        : `切到默认场景=${defaultSceneSelected}；X0 ${defaultResult.x0Before}→${defaultResult.x0After}，Y0=${defaultResult.y0?.value ?? 'null'}（期望为真），X2=${defaultResult.x2}（停止按钮常闭初值）`,
+        ? `I0.0=${defaultResult.x0After}，Q0.0=${defaultResult.y0?.value}，T0=${defaultResult.t0}`
+        : `切到默认场景=${defaultSceneSelected}；I0.0 ${defaultResult.x0Before}→${defaultResult.x0After}，Q0.0=${defaultResult.y0?.value ?? 'null'}（期望为真），I0.2=${defaultResult.x2}（停止按钮常闭初值）`,
       evidence: defaultResult,
     });
     await clickSim('暂停');
     await sleep(100);
     await clickSim('复位');
     await sleep(150);
+
+    // F8：顶栏地址约定开关（I/Q/M ↔ X/Y/M）
+    await selectTemplate(page, '电机正反转互锁');
+    await sleep(250);
+    const headerIec = await page.$eval('.lm-var-table thead th', (node) => node.textContent.trim()).catch(() => '');
+    const iecRow = await readVariableRow(page, 'I0.0');
+    const toggle = await page.$('.lm-topbar__right button[aria-label="切换地址显示约定"]');
+    let legacyHeader = '';
+    let legacyRow = null;
+    let backHeader = '';
+    let backRow = null;
+    let legacyShot = null;
+    if (toggle) {
+      await toggle.click();
+      await sleep(350);
+      legacyHeader = await page.$eval('.lm-var-table thead th', (node) => node.textContent.trim()).catch(() => '');
+      legacyRow = await page.evaluate(() => {
+        const row = [...document.querySelectorAll('.lm-var-row')][0];
+        return row?.querySelector('.lm-addr')?.textContent?.trim() ?? null;
+      });
+      legacyShot = await shot('address-legacy-xy.png');
+      await toggle.click();
+      await sleep(350);
+      backHeader = await page.$eval('.lm-var-table thead th', (node) => node.textContent.trim()).catch(() => '');
+      backRow = await page.evaluate(() => {
+        const row = [...document.querySelectorAll('.lm-var-row')][0];
+        return row?.querySelector('.lm-addr')?.textContent?.trim() ?? null;
+      });
+      await dismissToasts(page);
+      await shot('address-iec-iq.png');
+    }
+    const conventionOk =
+      Boolean(toggle) &&
+      headerIec.includes('I/Q/M') &&
+      Boolean(iecRow) &&
+      legacyHeader.includes('X/Y/M') &&
+      legacyRow === 'X0' &&
+      backHeader.includes('I/Q/M') &&
+      backRow === 'I0.0';
+    record({
+      id: 'QA-F8',
+      group: '功能冒烟',
+      title: '地址显示约定顶栏切换（I/Q/M ↔ X/Y，默认 I/Q）',
+      status: conventionOk ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: toggle
+        ? `默认表头「${headerIec}」首行 I0.0；切换到 X/Y 后表头「${legacyHeader}」首行 ${legacyRow}；切回后「${backHeader}」首行 ${backRow}`
+        : '未找到地址约定开关',
+      evidence: { headerIec, iecRow, legacyHeader, legacyRow, backHeader, backRow, legacyShot },
+    });
+    // F9：地址输入同时接受 X/Y 与 I/Q，实时归一化 + 非法提示
+    await selectTemplate(page, '电机正反转互锁');
+    await sleep(200);
+    const firstElement = await page.$('.lm-rung .lm-el');
+    let firstAddress = null;
+    let normalizedValue = null;
+    let normalizedElementText = null;
+    let invalidError = '';
+    let restoredValue = null;
+    if (firstElement) {
+      await firstElement.click();
+      await sleep(250);
+      const addressInput = await page.$('.lm-inspector .lm-field__control--mono');
+      if (addressInput) {
+        firstAddress = await page.evaluate((node) => node.value, addressInput);
+        await addressInput.click({ clickCount: 3 });
+        await page.keyboard.type('X1');
+        await page.keyboard.press('Enter');
+        await sleep(250);
+        normalizedValue = await page.evaluate((node) => node.value, addressInput);
+        normalizedElementText = await page.$eval('.lm-rung .lm-el .lm-el__addr', (node) => node.textContent.trim());
+        await dismissToasts(page);
+        await shot('address-input-normalized.png');
+        await addressInput.click({ clickCount: 3 });
+        await page.keyboard.type('I0.8');
+        await page.keyboard.press('Enter');
+        await sleep(250);
+        invalidError = await page.$eval('.lm-inspector .lm-field__error', (node) => node.textContent.trim()).catch(() => '');
+        await addressInput.click({ clickCount: 3 });
+        await page.keyboard.type('X0');
+        await page.keyboard.press('Enter');
+        await sleep(250);
+        restoredValue = await page.evaluate((node) => node.value, addressInput);
+      }
+    }
+    const normalizeOk =
+      firstAddress === 'I0.0' &&
+      normalizedValue === 'I0.1' &&
+      normalizedElementText === 'I0.1' &&
+      restoredValue === 'I0.0' &&
+      /[\u4e00-\u9fa5]/.test(invalidError);
+    record({
+      id: 'QA-F9',
+      group: '功能冒烟',
+      title: '地址输入归一化（X0 → I0.0）与非法中文提示',
+      status: normalizeOk ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: normalizeOk
+        ? `输入框初值 ${firstAddress}；输入 X1 → 显示 ${normalizedValue}（元件 ${normalizedElementText}）；非法 I0.8 → 「${invalidError}」；恢复 X0 → ${restoredValue}`
+        : `初值=${firstAddress}，X1 后=${normalizedValue}，元件=${normalizedElementText}，非法提示=${invalidError || '空'}，恢复=${restoredValue}`,
+      evidence: { firstAddress, normalizedValue, normalizedElementText, invalidError, restoredValue },
+    });
+    await page.keyboard.press('Escape').catch(() => {});
+
+    // F10：容量 64 梯级（增梯级到上限 + 单梯级 16 元件 + 运行扫描）
+    await selectTemplate(page, '电机正反转互锁');
+    await clickSim('复位');
+    await sleep(200);
+    const rungBefore = await page.$$eval('.lm-rung', (nodes) => nodes.length);
+    const addButton = await page.evaluateHandle(() =>
+      [...document.querySelectorAll('.lm-ladder__toolbar-row button')].find((button) =>
+        button.textContent.includes('＋ 梯级'),
+      ) || null,
+    );
+    let addClicks = 0;
+    for (let index = 0; index < 70; index += 1) {
+      const state = await addButton.evaluate((node) => (node ? { disabled: node.disabled } : null));
+      if (!state || state.disabled) break;
+      await addButton.evaluate((node) => node.click());
+      addClicks += 1;
+      await sleep(18);
+    }
+    const rungAfter = await page.$$eval('.lm-rung', (nodes) => nodes.length);
+    const addDisabled = await addButton.evaluate((node) => Boolean(node?.disabled));
+    // 在选中梯级里插入 16 个常开触点，验证「每梯级 16 元件」容量
+    const paletteNo = await page.evaluateHandle(() => {
+      const buttons = [...document.querySelectorAll('.lm-palette__item')];
+      return buttons.find((button) => button.getAttribute('aria-label')?.includes('常开')) || buttons[0] || null;
+    });
+    let paletteClicks = 0;
+    for (let index = 0; index < 16; index += 1) {
+      const exists = await paletteNo.evaluate((node) => Boolean(node));
+      if (!exists) break;
+      await paletteNo.evaluate((node) => node.click());
+      paletteClicks += 1;
+      await sleep(30);
+    }
+    const selectedRungElements = await page.$$eval('.lm-rung.is-selected .lm-el', (nodes) => nodes.length);
+    await clickSim('运行');
+    await sleep(900);
+    const runningText = await page
+      .$$eval('.lm-panel--sim .lm-badge', (nodes) => nodes.map((node) => node.textContent.trim()).join('|'))
+      .catch(() => '');
+    const scanText = await page
+      .$eval('.lm-sim__status > span:first-child', (node) => node.textContent.trim())
+      .catch(() => '');
+    await clickSim('暂停');
+    await sleep(200);
+    // 截图前把选中梯级滚到列表上部并关闭 toast / 检查器，确保 64 与 16 元件可见
+    await page.evaluate(() => {
+      const close = document.querySelector('.lm-inspector__close');
+      if (close instanceof HTMLElement) close.click();
+      const list = document.querySelector('.lm-rung-list');
+      const node = document.querySelector('.lm-rung.is-selected');
+      if (list && node) {
+        const listRect = list.getBoundingClientRect();
+        const nodeRect = node.getBoundingClientRect();
+        list.scrollTop += nodeRect.top - listRect.top - 70;
+      }
+    });
+    await sleep(250);
+    await dismissToasts(page);
+    const capacityShot = await shot('capacity-64-rungs.png');
+    const scanNumber = Number((scanText.match(/\d+/) || ['0'])[0]);
+    const capacityOk =
+      rungBefore > 1 &&
+      rungAfter === 64 &&
+      addDisabled &&
+      paletteClicks === 16 &&
+      selectedRungElements >= 16 &&
+      runningText.includes('运行中') &&
+      scanNumber > 0;
+    record({
+      id: 'QA-F10',
+      group: '功能冒烟',
+      title: '容量：64 梯级上限 + 单梯级多元件 + 运行扫描',
+      status: capacityOk ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: `${rungBefore} 梯级 → 点击 ${addClicks} 次 → ${rungAfter} 梯级（${addDisabled ? '新增按钮已禁用' : '新增按钮未禁用'}）；选中梯级插入 ${paletteClicks} 个触点后共 ${selectedRungElements} 个元件；运行状态「${runningText}」，${scanText}`,
+      evidence: { rungBefore, addClicks, rungAfter, addDisabled, paletteClicks, selectedRungElements, runningText, scanText, capacityShot },
+    });
+    await clickSim('复位');
+    await sleep(200);
+
+    // F11：并联支路渲染（默认 R1 自锁 = I0.0 ∥ Q0.0）
+    await selectTemplate(page, '电机正反转互锁');
+    await sleep(220);
+    const branchView = await page.evaluate(() => {
+      const stage = document.querySelector('.lm-rung .lm-stage');
+      return {
+        stages: document.querySelectorAll('.lm-rung:first-child .lm-stage').length,
+        branches: stage ? stage.querySelectorAll('.lm-branch').length : 0,
+        branchElements: stage ? stage.querySelectorAll('.lm-branch:first-child .lm-el').length : 0,
+      };
+    });
+    await dismissToasts(page);
+    const parallelShot = await shot('parallel-branches.png');
+    record({
+      id: 'QA-F11',
+      group: '功能冒烟',
+      title: '并联支路渲染（I0.0 ∥ Q0.0 自锁）',
+      status: branchView.stages === 1 && branchView.branches === 2 ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: `默认 R1 并联组 ${branchView.stages} 个，支路 ${branchView.branches} 条，首支路元件 ${branchView.branchElements} 个`,
+      evidence: { ...branchView, parallelShot },
+    });
+
+    // F12：手机端长梯级编辑（44px 触控、页面不横向溢出、梯级内部可横向滚动）
+    await selectTemplate(page, '电机正反转互锁');
+    await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1 });
+    await sleep(350);
+    const ladderTabClicked = await clickByText(page, '.lm-tabbar [role="tab"]', '梯形图', 'contains');
+    await sleep(350);
+    const mobileFirstRung = await page.$('.lm-rung');
+    if (mobileFirstRung) await mobileFirstRung.click();
+    await sleep(200);
+    const mobilePalette = await page.evaluateHandle(() => {
+      const buttons = [...document.querySelectorAll('.lm-palette__item')];
+      return buttons.find((button) => button.getAttribute('aria-label')?.includes('常开')) || buttons[0] || null;
+    });
+    let mobileAdds = 0;
+    for (let index = 0; index < 10; index += 1) {
+      const exists = await mobilePalette.evaluate((node) => Boolean(node));
+      if (!exists) break;
+      await mobilePalette.evaluate((node) => node.click());
+      mobileAdds += 1;
+      await sleep(35);
+    }
+    await sleep(250);
+    const mobileLongRung = await page.evaluate(() => {
+      const rung = document.querySelector('.lm-rung.is-selected') || document.querySelector('.lm-rung');
+      const circuit = rung?.querySelector('.lm-rung__circuit');
+      // 长梯级截图：关闭检查器、梯形图内部滚到支路末端，展示横向滚动能力
+      const close = document.querySelector('.lm-inspector__close');
+      if (close instanceof HTMLElement) close.click();
+      const list = document.querySelector('.lm-rung-list');
+      if (list && rung) {
+        const listRect = list.getBoundingClientRect();
+        const rungRect = rung.getBoundingClientRect();
+        list.scrollTop += rungRect.top - listRect.top - 50;
+      }
+      if (circuit) circuit.scrollLeft = circuit.scrollWidth;
+      const smallTargets = [...document.querySelectorAll('.lm-rung.is-selected button, .lm-ladder__toolbar-row button')]
+        .filter((node) => {
+          const rect = node.getBoundingClientRect();
+          return rect.width > 0 && (rect.width < 44 || rect.height < 44);
+        })
+        .map((node) => node.getAttribute('aria-label') || node.textContent.trim().slice(0, 12));
+      return {
+        elements: rung ? rung.querySelectorAll('.lm-el').length : 0,
+        pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        circuitScrollWidth: circuit ? circuit.scrollWidth : 0,
+        circuitClientWidth: circuit ? circuit.clientWidth : 0,
+        circuitOverflowX: circuit ? getComputedStyle(circuit).overflowX : 'none',
+        smallTargets,
+      };
+    });
+    await sleep(200);
+    await dismissToasts(page);
+    const mobileLongShot = await shot('mobile-long-rung.png');
+    const mobileLongOk =
+      ladderTabClicked &&
+      mobileAdds === 10 &&
+      mobileLongRung.elements >= 16 &&
+      mobileLongRung.pageOverflow <= 1 &&
+      (mobileLongRung.circuitScrollWidth > mobileLongRung.circuitClientWidth ||
+        mobileLongRung.circuitOverflowX === 'auto' ||
+        mobileLongRung.circuitOverflowX === 'scroll') &&
+      mobileLongRung.smallTargets.length === 0;
+    record({
+      id: 'QA-F12',
+      group: '功能冒烟',
+      title: '手机端长梯级可编辑、44px 触控且无横向溢出',
+      status: mobileLongOk ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: `梯形图 Tab=${ladderTabClicked}，追加 ${mobileAdds} 个触点后 ${mobileLongRung.elements} 个元件；页面横向溢出 ${mobileLongRung.pageOverflow}px；梯级内部 overflowX=${mobileLongRung.circuitOverflowX}（${mobileLongRung.circuitClientWidth}/${mobileLongRung.circuitScrollWidth}）；小于 44px 的触控目标 ${mobileLongRung.smallTargets.length} 个`,
+      evidence: { ladderTabClicked, mobileAdds, ...mobileLongRung, mobileLongShot },
+    });
+    await page.setViewport({ width: 1366, height: 768, deviceScaleFactor: 1 });
+    await sleep(300);
+    await selectTemplate(page, '电机正反转互锁');
+    await sleep(250);
 
     // F6：导入非法 JSON
     const invalidPath = path.join(tmpdir(), `laddermind-invalid-${Date.now()}.json`);
@@ -1289,8 +1591,126 @@ async function main() {
         : `fileInput=${importEvidence.fileInput}，toast=${JSON.stringify(importEvidence.toast)}，新异常=${importEvidence.errors}，项目名是否保持=${importEvidence.afterImport?.projectName === beforeImport.projectName}`,
       evidence: { beforeImport, ...importEvidence },
     });
+
+    // F13：导入改造前的旧 JSON（v2 信封 / X-Y 地址 / 4 梯级 / 9 变量）
+    const legacyPath = path.join(tmpdir(), `laddermind-legacy-${Date.now()}.json`);
+    const legacyRungs = [
+      {
+        id: 'rung-1',
+        order: 1,
+        comment: '正转启动：X0 启动，X2 停止（常闭），Y1 反转互锁',
+        elements: [
+          { id: 'r1-e1', kind: 'NO', address: 'X0' },
+          { id: 'r1-e2', kind: 'NC', address: 'X2' },
+          { id: 'r1-e3', kind: 'NC', address: 'Y1', group: 'forward-reverse' },
+          { id: 'r1-e4', kind: 'COIL', address: 'Y0', group: 'forward-reverse' },
+        ],
+      },
+      {
+        id: 'rung-2',
+        order: 2,
+        comment: '反转启动',
+        elements: [
+          { id: 'r2-e1', kind: 'NO', address: 'X1' },
+          { id: 'r2-e2', kind: 'NC', address: 'X2' },
+          { id: 'r2-e3', kind: 'NC', address: 'Y0', group: 'forward-reverse' },
+          { id: 'r2-e4', kind: 'COIL', address: 'Y1', group: 'forward-reverse' },
+        ],
+      },
+      {
+        id: 'rung-3',
+        order: 3,
+        comment: '正转延时',
+        elements: [
+          { id: 'r3-e1', kind: 'NO', address: 'Y0' },
+          { id: 'r3-e2', kind: 'TON', address: 'T0', presetMs: 3000 },
+        ],
+      },
+      {
+        id: 'rung-4',
+        order: 4,
+        comment: '延时指示',
+        elements: [
+          { id: 'r4-e1', kind: 'NO', address: 'T0' },
+          { id: 'r4-e2', kind: 'COIL', address: 'Y2' },
+        ],
+      },
+    ];
+    const legacyVars = [
+      ['X0', '正转启动按钮'],
+      ['X1', '反转启动按钮'],
+      ['X2', '停止按钮'],
+      ['Y0', '正转接触器'],
+      ['Y1', '反转接触器'],
+      ['Y2', '运行指示灯'],
+      ['T0', '延时定时器'],
+      ['M0', '中间继电器 M0'],
+      ['M1', '中间继电器 M1'],
+    ].map(([address, name], index) => ({
+      id: `v-${index}`,
+      address,
+      name,
+      type: address === 'T0' ? 'TIMER' : 'BOOL',
+      initial: address === 'T0' ? 0 : false,
+      presetMs: address === 'T0' ? 3000 : undefined,
+      remoteState: 'writable',
+    }));
+    writeFileSync(
+      legacyPath,
+      JSON.stringify({
+        kind: 'laddermind-project',
+        schemaVersion: 2,
+        project: {
+          id: 'legacy-motor',
+          schemaVersion: 1,
+          name: '旧工程：电机正反转',
+          description: '改造前导出',
+          createdAt: '2025-01-01T00:00:00.000Z',
+          updatedAt: '2025-01-01T00:00:00.000Z',
+          rungs: legacyRungs,
+          variables: legacyVars,
+          meta: { tags: [], intentionalErrors: false },
+        },
+        variables: legacyVars,
+        metadata: { exportedAt: '2025-01-01T00:00:00.000Z', app: 'LadderMind AI', appVersion: '0.1.0' },
+      }),
+      'utf8',
+    );
+    let legacyImport = { toast: [], snapshot: null, rows: [], elements: [], errors: 0 };
+    if (fileInput) {
+      const errorsBefore = logs.pageErrors.length;
+      await fileInput.uploadFile(legacyPath);
+      await sleep(900);
+      legacyImport.toast = await page.$$eval('.lm-toast__text', (nodes) => nodes.map((node) => node.textContent.trim()));
+      legacyImport.snapshot = await page.evaluate(collectProjectSnapshot);
+      legacyImport.rows = await page.$$eval('.lm-var-row .lm-addr', (nodes) => nodes.map((node) => node.textContent.trim()));
+      legacyImport.elements = await page.$$eval('.lm-rung .lm-el__addr', (nodes) => nodes.map((node) => node.textContent.trim()));
+      legacyImport.errors = logs.pageErrors.length - errorsBefore;
+    }
+    const expectedRows = ['I0.0', 'I0.1', 'I0.2', 'Q0.0', 'Q0.1', 'Q0.2', 'T0', 'M0.0', 'M0.1'];
+    const legacyOk =
+      Boolean(fileInput) &&
+      legacyImport.toast.some((text) => text.includes('已导入项目')) &&
+      legacyImport.snapshot?.rungs === 4 &&
+      legacyImport.snapshot?.varRows === 9 &&
+      legacyImport.rows.join(',') === expectedRows.join(',') &&
+      legacyImport.elements[0] === 'I0.0' &&
+      legacyImport.elements[1] === 'I0.2' &&
+      legacyImport.errors === 0;
+    record({
+      id: 'QA-F13',
+      group: '功能冒烟',
+      title: '导入改造前旧 JSON：梯级 / 变量完整且地址映射为 I/Q/M',
+      status: legacyOk ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: legacyOk
+        ? `旧文件 4 梯级 / 9 变量完整；变量地址 ${legacyImport.rows.join(' ')}；首梯级元件 ${legacyImport.elements.slice(0, 4).join(' ')}`
+        : `toast=${JSON.stringify(legacyImport.toast)}；梯级=${legacyImport.snapshot?.rungs}，变量=${legacyImport.snapshot?.varRows}；地址=${legacyImport.rows.join(',')}；新异常=${legacyImport.errors}`,
+      evidence: legacyImport,
+    });
+
   } else {
-    ['QA-F1', 'QA-F2', 'QA-F3', 'QA-F4', 'QA-F5', 'QA-F6', 'QA-F7'].forEach((id) =>
+    ['QA-F1', 'QA-F2', 'QA-F3', 'QA-F4', 'QA-F5', 'QA-F6', 'QA-F7', 'QA-F8', 'QA-F9', 'QA-F10', 'QA-F11', 'QA-F12', 'QA-F13'].forEach((id) =>
       skip(id, '功能冒烟', '功能冒烟检查', '页面未挂载'),
     );
   }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { VariableRowData } from '../../types';
 import { ORIGIN_LABELS, REMOTE_STATE_LABELS } from '../../constants/addresses';
 import { LIMITS } from '../../constants/limits';
+import { useFormatAddress } from '../../hooks/useAddressDisplay';
 import { setForce, toggleInput } from '../../store/actions';
 import { projectStore } from '../../store/projectStore';
 import { formatValue } from '../../utils/format';
@@ -12,6 +13,8 @@ interface VariableRowProps {
 
 export function VariableRow({ row }: VariableRowProps) {
   const { variable, value, origin, forced, monitored, remoteState, forceable } = row;
+  const format = useFormatAddress();
+  const displayAddress = format(variable.address);
   const [flash, setFlash] = useState(false);
   const previousKey = useRef<number | null>(null);
 
@@ -40,7 +43,9 @@ export function VariableRow({ row }: VariableRowProps) {
   return (
     <tr className={`lm-var-row${flash ? ' is-flash' : ''}${forced ? ' is-forced' : ''}`}>
       <td>
-        <span className={`lm-addr lm-addr--${variable.area.toLowerCase()}`}>{variable.address}</span>
+        <span className={`lm-addr lm-addr--${variable.area.toLowerCase()}`} data-address={variable.address}>
+          {displayAddress}
+        </span>
       </td>
       <td className="lm-var-row__name" title={variable.comment ?? variable.name}>
         {variable.name}
@@ -52,7 +57,7 @@ export function VariableRow({ row }: VariableRowProps) {
             type="button"
             className={`lm-value lm-value--toggle${isTrue ? ' is-true' : ''}`}
             aria-pressed={isTrue}
-            title={`切换 ${variable.address}（写入输入映像）`}
+            title={`切换 ${displayAddress}（写入输入映像；也可直接输入 X0 / I0.0）`}
             onClick={() => toggleInput(variable.address, 'local')}
           >
             {formatValue(value, variable.type)}
@@ -76,7 +81,7 @@ export function VariableRow({ row }: VariableRowProps) {
               <button
                 type="button"
                 className={`lm-flag lm-flag--force${forced ? ' is-on' : ''}`}
-                title={forced ? `解除 ${variable.address} 强制` : `强制 ${variable.address} 为 1（仅 X / M 可强制）`}
+                title={forced ? `解除 ${displayAddress} 强制` : `强制 ${displayAddress} 为 1（仅输入 / M 可强制）`}
                 onClick={() => setForce(variable.address, forced ? null : true)}
               >
                 {forced ? '解除' : '强制'}
@@ -85,7 +90,7 @@ export function VariableRow({ row }: VariableRowProps) {
                 <button
                   type="button"
                   className="lm-flag lm-flag--toggle is-on"
-                  title={`${variable.address} 强制值取反`}
+                  title={`${displayAddress} 强制值取反`}
                   onClick={() => setForce(variable.address, !value)}
                 >
                   取反
@@ -93,7 +98,7 @@ export function VariableRow({ row }: VariableRowProps) {
               ) : null}
             </>
           ) : (
-            <button type="button" className="lm-flag" disabled title="Y 输出 / T 定时器不可强制">
+            <button type="button" className="lm-flag" disabled title="输出 / 定时器不可强制">
               不可强制
             </button>
           )}

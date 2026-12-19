@@ -385,8 +385,7 @@
 
 .lm-mode-switch {
   display: flex;
-  flex: 1;
-  gap: 2px;
+  flex: 1;  gap: 2px;
   min-width: 0;
   padding: 3px;
   border: 1px solid var(--color-border);
@@ -430,6 +429,17 @@
 
 .lm-topbar__mobile-plc {
   color: var(--color-text-subtle);
+}
+
+@media (max-width: 1140px) and (min-width: 900px) {
+  /* 900–1140 紧凑桌面：主题按钮是预留入口，优先让位给地址约定开关 */
+  .lm-topbar__right button[aria-label='切换主题'] {
+    display: none;
+  }
+
+  .lm-topbar__saved {
+    display: none;
+  }
 }
 
 @media (max-width: 899px) {
