@@ -68,6 +68,7 @@ export const ELEMENT_KIND_LABELS: Record<ElementKind, string> = {
   CMP: '比较',
   MATH: '运算',
   PID: 'PID',
+  CALL: '调用',
   INTERLOCK: '互锁',
 };
 
@@ -88,6 +89,7 @@ export const ELEMENT_GLYPHS: Record<ElementKind, string> = {
   CMP: '>=',
   MATH: ':=',
   PID: 'PID',
+  CALL: 'FB',
   INTERLOCK: '锁',
 };
 
@@ -108,6 +110,7 @@ export const DEFAULT_ELEMENT_ADDRESS: Record<ElementKind, string> = {
   CMP: '',
   MATH: '',
   PID: 'PID0',
+  CALL: '',
   INTERLOCK: '',
 };
 

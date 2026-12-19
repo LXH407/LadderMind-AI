@@ -6,13 +6,14 @@
  *
  * 产出：诊断列表 + 定时器 / 计数器实例绑定表 + 元件引用地址集合（供分配器使用）。
  */
-import { LIMITS } from '../constants/limits';
+import { LIMITS, MAX_CALL_DEPTH } from '../constants/limits';
 import type {
   CompareSpec,
   LadderElement,
   LadderProject,
   MathSpec,
   PidSpec,
+  Pou,
   Rung,
   Variable,
   VariableArea,
@@ -32,6 +33,9 @@ import {
 } from '../utils/address';
 import { resolveAddress } from '../ir/addressSpace';
 import type { CompileError, PidInstanceConfig, Severity, TypeRef } from '../ir/types';
+import { builtinFbType, isBuiltinFbType } from '../fblib';
+import { getPous, normalizeProjectPous } from '../project/pous';
+import { buildProjectLayout } from './pouScope';
 
 const CONTACT_KINDS: ReadonlyArray<LadderElement['kind']> = ['NO', 'NC'];
 const WRITE_KINDS: ReadonlyArray<LadderElement['kind']> = ['COIL', 'SET', 'RESET'];
@@ -98,6 +102,8 @@ export interface TypecheckResult {
 }
 
 interface IssueLoc {
+  pouId?: string;
+  pouName?: string;
   rungId?: string;
   rungOrder?: number;
   elementId?: string;
@@ -132,7 +138,14 @@ function isTimer(element: LadderElement): boolean {
 
 /** 会产生写入效果的元件（用于「梯级必须有输出」判定） */
 function isOutput(element: LadderElement): boolean {
-  return isWrite(element) || isTimer(element) || isCounter(element) || element.kind === 'MATH' || element.kind === 'PID';
+  return (
+    isWrite(element) ||
+    isTimer(element) ||
+    isCounter(element) ||
+    element.kind === 'MATH' ||
+    element.kind === 'PID' ||
+    element.kind === 'CALL'
+  );
 }
 
 function locOf(rung: Rung, element?: LadderElement, address?: string): IssueLoc {
@@ -699,10 +712,13 @@ function validatePid(
 }
 
 /**
- * 语义 + 类型检查。返回的诊断里 `error` 会中止后续阶段（不产出可执行 IR）。
+ * 单 PROGRAM 体的语义 + 类型检查（v3：被 `typecheckProject` 按 POU 循环调用）。
+ *
+ * 返回的 error 还未带 `pouId`，由外层统一补上。
  */
-export function typecheckProject(project: LadderProject): TypecheckResult {
+export function typecheckProgramBody(project: LadderProject, pou: Pou, locals = new Set<string>()): TypecheckResult {
   const errors: CompileError[] = [];
+  const rungs = pou.rungs;
   const variableByAddress = new Map<string, Variable>();
   const duplicateRows = new Map<string, number[]>();
   const referenced = new Map<string, ReferencedAddress>();
@@ -732,11 +748,16 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
     );
   }
 
-  if (project.rungs.length === 0) {
-    add(errors, 'E1001', 'error', '项目没有任何梯级。期望至少一个梯级（含写入元件），实际为空；请先添加梯级或导入示例场景。');
+  if (rungs.length === 0) {
+    add(
+      errors,
+      'E1001',
+      'error',
+      `${pou.name} 没有任何梯级。期望至少一个梯级（含写入元件），实际为空；请先添加梯级或导入示例场景。`,
+    );
   }
 
-  for (const rung of project.rungs) {
+  for (const rung of rungs) {
     if (rung.elements.length > LIMITS.maxElementsPerRung) {
       add(
         errors,
@@ -790,6 +811,12 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
         }
         continue;
       }
+
+      // 功能块调用元件没有地址，由 validateCalls() 统一检查
+      if (element.kind === 'CALL') continue;
+
+      // 引用局部变量的元件交给 typecheckLocalBody()（局部变量不占 I/Q/M 地址）
+      if (touchesLocal(element, locals)) continue;
 
       const wordCtx: WordCheckContext = {
         errors,
@@ -1238,9 +1265,447 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
   }
 
   // 互锁
-  checkInterlocks(project, errors, variableByAddress);
+  checkInterlocks({ ...project, rungs }, errors, variableByAddress);
 
   return { errors, timerBindings, counterBindings, pidBindings, referenced, wordReferences, variableByAddress };
+}
+
+/** 元件的任一操作数字段是否引用了本 POU 的局部变量 */
+function touchesLocal(element: LadderElement, locals: Set<string>): boolean {
+  if (locals.size === 0) return false;
+  const hit = (raw: string | undefined): boolean => Boolean(raw && locals.has(raw.trim().toUpperCase()));
+  if (hit(element.address)) return true;
+  if (element.compare && (hit(element.compare.left) || hit(element.compare.right))) return true;
+  if (element.math && (hit(element.math.dst) || hit(element.math.a) || hit(element.math.b))) return true;
+  if (element.counter && typeof element.counter.preset === 'string' && hit(element.counter.preset)) return true;
+  if (element.counter && hit(element.counter.reset)) return true;
+  if (element.resetInput && hit(element.resetInput)) return true;
+  if (element.pid && (hit(element.pid.pv) || hit(element.pid.sp) || hit(element.pid.mv) || hit(element.pid.autoInput) || hit(element.pid.manual))) return true;
+  if (element.call) {
+    const all = [...Object.values(element.call.inputs), ...Object.values(element.call.outputs)];
+    if (all.some((raw) => hit(raw))) return true;
+  }
+  return false;
+}
+
+/* ---------------- 多 POU：局部变量 / 调用 / 递归 ---------------- */
+
+function mergeInto(target: TypecheckResult, source: TypecheckResult): void {
+  target.errors.push(...source.errors);
+  const mergeList = <T>(into: Map<string, T[]>, from: Map<string, T[]>) => {
+    for (const [key, list] of from) {
+      const existing = into.get(key);
+      if (existing) existing.push(...list);
+      else into.set(key, [...list]);
+    }
+  };
+  mergeList(target.timerBindings, source.timerBindings);
+  mergeList(target.counterBindings, source.counterBindings);
+  mergeList(target.pidBindings, source.pidBindings);
+  for (const [key, value] of source.referenced) if (!target.referenced.has(key)) target.referenced.set(key, value);
+  for (const [key, value] of source.wordReferences) {
+    const existing = target.wordReferences.get(key);
+    if (!existing) target.wordReferences.set(key, value);
+    else {
+      existing.elementIds.push(...value.elementIds.filter((id) => !existing.elementIds.includes(id)));
+      if (value.access === 'write') existing.access = 'write';
+    }
+  }
+  for (const [key, value] of source.variableByAddress) if (!target.variableByAddress.has(key)) target.variableByAddress.set(key, value);
+}
+
+/** 局部符号解析（大小写不敏感） */
+function localOf(scope: { bindings: Map<string, { name: string; type: string; kind: string; fbType?: string; section: string }> } | undefined, raw: string) {
+  if (!scope) return undefined;
+  return scope.bindings.get(raw.trim().toUpperCase());
+}
+
+/** 引脚绑定是否像「位」 */
+function looksBoolBinding(raw: string): boolean {
+  const text = raw.trim();
+  if (!text) return true;
+  if (/^[+-]?\d+$/.test(text)) return text === '0' || text === '1';
+  const parsed = parseAddress(text);
+  if (!parsed) return false;
+  if (isWordArea(parsed.area)) return false;
+  return true;
+}
+
+/** 引脚绑定是否像「数值 / 字」 */
+function looksNumericBinding(raw: string): boolean {
+  const text = raw.trim();
+  if (!text) return true;
+  if (/^[+-]?\d+(\.\d+)?$/.test(text)) return true;
+  const parsed = parseAddress(text);
+  if (!parsed) return false;
+  return isWordArea(parsed.area) || parsed.area === 'T' || parsed.area === 'C';
+}
+
+/**
+ * 多 POU 语义 + 类型检查入口。
+ *
+ * 分三层：
+ * 1. PROGRAM 体沿用单程序检查（按 POU 逐个跑，诊断补 pouId）；
+ * 2. FUNCTION_BLOCK 体做「局部符号 / 类型 / 输出」检查（不占 I/Q/M 的写法在这里落地）；
+ * 3. 跨 POU：CALL 的实例 / FB 类型 / 引脚校验 + 递归与调用深度。
+ */
+export function typecheckProject(project: LadderProject): TypecheckResult {
+  const norm = normalizeProjectPous(project);
+  const pous = norm.pous!;
+  const result: TypecheckResult = {
+    errors: [],
+    timerBindings: new Map(),
+    counterBindings: new Map(),
+    pidBindings: new Map(),
+    referenced: new Map(),
+    wordReferences: new Map(),
+    variableByAddress: new Map(),
+  };
+
+  const layout = buildProjectLayout(norm);
+  // 布局阶段诊断（E6003 实例嵌套环 / E6005 未定义类型 / E6006 重名 / E6011 重复 / E6012 名称像地址）
+  result.errors.push(...layout.errors);
+
+  const localsOf = (pouId: string): Set<string> => {
+    const scope = layout.scopes.get(pouId);
+    return new Set(scope ? [...scope.bindings.keys()] : []);
+  };
+
+  // POU 名称唯一性（编译器兜底，UI 也会阻止重名）
+  const seenNames = new Map<string, string>();
+  for (const pou of pous) {
+    const key = pou.name.trim().toUpperCase();
+    if (seenNames.has(key)) {
+      add(result.errors, 'E6007', 'error', `POU 名称「${pou.name}」重复（${seenNames.get(key)} 与 ${pou.id}）。期望每个 POU 名称唯一；请重命名其中一个。`, {});
+    } else {
+      seenNames.set(key, pou.id);
+    }
+  }
+
+  for (const pou of pous) {
+    if (pou.kind === 'PROGRAM') {
+      const sub = typecheckProgramBody(norm, pou, localsOf(pou.id));
+      for (const error of sub.errors) {
+        result.errors.push({ ...error, pouId: pou.id, pouName: pou.name });
+      }
+      mergeInto(result, sub);
+      typecheckLocalBody(norm, pou, result, layout);
+    } else if (pou.kind === 'FUNCTION_BLOCK') {
+      typecheckLocalBody(norm, pou, result, layout);
+    } else {
+      add(
+        result.errors,
+        'W6001',
+        'warning',
+        `函数「${pou.name}」本阶段只登记但不编译（FUNCTION 体留给下一阶段）。如果它被 CALL 调用会报 E6019；请先改用 FUNCTION_BLOCK。`,
+        { pouId: pou.id, pouName: pou.name },
+      );
+    }
+  }
+
+  validateCalls(norm, result);
+
+  return result;
+}
+
+/** POU 体内的局部符号检查（PROGRAM 与 FUNCTION_BLOCK 共用） */
+function typecheckLocalBody(
+  _project: LadderProject,
+  pou: Pou,
+  result: TypecheckResult,
+  layout: ReturnType<typeof buildProjectLayout>,
+): void {
+  const scope = layout.scopes.get(pou.id);
+  const bindings = scope?.bindings;
+  if (!bindings) return;
+  const error = (code: string, message: string, rung: Rung, element?: LadderElement) => {
+    result.errors.push({
+      code,
+      severity: 'error',
+      message,
+      pouId: pou.id,
+      pouName: pou.name,
+      rungId: rung.id,
+      rungOrder: rung.order,
+      elementId: element?.id,
+      address: element?.address,
+    });
+  };
+
+  for (const rung of pou.rungs) {
+    if (rung.elements.length > LIMITS.maxElementsPerRung) {
+      error(
+        'E4005',
+        `${pou.name} 第 ${rung.order} 梯级有 ${rung.elements.length} 个元件，超过上限 ${LIMITS.maxElementsPerRung}。请拆分为多个梯级。`,
+        rung,
+      );
+    }
+    for (const element of rung.elements) {
+      if (element.kind === 'INTERLOCK') {
+        const target = element.interlock?.targetAddress ?? '';
+        if (target && !resolveAddress(target) && !localOf({ bindings: bindings! }, target)) {
+          error('E1003', `${pou.name} 第 ${rung.order} 梯级的互锁目标「${target}」无法解析为地址或局部变量。`, rung, element);
+        }
+        continue;
+      }
+      if (element.kind === 'CALL') continue;
+
+      if (element.kind === 'CMP') {
+        for (const [role, raw] of [
+          ['左', element.compare?.left ?? ''],
+          ['右', element.compare?.right ?? ''],
+        ] as const) {
+          const local = localOf({ bindings: bindings! }, raw);
+          const ok = local ? local.kind !== 'instance' : Boolean(validateWordOperand(raw, { allowConst: true }).ok);
+          if (!ok) {
+            error('E6018', `${pou.name} 第 ${rung.order} 梯级的比较${role}操作数「${raw}」未声明。期望局部变量或字地址；请在 POU 局部变量表声明。`, rung, element);
+          }
+        }
+        continue;
+      }
+
+      if (element.kind === 'MATH') {
+        const dst = element.math?.dst ?? '';
+        const dstLocal = localOf({ bindings: bindings! }, dst);
+        const dstOk = dstLocal ? dstLocal.kind !== 'instance' && dstLocal.type !== 'BOOL' : validateWordOperand(dst, { allowConst: false, writable: true }).ok;
+        if (!dstOk) {
+          error('E6018', `${pou.name} 第 ${rung.order} 梯级的运算目标「${dst}」不可写。期望 INT/DINT/REAL/WORD 局部变量或字地址；请修正。`, rung, element);
+        }
+        for (const raw of [element.math?.a ?? '', isUnaryMathOperator(element.math?.op ?? 'MOV') ? '' : element.math?.b ?? '']) {
+          if (!raw) continue;
+          const local = localOf({ bindings: bindings! }, raw);
+          const ok = local ? local.kind !== 'instance' : Boolean(validateWordOperand(raw, { allowConst: true }).ok);
+          if (!ok) {
+            error('E6018', `${pou.name} 第 ${rung.order} 梯级的运算操作数「${raw}」未声明。期望局部变量、字地址或常数；请修正。`, rung, element);
+          }
+        }
+        continue;
+      }
+
+      if (!element.address) {
+        error('E1003', `${pou.name} 第 ${rung.order} 梯级的 ${element.kind} 元件没有地址。期望局部变量名或 I/Q/M 地址；请补充。`, rung, element);
+        continue;
+      }
+
+      const local = localOf({ bindings: bindings! }, element.address);
+      if (!local) {
+        const resolved = resolveAddress(element.address);
+        if (!resolved) {
+          error(
+            'E6018',
+            `${pou.name} 第 ${rung.order} 梯级的「${element.address}」既不是已声明的局部变量，也不是合法地址。期望局部符号（在 POU 变量表声明）或 I/Q/M/T/C 地址；请补声明。`,
+            rung,
+            element,
+          );
+          continue;
+        }
+        if (isWordArea(resolved.variableArea) || resolved.ref.width === 'WORD') {
+          error('E9002', `${pou.name} 第 ${rung.order} 梯级的「${element.address}」是字地址，不能直接当触点 / 线圈。请改用比较触点或运算块。`, rung, element);
+          continue;
+        }
+        continue;
+      }
+
+      const isTimerKind = TIMER_KINDS.includes(element.kind);
+      const isCounterKind = COUNTER_KINDS.includes(element.kind);
+      if (isTimerKind || isCounterKind || element.kind === 'PID') {
+        const expected = element.kind === 'PID' ? 'PID' : isTimerKind ? 'TIMER' : 'COUNTER';
+        if (local.kind !== 'instance') {
+          error('E6014', `${pou.name} 第 ${rung.order} 梯级的 ${element.kind}「${element.address}」是 ${local.type} 标量变量。期望实例变量（类型 ${element.kind}）；请在局部变量表声明「${element.address} : ${expected === 'PID' ? 'PID' : element.kind}」。`, rung, element);
+          continue;
+        }
+        const instanceType = (local.fbType ?? local.type).toUpperCase();
+        const expectedTypes: string[] =
+          element.kind === 'PID' ? ['PID'] : isTimerKind ? ['TON', 'TOF', 'TP', 'TONR'] : ['CTU', 'CTD', 'CTUD'];
+        if (!expectedTypes.includes(instanceType)) {
+          error('E6014', `${pou.name} 第 ${rung.order} 梯级的 ${element.kind} 绑定到实例「${element.address}」（类型 ${instanceType}）。期望 ${expectedTypes.join(' / ')}；请修正实例类型。`, rung, element);
+        }
+        if (element.kind === 'TONR' && (element.resetInput ?? '').trim()) {
+          const raw = (element.resetInput ?? '').trim();
+          if (!localOf({ bindings: bindings! }, raw) && !resolveAddress(raw)) {
+            error('E3023', `${pou.name} 第 ${rung.order} 梯级的 TONR 复位输入「${raw}」未声明。期望局部变量或 I/Q/M 位地址；请修正。`, rung, element);
+          }
+        }
+        continue;
+      }
+
+      if (local.kind === 'instance') {
+        error('E6016', `${pou.name} 第 ${rung.order} 梯级的「${element.address}」是功能块实例，不能直接当触点或线圈。请改用实例的输入 / 输出引脚（通过 CALL 元件绑定）。`, rung, element);
+        continue;
+      }
+      if (local.type !== 'BOOL') {
+        error('E6014', `${pou.name} 第 ${rung.order} 梯级的「${element.address}」类型为 ${local.type}。触点 / 线圈只接受 BOOL；请改用比较触点或运算块。`, rung, element);
+        continue;
+      }
+      if (element.kind === 'SET' || element.kind === 'RESET' || element.kind === 'COIL') {
+        if (local.section === 'VAR_INPUT') {
+          result.errors.push({
+            code: 'W6002',
+            severity: 'warning',
+            message: `${pou.name} 第 ${rung.order} 梯级用 ${element.kind} 写 VAR_INPUT「${element.address}」。输入由调用方绑定，程序内改写会在下次调用被覆盖；建议改用 VAR_OUTPUT 或 VAR。`,
+            pouId: pou.id,
+            pouName: pou.name,
+            rungId: rung.id,
+            rungOrder: rung.order,
+            elementId: element.id,
+          });
+        }
+      }
+    }
+  }
+}
+
+/** CALL 元件校验 + 递归 / 调用深度检查 */
+function validateCalls(project: LadderProject, result: TypecheckResult): void {
+  const pous = getPous(project);
+  const userFbs = new Map<string, Pou>();
+  for (const pou of pous) {
+    if (pou.kind === 'FUNCTION_BLOCK') userFbs.set(pou.name.trim().toUpperCase(), pou);
+  }
+  const functions = new Set(pous.filter((pou) => pou.kind === 'FUNCTION').map((pou) => pou.name.toUpperCase()));
+  const layout = buildProjectLayout(project);
+  /** caller POU id → callee FB 名称（小写）集合 */
+  const edges = new Map<string, Set<string>>();
+
+  for (const pou of pous) {
+    const scope = layout.scopes.get(pou.id);
+    const bindings = scope?.bindings;
+    for (const rung of pou.rungs) {
+      for (const element of rung.elements) {
+        if (element.kind !== 'CALL') continue;
+        const push = (code: string, message: string) => {
+          result.errors.push({
+            code,
+            severity: 'error',
+            message,
+            pouId: pou.id,
+            pouName: pou.name,
+            rungId: rung.id,
+            rungOrder: rung.order,
+            elementId: element.id,
+          });
+        };
+        const spec = element.call;
+        if (!spec || !spec.instance.trim() || !spec.fbType.trim()) {
+          push('E6008', `${pou.name} 第 ${rung.order} 梯级的调用元件缺少「实例名 : FB 类型」。期望例如「MyTimer : TON」；请补全。`);
+          continue;
+        }
+        const fbName = spec.fbType.trim().toUpperCase();
+        if (functions.has(fbName)) {
+          push('E6019', `${pou.name} 第 ${rung.order} 梯级调用了函数「${spec.fbType}」。本阶段 FUNCTION 体不参与编译；请改用 FUNCTION_BLOCK。`);
+          continue;
+        }
+        const fbPou = userFbs.get(fbName);
+        if (!fbPou && !isBuiltinFbType(fbName)) {
+          push('E6016', `${pou.name} 第 ${rung.order} 梯级的调用目标「${spec.fbType}」未定义。期望内建 FB（TON/TOF/TP/TONR/CTU/CTD/CTUD/PID）或已定义的 FUNCTION_BLOCK；请先创建。`);
+          continue;
+        }
+        // 递归：记录调用边
+        const set = edges.get(pou.id) ?? new Set<string>();
+        if (fbPou) set.add(fbPou.id);
+        edges.set(pou.id, set);
+
+        const instance = localOf({ bindings: bindings! }, spec.instance);
+        if (!instance || instance.kind !== 'instance') {
+          push('E6009', `${pou.name} 第 ${rung.order} 梯级的实例「${spec.instance}」未在局部变量表声明为功能块实例。期望一条「${spec.instance} : ${spec.fbType}」声明；请先声明实例。`);
+          continue;
+        }
+        const instanceType = (instance.fbType ?? instance.type).toUpperCase();
+        if (instanceType !== fbName) {
+          push('E6010', `${pou.name} 第 ${rung.order} 梯级的实例「${spec.instance}」声明为 ${instanceType}，但调用写的是 ${spec.fbType}。期望一致；请修正其中一处。`);
+          continue;
+        }
+
+        // 引脚：必须存在，绑定类型要匹配
+        const pins: Array<{ name: string; direction: 'IN' | 'OUT'; type: string }> = [];
+        if (fbPou) {
+          for (const variable of fbPou.variables) {
+            if (variable.section === 'VAR_INPUT') pins.push({ name: variable.name, direction: 'IN', type: variable.type.toUpperCase() });
+            else if (variable.section === 'VAR_OUTPUT') pins.push({ name: variable.name, direction: 'OUT', type: variable.type.toUpperCase() });
+          }
+        } else {
+          const def = builtinFbType(fbName)!;
+          pins.push(...def.pins.map((pin) => ({ name: pin.name, direction: pin.direction, type: pin.type })));
+        }
+        for (const pin of pins) {
+          const raw = (pin.direction === 'IN' ? spec.inputs[pin.name] : spec.outputs[pin.name]) ?? '';
+          const text = raw.trim();
+          if (!text) continue;
+          const local = localOf({ bindings: bindings! }, text);
+          if (pin.type === 'BOOL') {
+            const ok = local ? local.kind !== 'instance' && local.type === 'BOOL' : looksBoolBinding(text);
+            if (!ok) {
+              push('E6014', `${pou.name} 第 ${rung.order} 梯级调用 ${spec.instance}.${pin.name} 需要 BOOL，实际绑定「${text}」。期望 I/Q/M 位地址、BOOL 局部变量或 0/1；请修正。`);
+            }
+          } else {
+            const ok = local
+              ? local.kind !== 'instance' && local.type !== 'BOOL'
+              : looksNumericBinding(text);
+            if (!ok) {
+              push('E6014', `${pou.name} 第 ${rung.order} 梯级调用 ${spec.instance}.${pin.name} 需要 ${pin.type}，实际绑定「${text}」。期望字地址、数值常数或数值局部变量；请修正。`);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 递归检测（DFS 三色）
+  const state = new Map<string, 0 | 1 | 2>();
+  const stack: string[] = [];
+  let reported = false;
+  const dfs = (pouId: string): void => {
+    state.set(pouId, 1);
+    stack.push(pouId);
+    for (const next of edges.get(pouId) ?? []) {
+      if (state.get(next) === 1) {
+        if (!reported) {
+          reported = true;
+          const cycleStart = stack.indexOf(next);
+          const cycle = [...stack.slice(cycleStart), next].map((id) => pous.find((pou) => pou.id === id)?.name ?? id);
+          result.errors.push({
+            code: 'E6001',
+            severity: 'error',
+            message: `检测到递归调用：${cycle.join(' → ')}。功能块调用不允许成环（实例数据无法分配）；请拆掉其中一条调用或把共用逻辑抽成无环的 FB。`,
+            pouId,
+          });
+        }
+      } else if (!state.has(next)) {
+        dfs(next);
+      }
+    }
+    stack.pop();
+    state.set(pouId, 2);
+  };
+  for (const pou of pous) if (!state.has(pou.id)) dfs(pou.id);
+
+  // 调用深度（静态最长链，从 PROGRAM 出发）
+  const depthOf = new Map<string, number>();
+  const depth = (pouId: string, visiting: Set<string>): number => {
+    if (depthOf.has(pouId)) return depthOf.get(pouId)!;
+    if (visiting.has(pouId)) return 0;
+    visiting.add(pouId);
+    let max = 1;
+    for (const next of edges.get(pouId) ?? []) {
+      max = Math.max(max, 1 + depth(next, visiting));
+    }
+    visiting.delete(pouId);
+    depthOf.set(pouId, max);
+    return max;
+  };
+  for (const pou of pous) {
+    if (pou.kind !== 'PROGRAM') continue;
+    const value = depth(pou.id, new Set());
+    if (value > MAX_CALL_DEPTH) {
+      result.errors.push({
+        code: 'E6002',
+        severity: 'error',
+        message: `${pou.name} 的调用链深度 ${value} 超过上限 ${MAX_CALL_DEPTH}。期望不超过 ${MAX_CALL_DEPTH} 层；请拆解嵌套或把深层逻辑合并。`,
+        pouId: pou.id,
+        pouName: pou.name,
+      });
+    }
+  }
 }
 
 export function hasErrors(errors: CompileError[]): boolean {

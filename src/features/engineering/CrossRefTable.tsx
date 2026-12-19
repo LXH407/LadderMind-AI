@@ -29,7 +29,17 @@ function refLabel(ref: CrossRefRef): string {
 }
 
 function refTitle(ref: CrossRefRef): string {
-  return `第 ${ref.rungOrder ?? '?'} 梯级 · 第 ${ref.instrIndex} 条指令${ref.note ? ` · ${ref.note}` : ''}`;
+  return `${ref.pouName ?? '（未标注 POU）'} 第 ${ref.rungOrder ?? '?'} 梯级 · 块内指令 #${ref.instrIndex}${
+    ref.note ? ` · ${ref.note}` : ''
+  }`;
+}
+
+/** 引用涉及的全部 POU（跨 POU 交叉引用） */
+function pousOf(entry: CrossRefEntry): string[] {
+  const names = [...entry.reads, ...entry.writes, ...entry.annotations]
+    .map((ref) => ref.pouName)
+    .filter((name): name is string => Boolean(name));
+  return [...new Set(names)];
 }
 
 function rungOrdersOf(entry: CrossRefEntry): number[] {
@@ -52,6 +62,13 @@ function matchesFilter(entry: CrossRefEntry, filter: XrefFilter): boolean {
 export function CrossRefTable({ entries, onJumpToRung, onFocusVariable }: CrossRefTableProps) {
   const localize = useLocalizeAddressText();
   const [filter, setFilter] = useState<XrefFilter>('all');
+  const [pouFilter, setPouFilter] = useState<string>('all');
+
+  const pouNames = useMemo(() => {
+    const names = new Set<string>();
+    entries.forEach((entry) => pousOf(entry).forEach((name) => names.add(name)));
+    return [...names];
+  }, [entries]);
 
   const counts = useMemo(
     () => ({
@@ -63,7 +80,13 @@ export function CrossRefTable({ entries, onJumpToRung, onFocusVariable }: CrossR
     [entries],
   );
 
-  const filtered = useMemo(() => entries.filter((entry) => matchesFilter(entry, filter)), [entries, filter]);
+  const filtered = useMemo(
+    () =>
+      entries.filter(
+        (entry) => matchesFilter(entry, filter) && (pouFilter === 'all' || pousOf(entry).includes(pouFilter)),
+      ),
+    [entries, filter, pouFilter],
+  );
 
   const renderRefs = (refs: CrossRefRef[]) => {
     if (refs.length === 0) return <span className="lm-eng__dash">—</span>;
@@ -102,10 +125,27 @@ export function CrossRefTable({ entries, onJumpToRung, onFocusVariable }: CrossR
             </button>
           ))}
         </div>
+        <label className="lm-eng__field">
+          <span className="lm-eng__field-label">POU</span>
+          <select
+            className="lm-eng__select"
+            value={pouFilter}
+            aria-label="按 POU 过滤交叉引用"
+            onChange={(event) => setPouFilter(event.target.value)}
+            data-field="xref-pou"
+          >
+            <option value="all">全部 POU</option>
+            {pouNames.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
         <span className="lm-eng__count">
           显示 {filtered.length} / {entries.length} 个地址
         </span>
-        <span className="lm-eng__legend">单元格格式：梯级#指令</span>
+        <span className="lm-eng__legend">单元格格式：梯级#指令（POU 见最后一列 / 悬停看全称）</span>
       </div>
 
       <div className="lm-eng__table-scroll">
@@ -118,12 +158,13 @@ export function CrossRefTable({ entries, onJumpToRung, onFocusVariable }: CrossR
               <th scope="col">写（梯级#指令）</th>
               <th scope="col">标注</th>
               <th scope="col">引用梯级</th>
+              <th scope="col">POU</th>
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={6} className="lm-eng__empty">
+                <td colSpan={8} className="lm-eng__empty">
                   没有匹配的地址，试试切换「全部 / 只读 / 只写 / 未使用」
                 </td>
               </tr>
@@ -150,6 +191,13 @@ export function CrossRefTable({ entries, onJumpToRung, onFocusVariable }: CrossR
                     <td>{renderRefs(entry.annotations)}</td>
                     <td className="lm-eng__mono">
                       {orders.length === 0 ? <span className="lm-eng__dash">—</span> : orders.join(', ')}
+                    </td>
+                    <td className="lm-eng__mono" data-pous={pousOf(entry).join(',')}>
+                      {pousOf(entry).length === 0 ? (
+                        <span className="lm-eng__dash">—</span>
+                      ) : (
+                        pousOf(entry).join(', ')
+                      )}
                     </td>
                   </tr>
                 );

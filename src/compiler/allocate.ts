@@ -25,7 +25,9 @@ import type {
   TypeRef,
 } from '../ir/types';
 import { ELEMENTARY_BITS, TYPE_BOOL } from '../ir/types';
+import { BUILTIN_FB_TYPES, builtinFbType, isBuiltinFbType } from '../fblib';
 import type { TypecheckResult } from './typecheck';
+import { buildProjectLayout, FB_FIELD_BYTES, type PouScope } from './pouScope';
 
 /** 定时器/计数器实例大小（字节，16 字节对齐） */
 export const INSTANCE_BYTES = 16;
@@ -116,6 +118,10 @@ export interface AllocationResult {
   memoryMap: MemoryMap;
   /** 规范地址 → 符号 */
   symbols: Map<string, MemSymbol>;
+  /** POU id → 局部作用域（字段偏移） */
+  scopes: Map<string, PouScope>;
+  /** FB 类型名（大写）→ 引脚定义（内建类型来自 fblib） */
+  fbPinTable: Record<string, Array<{ name: string; direction: 'IN' | 'OUT'; type: string }>>;
   errors: CompileError[];
 }
 
@@ -148,6 +154,7 @@ export function allocate(
   const convention = options.convention ?? 'iec';
   const errors: CompileError[] = [];
   const pending = new Map<string, PendingSymbol>();
+  const layout = buildProjectLayout(project);
 
   // 1. 变量表声明（含未被梯级引用的地址：变量监视需要）
   for (const variable of project.variables) {
@@ -301,6 +308,22 @@ export function allocate(
     cursor += byteLength;
   }
 
+  // 功能块实例区（v3）：每字段 16B，实例大小由 FB 类型模板决定（支持嵌套）
+  const fbByteLength = layout.fieldCount * FB_FIELD_BYTES;
+  const fbSection: MemSection = {
+    area: 'FB',
+    width: 'INSTANCE',
+    count: Math.max(1, layout.instances.length),
+    used: layout.instances.length,
+    baseByte: cursor,
+    byteLength: fbByteLength,
+    visibility: 'IMMEDIATE',
+    writable: false,
+    note: `功能块实例区：${layout.instances.length} 个实例 / ${layout.fieldCount} 字段 × ${FB_FIELD_BYTES}B（实例状态跨扫描保持）`,
+  };
+  sections.push(fbSection);
+  cursor += fbByteLength;
+
   // 5. 符号 + 实例槽（顺序固定：区序 → 序号，保证产物稳定）
   const areaOrder: AreaCode[] = ['I', 'Q', 'M', 'R', 'S', 'IW', 'QW', 'MW', 'T', 'C', 'PID', 'FB', 'L'];
   const sorted = [...pending.values()].sort((left, right) => {
@@ -382,6 +405,84 @@ export function allocate(
     };
     symbols.push(symbol);
     symbolsByCanonical.set(entry.canonical, symbol);
+  }
+
+  // 功能块实例符号（实例路径，如 MAIN.MyTimer）：按实例声明顺序，确定性
+  const fbScopeByType = new Map<string, PouScope>();
+  for (const scope of layout.scopes.values()) {
+    if (scope.pou.kind === 'FUNCTION_BLOCK') fbScopeByType.set(scope.pou.name.toUpperCase(), scope);
+  }
+  for (const inst of layout.instances) {
+    const slot = nextSlot;
+    nextSlot += 1;
+    const sizeBytes = inst.fieldCount * FB_FIELD_BYTES;
+    const builtin = isBuiltinFbType(inst.fbType) ? builtinFbType(inst.fbType) : undefined;
+    const userScope = builtin ? undefined : fbScopeByType.get(inst.fbType);
+    const fields: InstanceField[] = builtin
+      ? builtin.stateFields.map((field) => ({
+          name: field.name,
+          offset: field.index * FB_FIELD_BYTES,
+          bits: 32,
+          typeId: 'DINT',
+        }))
+      : (userScope?.order ?? [])
+          .filter((binding) => binding.kind !== 'temp')
+          .map((binding) => ({
+            name: `${binding.name}${binding.kind === 'instance' ? ` : ${binding.fbType}` : ` : ${binding.type}`}`,
+            offset: (binding.fieldOffset ?? 0) * FB_FIELD_BYTES,
+            bits: binding.kind === 'instance' ? (binding.fieldCount ?? 0) * FB_FIELD_BYTES * 8 : 16,
+            typeId: binding.type === 'REAL' ? 'REAL' : binding.type === 'BOOL' ? 'BOOL' : binding.type === 'TIME' ? 'TIME' : 'DINT',
+          }));
+    instances.push({
+      slot,
+      area: 'FB',
+      index: inst.baseField,
+      symbolId: inst.path,
+      displayName: inst.path,
+      byteOffset: fbSection.baseByte + inst.baseField * FB_FIELD_BYTES,
+      sizeBytes,
+      fbTypeId: inst.fbType,
+      fields,
+      path: inst.path,
+      ownerPou: inst.ownerPouName,
+      baseField: inst.baseField,
+    });
+    const symbol: MemSymbol = {
+      symbolId: inst.path,
+      displayName: inst.path,
+      area: 'FB',
+      offset: inst.baseField,
+      bits: sizeBytes * 8,
+      type: { kind: 'fb', fbTypeId: inst.fbType },
+      retain: false,
+      slot,
+      fbTypeId: inst.fbType,
+      declared: true,
+      name: inst.varName,
+      path: inst.path,
+      ownerPou: inst.ownerPouName,
+    };
+    symbols.push(symbol);
+    symbolsByCanonical.set(inst.path, symbol);
+  }
+  fbSection.used = Math.max(1, instances.filter((instance) => instance.area === 'FB').length);
+
+  const fbPinTable: Record<string, Array<{ name: string; direction: 'IN' | 'OUT'; type: string }>> = {};
+  for (const def of Object.values(BUILTIN_FB_TYPES)) {
+    fbPinTable[def.name] = def.pins.map((pin) => ({ name: pin.name, direction: pin.direction, type: pin.type }));
+  }
+  for (const scope of layout.scopes.values()) {
+    if (scope.pou.kind !== 'FUNCTION_BLOCK') continue;
+    const pins: Array<{ name: string; direction: 'IN' | 'OUT'; type: string }> = [];
+    for (const binding of scope.order) {
+      if (binding.section === 'VAR_INPUT') pins.push({ name: binding.name, direction: 'IN', type: binding.type });
+      else if (binding.section === 'VAR_OUTPUT') pins.push({ name: binding.name, direction: 'OUT', type: binding.type });
+      else if (binding.section === 'VAR_IN_OUT') {
+        pins.push({ name: binding.name, direction: 'IN', type: binding.type });
+        pins.push({ name: binding.name, direction: 'OUT', type: binding.type });
+      }
+    }
+    fbPinTable[scope.pou.name.toUpperCase()] = pins;
   }
 
   const areaPolicies: AreaPolicy[] = [
@@ -478,11 +579,11 @@ export function allocate(
     areaPolicies,
     totalBytes: cursor,
     tempBytes: 0,
-    fbBytes: 0,
+    fbBytes: fbByteLength,
     tempSlots: 0,
   };
 
-  return { memoryMap, symbols: symbolsByCanonical, errors };
+  return { memoryMap, symbols: symbolsByCanonical, scopes: layout.scopes, fbPinTable, errors };
 }
 
 /**

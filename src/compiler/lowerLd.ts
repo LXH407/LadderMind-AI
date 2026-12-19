@@ -1,15 +1,17 @@
 /**
- * LD 降低到三地址 IR（编译流水线 ⑤）。
+ * LD 降低到三地址 IR（编译流水线 ⑤），v3 起支持多 POU。
  *
  * 语义关键点（与现有引擎 `engine/evaluate.ts` 等价，但表达方式不同）：
  * - 串联 = 逐条 `AND`，累加器初值为母线 TRUE；
- * - 并联组 = **短路求值的控制流**：逐条支路求值，成立即 `JMPC` 跳到合流点，
- *   而不是把支路元件顺序展开（顺序展开会把「A·B ∥ C」算成「A·B·C」）；
+ * - 并联组 = **短路求值的控制流**：逐条支路求值，成立即 `JMPC` 跳到合流点；
  * - 触点只读，线圈 / SET / RESET 写在累加器当前值上；
  * - TON 独占一个实例槽位（slot），`T` 地址的触点编译成 `TIMER_Q` 读实例完成位；
- * - INTERLOCK 是标注元件，编译成 `NOP` 只携带源码位置，不参与求值，也不产生交叉引用读写。
+ * - INTERLOCK 是标注元件，编译成 `NOP` 只携带源码位置；
+ * - 多 POU：PROGRAM 的梯级按项目顺序执行；FUNCTION_BLOCK 的体只编译一次，
+ *   由 `CALL` 带着实例基址进入（`local` 操作数相对调用帧基址）；
+ * - 局部变量只有符号：实例字段用 `local`，VAR_TEMP 用 `frame`，都不占 I/Q/M 地址。
  */
-import type { LadderElement, LadderProject, Rung, Variable, WordArea } from '../types';
+import type { LadderElement, LadderProject, LocalVariable, Pou, Rung, Variable, WordArea } from '../types';
 import { formatAddress, isUnaryMathOperator, parseWordOperand, type AddressConvention } from '../utils/address';
 import { isBitArea, resolveAddress } from '../ir/addressSpace';
 import { OP } from '../ir/opcodes';
@@ -29,20 +31,21 @@ import type {
   VarDecl,
 } from '../ir/types';
 import { TYPE_BOOL, TYPE_TIME, TYPE_VOID } from '../ir/types';
+import { getPous } from '../project/pous';
 import type { AllocationResult } from './allocate';
 import type { TypecheckResult } from './typecheck';
+import type { LocalBinding, PouScope } from './pouScope';
 
 export interface LowerOptions {
   convention?: AddressConvention;
-  pouId?: string;
-  pouName?: string;
 }
 
 export interface LowerResult {
-  pou: IRPou;
-  blocks: IRBlock[];
-  tempSlots: number;
+  pous: IRPou[];
+  /** 全部 POU 的指令总数 */
   instrCount: number;
+  /** 全部 POU 中最大的临时槽数 */
+  tempSlots: number;
   xref: CrossRefEntry[];
   errors: CompileError[];
 }
@@ -51,11 +54,6 @@ const CONTACT_KINDS: ReadonlyArray<LadderElement['kind']> = ['NO', 'NC'];
 
 function isContact(element: LadderElement): boolean {
   return CONTACT_KINDS.includes(element.kind);
-}
-
-/** 比较触点按「触点」参与串联 / 并联，但不读位地址 */
-function isContactLike(element: LadderElement): boolean {
-  return isContact(element) || element.kind === 'CMP';
 }
 
 function typeOfVariable(variable: Variable | undefined): TypeRef {
@@ -67,6 +65,19 @@ function typeOfVariable(variable: Variable | undefined): TypeRef {
   if (variable?.type === 'COUNTER') return { kind: 'fb', fbTypeId: 'CTU' };
   if (variable?.type === 'PID') return { kind: 'fb', fbTypeId: 'PID' };
   return TYPE_BOOL;
+}
+
+/** 局部变量声明 → 元素类型（枚举类型统一映射到 IR 基本类型） */
+export function typeOfLocal(local: LocalBinding): TypeRef {
+  const type = local.type.toUpperCase();
+  if (type === 'WORD') return { kind: 'elementary', id: 'WORD' };
+  if (type === 'INT') return { kind: 'elementary', id: 'INT' };
+  if (type === 'DINT') return { kind: 'elementary', id: 'DINT' };
+  if (type === 'REAL') return { kind: 'elementary', id: 'REAL' };
+  if (type === 'TIME') return { kind: 'elementary', id: 'TIME' };
+  if (type === 'BOOL') return TYPE_BOOL;
+  if (local.kind === 'instance') return { kind: 'fb', fbTypeId: local.fbType ?? type };
+  return { kind: 'elementary', id: 'BOOL' };
 }
 
 /** 常数类型：整数按 INT / DINT，带小数按 REAL */
@@ -85,7 +96,6 @@ function promoteNumeric(left: TypeRef, right: TypeRef, dst: TypeRef): TypeRef {
   return { kind: 'elementary', id: 'INT' };
 }
 
-
 function constBool(value: boolean): Operand {
   return { k: 'const', type: TYPE_BOOL, value };
 }
@@ -98,8 +108,7 @@ function labelOperand(id: number): Operand {
   return { k: 'label', id };
 }
 
-/** 读指令的区可见性 */
-function readVisibility(area: MemSymbol['area']): MemoryVisibility {
+/** 读指令的区可见性 */function readVisibility(area: MemSymbol['area']): MemoryVisibility {
   if (area === 'I') return 'SCAN_HEAD_LATCH';
   if (area === 'Q') return 'PREV_SCAN_COMMIT';
   return 'IMMEDIATE';
@@ -116,16 +125,31 @@ interface XrefAccumulator {
   annotations: CrossRefRef[];
 }
 
+/** 局部符号在交叉引用里的展示信息 */
+interface LocalSymbolInfo {
+  displayName: string;
+  area: 'FB' | 'L';
+  offset: number;
+}
+
 interface BlockContext {
   project: LadderProject;
+  pou: Pou;
+  scope: PouScope;
   rung: Rung;
   symbols: Map<string, MemSymbol>;
   variableByAddress: Map<string, Variable>;
   convention: AddressConvention;
-  pouId: string;
   errors: CompileError[];
   xref: Map<string, XrefAccumulator>;
+  localSymbols: Map<string, LocalSymbolInfo>;
   nextLabel: number;
+  /** 用户 FB 名称（大写）→ POU，用于 CALL 校验 */
+  userFbs: Map<string, Pou>;
+  /** FB 类型 → 引脚定义（含用户 FB），CALL lowering 用 */
+  pinTable: Map<string, Array<{ name: string; direction: 'IN' | 'OUT'; type: string }>>;
+  /** 每个 PROGRAM 的实例基址（CALL 到非实例目标时不需要） */
+  programBases: Map<string, number>;
 }
 
 function xrefAccOf(ctx: BlockContext, canonical: string): XrefAccumulator {
@@ -140,6 +164,8 @@ function buildRef(loc: SourceLoc, instrIndex: number, note: string): CrossRefRef
   return {
     instrIndex,
     blockId: loc.rungId ? `blk:${loc.rungId}` : '',
+    pouId: loc.pouId,
+    pouName: loc.pouName,
     rungId: loc.rungId,
     rungOrder: loc.rungOrder,
     elementId: loc.elementId,
@@ -147,12 +173,44 @@ function buildRef(loc: SourceLoc, instrIndex: number, note: string): CrossRefRef
   };
 }
 
+/** 局部符号 id：`POU.变量名`，与实例路径同构 */
+function localSymbolId(pou: Pou, name: string): string {
+  return `${pou.name}.${name}`;
+}
+
+function localSymbolInfo(pou: Pou, local: LocalBinding): LocalSymbolInfo {
+  return {
+    displayName: localSymbolId(pou, local.name),
+    area: local.kind === 'temp' ? 'L' : 'FB',
+    offset: local.kind === 'temp' ? (local.tempSlot ?? 0) : (local.fieldOffset ?? 0),
+  };
+}
+
+/** 局部变量在指令表 / 注释里的显示名 */
+function localLabel(pou: Pou, local: LocalBinding): string {
+  return localSymbolId(pou, local.name);
+}
+
+interface ResolvedLocal {
+  local: LocalBinding;
+  operand: Operand;
+  type: TypeRef;
+  symbolId: string;
+}
+
+/** 元素地址 → 局部变量（大小写不敏感；找不到返回 null） */
+function resolveLocal(scope: PouScope, raw: string): LocalBinding | null {
+  const key = raw.trim().toUpperCase();
+  if (!key) return null;
+  return scope.bindings.get(key) ?? null;
+}
+
 /**
  * 降低一个梯级，返回一个 IR 块。
  * 所有临时槽在该块内从 0 递增；块之间顺序执行，可安全复用。
  */
 function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number } {
-  const { rung } = ctx;
+  const { rung, pou } = ctx;
   const instrs: Instr[] = [];
   const labels: IrLabel[] = [];
   const blockLabel = ctx.nextLabel;
@@ -160,7 +218,8 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
   let tempTop = 0;
 
   const locOf = (element?: LadderElement): SourceLoc => ({
-    pouId: ctx.pouId,
+    pouId: pou.id,
+    pouName: pou.name,
     rungId: rung.id,
     rungOrder: rung.order,
     elementId: element?.id,
@@ -188,11 +247,13 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
     return id;
   };
 
-  const fail = (message: string, element?: LadderElement): void => {
+  const fail = (message: string, element?: LadderElement, code = 'E5001'): void => {
     ctx.errors.push({
-      code: 'E5001',
+      code,
       severity: 'error',
       message,
+      pouId: pou.id,
+      pouName: pou.name,
       rungId: rung.id,
       rungOrder: rung.order,
       elementId: element?.id,
@@ -220,8 +281,61 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
     return null;
   };
 
+  /** 局部变量 → 可读写操作数（scalar → local，temp → frame） */
+  const localRuntime = (local: LocalBinding): ResolvedLocal => {
+    const operand: Operand =
+      local.kind === 'temp'
+        ? { k: 'frame', index: local.tempSlot ?? 0 }
+        : { k: 'local', index: local.fieldOffset ?? 0 };
+    if (local.kind === 'instance') {
+      ctx.localSymbols.set(localSymbolId(pou, local.name), localSymbolInfo(pou, local));
+    } else {
+      ctx.localSymbols.set(localSymbolId(pou, local.name), localSymbolInfo(pou, local));
+    }
+    return {
+      local,
+      operand,
+      type: typeOfLocal(local),
+      symbolId: localSymbolId(pou, local.name),
+    };
+  };
+
   /** 触点求值：返回承载该触点结果的临时操作数 */
   const lowerContact = (element: LadderElement): Operand => {
+    const local = resolveLocal(ctx.scope, element.address);
+    if (local) {
+      if (local.kind === 'instance') {
+        fail(
+          `第 ${rung.order} 梯级的「${element.address}」是功能块实例，不能直接当触点。期望 BOOL 局部变量，实际为 ${local.fbType} 实例；请改用实例的输出引脚（如 Q）。`,
+          element,
+          'E6016',
+        );
+        return constBool(false);
+      }
+      if (local.type !== 'BOOL') {
+        fail(
+          `第 ${rung.order} 梯级的触点「${element.address}」类型为 ${local.type}。触点只接受 BOOL 局部变量；请改用比较触点。`,
+          element,
+          'E6014',
+        );
+        return constBool(false);
+      }
+      const resolved = localRuntime(local);
+      const dst = newTemp();
+      const index = push({
+        op: OP.LOAD_LOCAL,
+        dst: tempOperand(dst),
+        a: resolved.operand,
+        type: TYPE_BOOL,
+        loc: locOf(element),
+        access: { area: local.kind === 'temp' ? 'L' : 'FB', mode: 'read', visibility: 'IMMEDIATE' },
+        comment: `${element.kind} 触点读局部 ${localLabel(pou, local)}`,
+      });
+      xrefAccOf(ctx, resolved.symbolId).reads.push(buildRef(locOf(element), index, `${element.kind} 触点读局部变量`));
+      if (element.kind === 'NC') return lowerNot(tempOperand(dst), element);
+      return tempOperand(dst);
+    }
+
     const resolved = resolveAddress(element.address);
     const canonical = resolved?.canonical ?? element.address;
     const symbol = ctx.symbols.get(canonical);
@@ -231,10 +345,7 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
     // 定时器 / 计数器触点 = 读实例完成位，不是读某个"位地址存储"
     if (symbol && (symbol.area === 'T' || symbol.area === 'C')) {
       if (symbol.slot === undefined) {
-        fail(
-          `第 ${rung.order} 梯级的「${canonical}」没有分配实例槽位，无法生成完成位读取指令。`,
-          element,
-        );
+        fail(`第 ${rung.order} 梯级的「${canonical}」没有分配实例槽位，无法生成完成位读取指令。`, element);
         return constBool(false);
       }
       const counter = symbol.area === 'C';
@@ -255,7 +366,7 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
 
     const bit = bitOperandOf(symbol, element);
     if (!bit) {
-      fail(`第 ${rung.order} 梯级的触点「${element.address}」无法解析为位地址，lowering 失败。`, element);
+      fail(`第 ${rung.order} 梯级的触点「${element.address}」无法解析为位地址或局部变量，lowering 失败。`, element);
       return constBool(false);
     }
     const dst = newTemp();
@@ -300,18 +411,26 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
     return tempOperand(dst);
   };
 
-  /** 字操作数：常数 → const，字地址 → word，C0.CV → CNT_CV 读实例字段 */
+  /**
+   * 字操作数：常数 → const，字地址 → word，C0.CV → CNT_CV，
+   * 局部数值变量 → local / frame 操作数。
+   */
   const lowerWordOperand = (
     raw: string,
     element: LadderElement,
-  ): { operand: Operand; type: TypeRef; address?: string } => {
+  ): { operand: Operand; type: TypeRef; address?: string; local?: LocalBinding } => {
     const fallback = {
       operand: { k: 'const', type: { kind: 'elementary', id: 'DINT' } as TypeRef, value: 0 } as Operand,
       type: { kind: 'elementary', id: 'DINT' } as TypeRef,
     };
+    const local = resolveLocal(ctx.scope, raw);
+    if (local) {
+      const runtime = localRuntime(local);
+      return { operand: runtime.operand, type: runtime.type, local };
+    }
     const parsed = parseWordOperand(raw);
     if (!parsed) {
-      fail(`第 ${rung.order} 梯级的操作数「${raw}」无法解析为字地址或常数，lowering 失败。`, element);
+      fail(`第 ${rung.order} 梯级的操作数「${raw}」无法解析为字地址、局部变量或常数，lowering 失败。`, element);
       return fallback;
     }
     if (parsed.kind === 'const') {
@@ -347,11 +466,15 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
     return { operand: { k: 'word', area, word }, type, address: canonical };
   };
 
-  const noteWordRead = (operand: Operand, element: LadderElement, instrIndex: number, note: string): void => {
-    if (operand.k !== 'word') return;
-    const canonical = `${operand.area}${operand.word}`;
-    if (!ctx.symbols.has(canonical)) return;
-    xrefAccOf(ctx, canonical).reads.push(buildRef(locOf(element), instrIndex, note));
+  const noteWordRead = (
+    _operand: Operand,
+    symbolId: string | undefined,
+    element: LadderElement,
+    instrIndex: number,
+    note: string,
+  ): void => {
+    if (!symbolId) return;
+    xrefAccOf(ctx, symbolId).reads.push(buildRef(locOf(element), instrIndex, note));
   };
 
   const COMPARE_OPS: Record<string, number> = {
@@ -378,8 +501,8 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
       loc: locOf(element),
       comment: `比较 ${spec.left} ${spec.op} ${spec.right}`,
     });
-    noteWordRead(left.operand, element, index, '比较左操作数读');
-    noteWordRead(right.operand, element, index, '比较右操作数读');
+    noteWordRead(left.operand, left.address ?? (left.local ? localSymbolId(pou, left.local.name) : undefined), element, index, '比较左操作数读');
+    noteWordRead(right.operand, right.address ?? (right.local ? localSymbolId(pou, right.local.name) : undefined), element, index, '比较右操作数读');
     return tempOperand(dst);
   };
 
@@ -402,20 +525,45 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
   /** 运算块：`dst := a op b`，c 操作数承载母线使能（母线为假时不写目标） */
   const lowerMath = (element: LadderElement, bus: Operand): void => {
     const spec = element.math ?? { op: 'MOV', dst: 'MW0', a: '0', b: '' };
-    const dstParsed = parseWordOperand(spec.dst);
-    if (!dstParsed || dstParsed.kind !== 'word') {
-      fail(`第 ${rung.order} 梯级的运算目标「${spec.dst}」不是可写字节地址，lowering 失败。`, element);
-      return;
+    const dstLocal = resolveLocal(ctx.scope, spec.dst);
+    let dstOperand: Operand;
+    let dstType: TypeRef;
+    let dstSymbolId: string | undefined;
+    let dstLabel: string;
+    if (dstLocal) {
+      const runtime = localRuntime(dstLocal);
+      if (dstLocal.kind === 'instance') {
+        fail(`第 ${rung.order} 梯级的运算目标「${spec.dst}」是功能块实例，不能当字变量写入。`, element, 'E6014');
+        return;
+      }
+      if (dstLocal.type === 'BOOL') {
+        fail(`第 ${rung.order} 梯级的运算目标「${spec.dst}」是 BOOL。期望 INT / DINT / REAL / WORD 局部变量；请改类型。`, element, 'E6014');
+        return;
+      }
+      dstOperand = runtime.operand;
+      dstType = runtime.type;
+      dstSymbolId = runtime.symbolId;
+      dstLabel = localLabel(pou, dstLocal);
+    } else {
+      const dstParsed = parseWordOperand(spec.dst);
+      if (!dstParsed || dstParsed.kind !== 'word') {
+        fail(`第 ${rung.order} 梯级的运算目标「${spec.dst}」不是可写字节地址或局部变量，lowering 失败。`, element);
+        return;
+      }
+      const area = dstParsed.area as WordArea;
+      const word = dstParsed.index ?? 0;
+      const canonical = `${area}${word}`;
+      const variable = ctx.variableByAddress.get(canonical);
+      dstOperand = { k: 'word', area, word };
+      dstType = variable ? typeOfVariable(variable) : { kind: 'elementary', id: 'DINT' };
+      dstSymbolId = ctx.symbols.has(canonical) ? canonical : undefined;
+      dstLabel = canonical;
     }
-    const area = dstParsed.area as WordArea;
-    const word = dstParsed.index ?? 0;
-    const canonical = `${area}${word}`;
-    const variable = ctx.variableByAddress.get(canonical);
-    const dstType: TypeRef = variable ? typeOfVariable(variable) : { kind: 'elementary', id: 'DINT' };
+
     const unary = isUnaryMathOperator(spec.op);
     const a = lowerWordOperand(spec.a, element);
     const b = unary ? null : lowerWordOperand(spec.b, element);
-    // CONV 的结果类型由目标地址声明类型决定；移位结果固定 WORD（16 位）
+    // CONV 的结果类型由目标类型决定；移位结果固定 WORD（16 位）
     const isShift = spec.op === 'SHL' || spec.op === 'SHR' || spec.op === 'ROL' || spec.op === 'ROR';
     const type: TypeRef = isShift
       ? { kind: 'elementary', id: 'WORD' }
@@ -426,40 +574,67 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
           : a.type;
     const index = push({
       op: MATH_OPS[spec.op] ?? OP.MOV,
-      dst: { k: 'word', area, word },
+      dst: dstOperand,
       a: a.operand,
       b: b?.operand,
       c: bus,
       type,
       loc: locOf(element),
       access: {
-        area,
+        area: dstOperand.k === 'word' ? dstOperand.area : dstLocal?.kind === 'temp' ? 'L' : 'FB',
         mode: 'write',
-        visibility: area === 'QW' ? 'SCAN_END_COMMIT' : 'IMMEDIATE',
+        visibility: dstOperand.k === 'word' && dstOperand.area === 'QW' ? 'SCAN_END_COMMIT' : 'IMMEDIATE',
       },
       comment:
         spec.op === 'MOV'
-          ? `${canonical} := ${spec.a}（母线导通时执行）`
+          ? `${dstLabel} := ${spec.a}（母线导通时执行）`
           : unary
-            ? `${canonical} := ${spec.op}(${spec.a})（母线导通时执行）`
-            : `${canonical} := ${spec.a} ${spec.op} ${spec.b}（母线导通时执行）`,
+            ? `${dstLabel} := ${spec.op}(${spec.a})（母线导通时执行）`
+            : `${dstLabel} := ${spec.a} ${spec.op} ${spec.b}（母线导通时执行）`,
     });
-    if (ctx.symbols.has(canonical)) {
-      xrefAccOf(ctx, canonical).writes.push(buildRef(locOf(element), index, '运算块写目标字'));
+    if (dstSymbolId) xrefAccOf(ctx, dstSymbolId).writes.push(buildRef(locOf(element), index, '运算块写目标'));
+    noteWordRead(a.operand, a.address ?? (a.local ? localSymbolId(pou, a.local.name) : undefined), element, index, '运算操作数 a 读');
+    if (b) noteWordRead(b.operand, b.address ?? (b.local ? localSymbolId(pou, b.local.name) : undefined), element, index, '运算操作数 b 读');
+  };
+
+  /** 解析实例目标：局部 FB 实例 或 全局 T/C/PID 实例 */
+  const lowerInstanceTarget = (
+    element: LadderElement,
+    expected: 'T' | 'C' | 'PID',
+    kindLabel: string,
+  ): { operand: Operand; symbolId: string; label: string; local: LocalBinding | null } | null => {
+    const local = resolveLocal(ctx.scope, element.address);
+    if (local) {
+      if (local.kind !== 'instance') {
+        fail(
+          `第 ${rung.order} 梯级的 ${kindLabel}「${element.address}」是局部变量（${local.type}），不是功能块实例。期望 ${element.kind} 类型的实例变量；请在局部变量表声明，例如「${element.address} : ${element.kind}」。`,
+          element,
+          'E6014',
+        );
+        return null;
+      }
+      localRuntime(local);
+      return {
+        operand: { k: 'local', index: local.fieldOffset ?? 0 },
+        symbolId: localSymbolId(pou, local.name),
+        label: localLabel(pou, local),
+        local,
+      };
     }
-    noteWordRead(a.operand, element, index, '运算操作数 a 读');
-    if (b) noteWordRead(b.operand, element, index, '运算操作数 b 读');
+    const resolved = resolveAddress(element.address);
+    const canonical = resolved?.canonical ?? element.address;
+    const symbol = ctx.symbols.get(canonical);
+    if (!symbol || symbol.slot === undefined || symbol.area !== expected) {
+      fail(`第 ${rung.order} 梯级的 ${kindLabel}「${canonical}」没有可用的实例槽位，lowering 失败。`, element);
+      return null;
+    }
+    return { operand: { k: 'slot', slot: symbol.slot }, symbolId: canonical, label: symbol.displayName, local: null };
   };
 
   /** 计数器：预设值（常数 / 字地址）→ c 操作数，复位输入 → b 操作数 */
   const lowerCounter = (element: LadderElement, bus: Operand): void => {
-    const resolved = resolveAddress(element.address);
-    const canonical = resolved?.canonical ?? element.address;
-    const symbol = ctx.symbols.get(canonical);
-    if (!symbol || symbol.slot === undefined) {
-      fail(`第 ${rung.order} 梯级的计数器「${canonical}」没有可用的实例槽位，lowering 失败。`, element);
-      return;
-    }
+    const target = lowerInstanceTarget(element, 'C', element.kind);
+    if (!target) return;
     const spec = element.counter ?? { preset: 0, reset: '' };
     const isCtud = element.kind === 'CTUD';
     let preset: Operand;
@@ -475,26 +650,29 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
     let reset: Operand = constBool(false);
     const resetAddress = spec.reset.trim();
     if (resetAddress) {
-      const resetSymbol = ctx.symbols.get(resolveAddress(resetAddress)?.canonical ?? resetAddress);
-      const bit = bitOperandOf(resetSymbol, { ...element, address: resetAddress });
-      if (bit) reset = bit;
+      const resetLocal = resolveLocal(ctx.scope, resetAddress);
+      if (resetLocal) {
+        reset = localRuntime(resetLocal).operand;
+      } else {
+        const resetSymbol = ctx.symbols.get(resolveAddress(resetAddress)?.canonical ?? resetAddress);
+        const bit = bitOperandOf(resetSymbol, { ...element, address: resetAddress });
+        if (bit) reset = bit;
+      }
     }
     const op = element.kind === 'CTU' ? OP.CTU : element.kind === 'CTD' ? OP.CTD : OP.CTUD;
     const index = push({
       op,
-      dst: { k: 'slot', slot: symbol.slot },
+      dst: target.operand,
       a: bus,
-      // CTUD 的 a/b/c = CU/CD/R（v1 梯形图只有一个计数输入，CD 恒为 0，PV 来自实例初值）；
-      // CTU/CTD 的 b = R、c = PV。
       b: isCtud ? constBool(false) : reset,
       c: isCtud ? reset : preset,
       type: { kind: 'fb', fbTypeId: element.kind },
       loc: locOf(element),
-      access: { area: 'C', mode: 'write', visibility: 'IMMEDIATE' },
-      comment: `${element.kind} ${canonical} PV=${presetText}${resetAddress ? ` RESET=${resetAddress}` : ''}（实例 #${symbol.slot}）`,
+      access: { area: target.local ? 'FB' : 'C', mode: 'write', visibility: 'IMMEDIATE' },
+      comment: `${element.kind} ${target.label} PV=${presetText}${resetAddress ? ` RESET=${resetAddress}` : ''}`,
     });
-    if (!isCtud) noteWordRead(preset, element, index, '计数器预设值读');
-    xrefAccOf(ctx, canonical).writes.push(buildRef(locOf(element), index, `${element.kind} 写实例（CV/Q）`));
+    if (!isCtud) noteWordRead(preset, undefined, element, index, '计数器预设值读');
+    xrefAccOf(ctx, target.symbolId).writes.push(buildRef(locOf(element), index, `${element.kind} 写实例（CV/Q）`));
   };
 
   /** 支路内串联：空支路 = 母线 TRUE */
@@ -502,7 +680,6 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
     let acc: Operand | undefined;
     for (const element of elements) {
       if (element.kind === 'INTERLOCK') {
-        // 标注元件在支路内同样只留源码位置，不参与求值
         push({
           op: OP.NOP,
           type: TYPE_VOID,
@@ -511,7 +688,7 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
         });
         continue;
       }
-      if (!isContactLike(element)) continue; // 非触点在 typecheck 已报 E1005
+      if (!isContact(element) && element.kind !== 'CMP') continue;
       const value = element.kind === 'CMP' ? lowerCompare(element) : lowerContact(element);
       acc = acc ? lowerAnd(acc, value, element) : value;
     }
@@ -584,12 +761,42 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
   };
 
   const lowerWrite = (element: LadderElement, value: Operand): void => {
+    const local = resolveLocal(ctx.scope, element.address);
+    if (local) {
+      if (local.kind === 'instance') {
+        fail(
+          `第 ${rung.order} 梯级的输出「${element.address}」是功能块实例，不能直接写。期望 BOOL 局部变量；请改用实例调用元件（CALL）。`,
+          element,
+          'E6016',
+        );
+        return;
+      }
+      if (local.type !== 'BOOL') {
+        fail(`第 ${rung.order} 梯级的输出「${element.address}」类型为 ${local.type}。线圈只接受 BOOL；请改用运算块。`, element, 'E6014');
+        return;
+      }
+      const runtime = localRuntime(local);
+      const op = element.kind === 'COIL' ? OP.STORE_LOCAL : element.kind === 'SET' ? OP.SET_LOCAL : OP.RST_LOCAL;
+      const note = element.kind === 'COIL' ? '线圈按母线值写入' : element.kind === 'SET' ? '母线为真时置位' : '母线为真时复位';
+      const index = push({
+        op,
+        dst: runtime.operand,
+        a: value,
+        type: TYPE_BOOL,
+        loc: locOf(element),
+        access: { area: local.kind === 'temp' ? 'L' : 'FB', mode: 'write', visibility: 'IMMEDIATE' },
+        comment: `${element.kind} 写局部 ${localLabel(pou, local)}（${note}）`,
+      });
+      xrefAccOf(ctx, runtime.symbolId).writes.push(buildRef(locOf(element), index, note));
+      return;
+    }
+
     const resolved = resolveAddress(element.address);
     const canonical = resolved?.canonical ?? element.address;
     const symbol = ctx.symbols.get(canonical);
     const bit = bitOperandOf(symbol, element);
     if (!bit) {
-      fail(`第 ${rung.order} 梯级的输出「${element.address}」无法解析为位地址，lowering 失败。`, element);
+      fail(`第 ${rung.order} 梯级的输出「${element.address}」无法解析为位地址或局部变量，lowering 失败。`, element);
       return;
     }
     const area = bit.k === 'bit' ? bit.area : 'M';
@@ -609,45 +816,65 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
   };
 
   const lowerTimer = (element: LadderElement, value: Operand): void => {
-    const resolved = resolveAddress(element.address);
-    const canonical = resolved?.canonical ?? element.address;
-    const symbol = ctx.symbols.get(canonical);
-    if (!symbol || symbol.slot === undefined || symbol.area !== 'T') {
-      fail(`第 ${rung.order} 梯级的 ${element.kind}「${canonical}」没有可用的实例槽位，lowering 失败。`, element);
-      return;
+    const target = lowerInstanceTarget(element, 'T', element.kind);
+    if (!target) return;
+    let preset = element.presetMs ?? 0;
+    if (!target.local) {
+      const variable = ctx.variableByAddress.get(target.symbolId);
+      preset = element.presetMs ?? variable?.presetMs ?? 0;
     }
-    const variable = ctx.variableByAddress.get(canonical);
-    const preset = element.presetMs ?? variable?.presetMs ?? 0;
     const op = element.kind === 'TOF' ? OP.TOF : element.kind === 'TP' ? OP.TP : element.kind === 'TONR' ? OP.TONR : OP.TON;
     let reset: Operand | undefined;
     if (element.kind === 'TONR' && element.resetInput?.trim()) {
       const resetAddress = element.resetInput.trim();
-      const resetSymbol = ctx.symbols.get(resolveAddress(resetAddress)?.canonical ?? resetAddress);
-      reset = bitOperandOf(resetSymbol, { ...element, address: resetAddress }) ?? undefined;
+      const resetLocal = resolveLocal(ctx.scope, resetAddress);
+      if (resetLocal) {
+        reset = localRuntime(resetLocal).operand;
+      } else {
+        const resetSymbol = ctx.symbols.get(resolveAddress(resetAddress)?.canonical ?? resetAddress);
+        reset = bitOperandOf(resetSymbol, { ...element, address: resetAddress }) ?? undefined;
+      }
     }
     const index = push({
       op,
-      dst: { k: 'slot', slot: symbol.slot },
+      dst: target.operand,
       a: value,
       b: { k: 'const', type: TYPE_TIME, value: preset },
       c: reset,
       type: { kind: 'fb', fbTypeId: element.kind },
       loc: locOf(element),
-      access: { area: 'T', mode: 'write', visibility: 'IMMEDIATE' },
-      comment: `${element.kind} ${symbol.displayName} PT=${preset}ms${reset ? ` RESET=${element.resetInput}` : ''}（实例 #${symbol.slot}）`,
+      access: { area: target.local ? 'FB' : 'T', mode: 'write', visibility: 'IMMEDIATE' },
+      comment: `${element.kind} ${target.label} PT=${preset}ms${reset ? ` RESET=${element.resetInput}` : ''}`,
     });
-    xrefAccOf(ctx, canonical).writes.push(buildRef(locOf(element), index, `${element.kind} 写实例（Q/ET）`));
+    xrefAccOf(ctx, target.symbolId).writes.push(buildRef(locOf(element), index, `${element.kind} 写实例（Q/ET）`));
   };
 
   /** PID 功能块：PV/SP/MV 为字操作数，自动/手动位与手动值放在 extra */
   const lowerPid = (element: LadderElement): void => {
-    const resolved = resolveAddress(element.address);
-    const canonical = resolved?.canonical ?? element.address;
-    const symbol = ctx.symbols.get(canonical);
-    if (!symbol || symbol.slot === undefined || symbol.area !== 'PID') {
-      fail(`第 ${rung.order} 梯级的 PID「${canonical}」没有可用的实例槽位，lowering 失败。`, element);
-      return;
+    const local = resolveLocal(ctx.scope, element.address);
+    let target: { operand: Operand; symbolId: string; label: string } | null = null;
+    if (local) {
+      if (local.kind !== 'instance' || (local.fbType ?? local.type) !== 'PID') {
+        fail(
+          `第 ${rung.order} 梯级的 PID「${element.address}」不是 PID 实例。期望局部变量声明为「${element.address} : PID」；请修正类型。`,
+          element,
+          'E6014',
+        );
+        return;
+      }
+      localRuntime(local);
+      target = { operand: { k: 'local', index: local.fieldOffset ?? 0 }, symbolId: localSymbolId(pou, local.name), label: localLabel(pou, local) };
+    } else {
+      const resolved = resolveAddress(element.address);
+      const canonical = resolved?.canonical ?? element.address;
+      const symbol = ctx.symbols.get(canonical);
+      if (!symbol || symbol.slot === undefined || symbol.area !== 'PID') {
+        fail(`第 ${rung.order} 梯级的 PID「${canonical}」没有可用的实例槽位，lowering 失败。`, element);
+        return;
+      }
+      target = { operand: { k: 'slot', slot: symbol.slot }, symbolId: canonical, label: symbol.displayName };
     }
+
     const spec = element.pid ?? {
       kp: 1,
       ki: 0,
@@ -670,17 +897,20 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
     const mvWord = mvParsed.index ?? 0;
     const pv = lowerWordOperand(spec.pv, element);
     const sp = lowerWordOperand(spec.sp, element);
-    const autoBit = spec.autoInput.trim()
-      ? bitOperandOf(ctx.symbols.get(resolveAddress(spec.autoInput)?.canonical ?? spec.autoInput), {
-          ...element,
-          address: spec.autoInput,
-        })
-      : null;
+    const autoLocal = spec.autoInput.trim() ? resolveLocal(ctx.scope, spec.autoInput) : null;
+    const autoBit = autoLocal
+      ? localRuntime(autoLocal).operand
+      : spec.autoInput.trim()
+        ? bitOperandOf(ctx.symbols.get(resolveAddress(spec.autoInput)?.canonical ?? spec.autoInput), {
+            ...element,
+            address: spec.autoInput,
+          })
+        : null;
     const manual = lowerWordOperand(spec.manual || '0', element);
     const autoOperand = autoBit ?? constBool(true);
     const index = push({
       op: OP.PID,
-      dst: { k: 'slot', slot: symbol.slot },
+      dst: target.operand,
       a: pv.operand,
       b: sp.operand,
       c: { k: 'word', area: mvArea, word: mvWord },
@@ -696,15 +926,157 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
         hasAutoInput: Boolean(autoBit),
       },
       loc: locOf(element),
-      access: { area: 'PID', mode: 'write', visibility: 'IMMEDIATE' },
-      comment: `PID ${symbol.displayName} PV=${spec.pv} SP=${spec.sp} MV=${spec.mv} Kp=${spec.kp} Ki=${spec.ki} Kd=${spec.kd} Ts=${spec.sampleMs}ms 限幅[${spec.outMin},${spec.outMax}]${autoBit ? ` 自动位=${spec.autoInput}` : ' 始终自动'}（实例 #${symbol.slot}）`,
+      access: { area: local ? 'FB' : 'PID', mode: 'write', visibility: 'IMMEDIATE' },
+      comment: `PID ${target.label} PV=${spec.pv} SP=${spec.sp} MV=${spec.mv} Kp=${spec.kp} Ki=${spec.ki} Kd=${spec.kd} Ts=${spec.sampleMs}ms 限幅[${spec.outMin},${spec.outMax}]`,
     });
-    xrefAccOf(ctx, canonical).writes.push(buildRef(locOf(element), index, 'PID 写实例（积分/输出）'));
+    xrefAccOf(ctx, target.symbolId).writes.push(buildRef(locOf(element), index, 'PID 写实例（积分/输出）'));
     if (ctx.symbols.has(`${mvArea}${mvWord}`)) {
       xrefAccOf(ctx, `${mvArea}${mvWord}`).writes.push(buildRef(locOf(element), index, 'PID 写输出 MV'));
     }
-    noteWordRead(pv.operand, element, index, 'PID 过程值 PV 读');
-    noteWordRead(sp.operand, element, index, 'PID 设定值 SP 读');
+    noteWordRead(pv.operand, pv.address ?? (pv.local ? localSymbolId(pou, pv.local.name) : undefined), element, index, 'PID 过程值 PV 读');
+    noteWordRead(sp.operand, sp.address ?? (sp.local ? localSymbolId(pou, sp.local.name) : undefined), element, index, 'PID 设定值 SP 读');
+  };
+
+  /**
+   * 引脚绑定 → 操作数。
+   * 支持：空（BOOL 输入回落到母线） / 常数 / 位地址 / 字地址 / 本 POU 局部变量。
+   */
+  const pinOperand = (
+    raw: string,
+    pinType: string,
+    element: LadderElement,
+    bus: Operand | null,
+  ): { operand: Operand; label: string; symbolId?: string } => {
+    const text = raw.trim();
+    const isBool = pinType === 'BOOL';
+    if (!text) {
+      if (isBool && bus) return { operand: bus, label: '母线' };
+      return {
+        operand: { k: 'const', type: isBool ? TYPE_BOOL : { kind: 'elementary', id: 'DINT' }, value: isBool ? false : 0 },
+        label: isBool ? 'FALSE' : '0',
+      };
+    }
+    const local = resolveLocal(ctx.scope, text);
+    if (local) {
+      const runtime = localRuntime(local);
+      return { operand: runtime.operand, label: localLabel(pou, local), symbolId: runtime.symbolId };
+    }
+    const constant = Number(text);
+    if (/^[+-]?\d+(\.\d+)?$/.test(text) && Number.isFinite(constant)) {
+      return {
+        operand: {
+          k: 'const',
+          type: pinType === 'TIME' ? TYPE_TIME : isBool ? TYPE_BOOL : numericTypeOfValue(constant),
+          value: isBool ? constant !== 0 : constant,
+        },
+        label: text,
+      };
+    }
+    const word = parseWordOperand(text);
+    if (word && word.kind === 'word') {
+      return {
+        operand: { k: 'word', area: word.area as WordArea, word: word.index ?? 0 },
+        label: `${word.area}${word.index ?? 0}`,
+        symbolId: ctx.symbols.has(`${word.area}${word.index ?? 0}`) ? `${word.area}${word.index ?? 0}` : undefined,
+      };
+    }
+    const resolved = resolveAddress(text);
+    const symbol = resolved ? ctx.symbols.get(resolved.canonical) : undefined;
+    const bit = bitOperandOf(symbol, { ...element, address: text });
+    if (bit) {
+      return { operand: bit, label: symbol?.displayName ?? formatAddress(resolved?.canonical ?? text, ctx.convention), symbolId: resolved?.canonical };
+    }
+    fail(
+      `第 ${rung.order} 梯级的调用引脚「${text}」无法解析。期望位地址 / 字地址 / 常数或本 POU 局部变量；请修正绑定。`,
+      element,
+      'E6014',
+    );
+    return { operand: { k: 'const', type: TYPE_BOOL, value: false }, label: text };
+  };
+
+  /** 功能块调用元件：CALL dst=实例基址, b=FB 类型, extra=按引脚顺序的操作数 */
+  const lowerCall = (element: LadderElement, bus: Operand): void => {
+    const spec = element.call;
+    if (!spec || !spec.instance.trim() || !spec.fbType.trim()) {
+      fail(
+        `第 ${rung.order} 梯级的调用元件缺少「实例名 : FB 类型」。期望填写例如「MyTimer : TON」；请补全后再编译。`,
+        element,
+        'E6008',
+      );
+      return;
+    }
+    const fbName = spec.fbType.trim().toUpperCase();
+    const pins = ctx.pinTable.get(fbName);
+    if (!pins) {
+      fail(
+        `第 ${rung.order} 梯级的调用目标「${spec.fbType}」未定义。期望内建 FB（TON/TOF/TP/TONR/CTU/CTD/CTUD/PID）或已定义的功能块 POU；请先创建该功能块。`,
+        element,
+        'E6016',
+      );
+      return;
+    }
+    const instance = resolveLocal(ctx.scope, spec.instance);
+    if (!instance || instance.kind !== 'instance') {
+      fail(
+        `第 ${rung.order} 梯级的调用实例「${spec.instance}」未在 ${pou.name} 的局部变量表声明。期望一条「${spec.instance} : ${spec.fbType}」的 VAR 声明；请先声明实例。`,
+        element,
+        'E6009',
+      );
+      return;
+    }
+    const instanceFb = (instance.fbType ?? instance.type).toUpperCase();
+    if (instanceFb !== fbName) {
+      fail(
+        `第 ${rung.order} 梯级的调用实例「${spec.instance}」声明为 ${instanceFb}，但调用元件写的是 ${fbName}。期望两者一致；请改实例类型或改 FB 类型。`,
+        element,
+        'E6010',
+      );
+      return;
+    }
+    localRuntime(instance);
+
+    const pinOperands: Operand[] = [];
+    const pinLabels: string[] = [];
+    for (const pin of pins) {
+      const binding = pin.direction === 'IN' ? spec.inputs[pin.name] ?? '' : spec.outputs[pin.name] ?? '';
+      const bound = pinOperand(binding, pin.type, element, pin.direction === 'IN' ? bus : null);
+      pinOperands.push(bound.operand);
+      pinLabels.push(`${pin.name}=${bound.label}`);
+      // 输入引脚读到全局地址时补交叉引用
+      if (pin.direction === 'IN' && bound.symbolId) {
+        xrefAccOf(ctx, bound.symbolId).reads.push(
+          buildRef(locOf(element), instrs.length, `调用 ${spec.instance}.${pin.name} 输入绑定`),
+        );
+      }
+    }
+
+    const instanceSymbolId = localSymbolId(pou, instance.name);
+    const index = push({
+      op: OP.CALL,
+      dst: { k: 'local', index: instance.fieldOffset ?? 0 },
+      a: bus,
+      b: { k: 'pou', name: fbName },
+      type: { kind: 'fb', fbTypeId: fbName },
+      extra: pinOperands,
+      loc: locOf(element),
+      access: { area: 'FB', mode: 'write', visibility: 'IMMEDIATE' },
+      comment: `CALL ${spec.instance} : ${fbName}（${pinLabels.join(', ')}）`,
+    });
+    xrefAccOf(ctx, instanceSymbolId).writes.push(buildRef(locOf(element), index, `调用功能块 ${fbName}`));
+    // 输出引脚写全局地址时补交叉引用
+    pins.forEach((pin, pinIndex) => {
+      if (pin.direction === 'IN') return;
+      const binding = spec.outputs[pin.name] ?? '';
+      const text = binding.trim();
+      if (!text) return;
+      const resolved = resolveAddress(text);
+      if (resolved && ctx.symbols.has(resolved.canonical)) {
+        xrefAccOf(ctx, resolved.canonical).writes.push(
+          buildRef(locOf(element), index, `调用 ${spec.instance}.${pin.name} 输出绑定`),
+        );
+      }
+      void pinIndex;
+    });
   };
 
   if (rung.disabled) {
@@ -807,6 +1179,13 @@ function buildRungBlock(ctx: BlockContext): { block: IRBlock; tempSlots: number 
       cursor += 1;
       continue;
     }
+    if (element.kind === 'CALL') {
+      lowerCall(element, busValue);
+      // 调用元件不串接母线（与 PID 一致）：所在梯级执行到即视为有电
+      acc = constBool(true);
+      cursor += 1;
+      continue;
+    }
 
     push({
       op: OP.NOP,
@@ -847,43 +1226,80 @@ export function buildGlobals(project: LadderProject): VarDecl[] {
   });
 }
 
+/**
+ * VAR_TEMP 的帧内下标整体后移：块临时值占 [0, tempSlots)，VAR_TEMP 占 [tempSlots, ...)。
+ * 这样 `frame` 操作数与块临时槽永不重叠（每帧独立、每次调用清零）。
+ */
+function shiftFrameOperands(instrs: Instr[], offset: number): void {
+  if (offset <= 0) return;
+  const shift = (operand: Operand | undefined): Operand | undefined => {
+    if (!operand || operand.k !== 'frame') return operand;
+    return { k: 'frame', index: operand.index + offset };
+  };
+  for (const instr of instrs) {
+    instr.dst = shift(instr.dst);
+    instr.a = shift(instr.a);
+    instr.b = shift(instr.b);
+    instr.c = shift(instr.c);
+    if (instr.extra) instr.extra = instr.extra.map((operand) => shift(operand) ?? operand);
+  }
+}
+
+/** 局部变量声明 → IR VarDecl（不携带地址：局部变量只有符号） */
+export function buildLocalDecls(pou: Pou, scope: PouScope): VarDecl[] {
+  return scope.order.map((binding, index) => {
+    const source = pou.variables.find(
+      (variable) => variable.name.trim().toUpperCase() === binding.upper,
+    ) as LocalVariable | undefined;
+    return {
+      id: `${pou.id}:${index}`,
+      name: binding.name,
+      section: binding.section,
+      type: typeOfLocal(binding),
+      initial: source?.initial,
+      comment: source?.comment,
+    };
+  });
+}
+
 /** 交叉引用按区序 + 序号排序，保证指纹与展示稳定 */
 function sortXref(
   xref: Map<string, XrefAccumulator>,
   symbols: Map<string, MemSymbol>,
-  pouId: string,
+  locals: Map<string, LocalSymbolInfo>,
 ): CrossRefEntry[] {
-  const areaOrder: MemSymbol['area'][] = ['I', 'Q', 'M', 'R', 'S', 'IW', 'QW', 'MW', 'T', 'C', 'PID', 'FB', 'L'];
+  const areaOrder: string[] = ['I', 'Q', 'M', 'R', 'S', 'IW', 'QW', 'MW', 'T', 'C', 'PID', 'FB', 'L'];
   const entries: CrossRefEntry[] = [];
   for (const [canonical, acc] of xref) {
     const symbol = symbols.get(canonical);
-    if (!symbol) continue;
+    const local = locals.get(canonical);
+    if (!symbol && !local) continue;
     const all = [...acc.reads, ...acc.writes, ...acc.annotations];
     entries.push({
       symbolId: canonical,
-      displayName: symbol.displayName,
-      area: symbol.area,
+      displayName: symbol?.displayName ?? local!.displayName,
+      area: (symbol?.area ?? local!.area) as CrossRefEntry['area'],
       reads: acc.reads,
       writes: acc.writes,
       annotations: acc.annotations,
-      pouIds: all.length > 0 ? [pouId] : [],
-      rungIds: [
-        ...new Set(
-          all.map((ref) => ref.rungId).filter((id): id is string => Boolean(id)),
-        ),
-      ],
+      pouIds: [...new Set(all.map((ref) => ref.pouId).filter((id): id is string => Boolean(id)))],
+      rungIds: [...new Set(all.map((ref) => ref.rungId).filter((id): id is string => Boolean(id)))],
     });
   }
   entries.sort((left, right) => {
     const areaDiff = areaOrder.indexOf(left.area) - areaOrder.indexOf(right.area);
     if (areaDiff !== 0) return areaDiff;
-    return (symbols.get(left.symbolId)?.offset ?? 0) - (symbols.get(right.symbolId)?.offset ?? 0);
+    const leftOffset = symbols.get(left.symbolId)?.offset ?? locals.get(left.symbolId)?.offset ?? 0;
+    const rightOffset = symbols.get(right.symbolId)?.offset ?? locals.get(right.symbolId)?.offset ?? 0;
+    if (leftOffset !== rightOffset) return leftOffset - rightOffset;
+    return left.symbolId < right.symbolId ? -1 : left.symbolId > right.symbolId ? 1 : 0;
   });
   return entries;
 }
 
 /**
- * 把整个项目降低为 IR。项目模型没有多 POU，这里合成一个 `MAIN` PROGRAM。
+ * 把整个项目降低为 IR（每个 POU 一个 `IRPou`，按项目顺序排列）。
+ * MAIN 的梯级来自 `project.rungs`（兼容镜像），其余 POU 来自 `pou.rungs`。
  */
 export function lowerProject(
   project: LadderProject,
@@ -892,52 +1308,124 @@ export function lowerProject(
   options: LowerOptions = {},
 ): LowerResult {
   const convention = options.convention ?? 'iec';
-  const pouId = options.pouId ?? 'pou:MAIN';
-  const pouName = options.pouName ?? 'MAIN';
+  const pous = getPous(project);
   const errors: CompileError[] = [];
   const xref = new Map<string, XrefAccumulator>();
+  const localSymbols = new Map<string, LocalSymbolInfo>();
 
-  const blocks: IRBlock[] = [];
-  let tempSlots = 0;
-  let instrCount = 0;
-  const entryLabel = 0;
-  let nextLabel = entryLabel + 1;
-
-  for (const rung of project.rungs) {
-    const ctx: BlockContext = {
-      project,
-      rung,
-      symbols: allocation.symbols,
-      variableByAddress: typecheck.variableByAddress,
-      convention,
-      pouId,
-      errors,
-      xref,
-      nextLabel,
-    };
-    const built = buildRungBlock(ctx);
-    nextLabel = ctx.nextLabel;
-    blocks.push(built.block);
-    instrCount += built.block.instrs.length;
-    tempSlots = Math.max(tempSlots, built.tempSlots);
+  const userFbs = new Map<string, Pou>();
+  for (const pou of pous) {
+    if (pou.kind === 'FUNCTION_BLOCK') userFbs.set(pou.name.trim().toUpperCase(), pou);
   }
 
-  const pou: IRPou = {
-    pouId,
-    name: pouName,
-    kind: 'PROGRAM',
-    blocks,
-    tempSlots,
-    entryLabel: blocks[0]?.label ?? entryLabel,
-    vars: [],
-  };
+  // 引脚表：内建 FB 用类型库；用户 FB 用 VAR_INPUT / VAR_OUTPUT 声明顺序
+  const pinTable = new Map<string, Array<{ name: string; direction: 'IN' | 'OUT'; type: string }>>();
+  for (const name of Object.keys(allocation.fbPinTable)) {
+    pinTable.set(name, allocation.fbPinTable[name]);
+  }
+  for (const [name, pou] of userFbs) {
+    if (pinTable.has(name)) continue;
+    const pins: Array<{ name: string; direction: 'IN' | 'OUT'; type: string }> = [];
+    for (const variable of pou.variables) {
+      if (variable.section === 'VAR_INPUT') pins.push({ name: variable.name, direction: 'IN', type: variable.type.toUpperCase() });
+      else if (variable.section === 'VAR_OUTPUT') pins.push({ name: variable.name, direction: 'OUT', type: variable.type.toUpperCase() });
+      else if (variable.section === 'VAR_IN_OUT') {
+        pins.push({ name: variable.name, direction: 'IN', type: variable.type.toUpperCase() });
+        pins.push({ name: variable.name, direction: 'OUT', type: variable.type.toUpperCase() });
+      }
+    }
+    pinTable.set(name, pins);
+  }
+
+  const programBases = new Map<string, number>();
+  for (const [pouId, scope] of allocation.scopes) programBases.set(pouId, scope.instanceBase);
+
+  const irPous: IRPou[] = [];
+  let instrCount = 0;
+  let maxTempSlots = 0;
+
+  for (const pou of pous) {
+    const scope = allocation.scopes.get(pou.id);
+    if (!scope) {
+      // 非 PROGRAM 的 POU 也要有作用域（FUNCTION_BLOCK 用相对基址）
+      continue;
+    }
+    let nextLabel = 0;
+    const blocks: IRBlock[] = [];
+    let tempSlots = 0;
+    for (const rung of pou.rungs) {
+      const ctx: BlockContext = {
+        project,
+        pou,
+        scope,
+        rung,
+        symbols: allocation.symbols,
+        variableByAddress: typecheck.variableByAddress,
+        convention,
+        errors,
+        xref,
+        localSymbols,
+        nextLabel,
+        userFbs,
+        pinTable,
+        programBases,
+      };
+      const built = buildRungBlock(ctx);
+      nextLabel = ctx.nextLabel;
+      blocks.push(built.block);
+      instrCount += built.block.instrs.length;
+      tempSlots = Math.max(tempSlots, built.tempSlots);
+    }
+    maxTempSlots = Math.max(maxTempSlots, tempSlots);
+    // VAR_TEMP 帧内下标后移到块临时槽之后
+    if (scope.tempCount > 0) {
+      for (const block of blocks) shiftFrameOperands(block.instrs, tempSlots);
+    }
+    const localNames: Record<string, string> = {};
+    const frameNames: Record<string, string> = {};
+    const localMap: Record<string, number> = {};
+    const frameMap: Record<string, number> = {};
+    const localInitials: Record<string, number> = {};
+    for (const binding of scope.order) {
+      if (binding.kind === 'temp') {
+        const frameIndex = tempSlots + (binding.tempSlot ?? 0);
+        frameNames[String(frameIndex)] = `${pou.name}.${binding.name}`;
+        frameMap[binding.upper] = frameIndex;
+      } else {
+        localNames[String(binding.fieldOffset ?? 0)] =
+          pou.kind === 'PROGRAM' ? `${pou.name}.${binding.name}` : `${binding.name}`;
+        localMap[binding.upper] = binding.fieldOffset ?? 0;
+        const source = pou.variables.find((variable) => variable.name.trim().toUpperCase() === binding.upper);
+        if (source?.initial !== undefined) {
+          localInitials[String(binding.fieldOffset ?? 0)] =
+            typeof source.initial === 'boolean' ? (source.initial ? 1 : 0) : Number(source.initial) || 0;
+        }
+      }
+    }
+    irPous.push({
+      pouId: pou.id,
+      name: pou.name,
+      kind: pou.kind,
+      blocks,
+      tempSlots,
+      tempVars: scope.tempCount,
+      frameSize: tempSlots + scope.tempCount,
+      instanceBase: scope.instanceBase,
+      entryLabel: blocks[0]?.label ?? 0,
+      vars: buildLocalDecls(pou, scope),
+      localNames,
+      frameNames,
+      localMap,
+      frameMap,
+      localInitials,
+    });
+  }
 
   return {
-    pou,
-    blocks,
-    tempSlots,
+    pous: irPous,
     instrCount,
-    xref: sortXref(xref, allocation.symbols, pouId),
+    tempSlots: maxTempSlots,
+    xref: sortXref(xref, allocation.symbols, localSymbols),
     errors,
   };
 }

@@ -17,14 +17,77 @@ import { PROJECT_FILE_KIND, PROJECT_FILE_SCHEMA_VERSION } from './schema';
 /** 项目 JSON 的体积上限：正常项目 < 200KB，2MB 足够兜底且防止误传大文件卡死 */
 const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 
-const ELEMENT_KINDS = new Set(['NO', 'NC', 'COIL', 'SET', 'RESET', 'TON', 'INTERLOCK']);
-
 export type ImportProjectResult =
   | { ok: true; project: LadderProject; migratedFrom?: number; warnings: string[] }
   | { ok: false; error: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const ELEMENT_KINDS = new Set([
+  'NO',
+  'NC',
+  'COIL',
+  'SET',
+  'RESET',
+  'TON',
+  'TOF',
+  'TP',
+  'TONR',
+  'CTU',
+  'CTD',
+  'CTUD',
+  'CMP',
+  'MATH',
+  'PID',
+  'CALL',
+  'INTERLOCK',
+]);
+
+/** 必须携带位地址的元件（其余元件允许局部符号 / 空地址） */
+const ADDRESS_REQUIRED = new Set(['NO', 'NC', 'COIL', 'SET', 'RESET']);
+
+/** 定时器 / 计数器 / PID 允许局部符号（FB 体内的实例名） */
+const SYMBOL_ADDRESS_ALLOWED = new Set(['TON', 'TOF', 'TP', 'TONR', 'CTU', 'CTD', 'CTUD', 'PID']);
+
+function checkElements(rungs: unknown[], prefix: string): string | undefined {
+  for (let i = 0; i < rungs.length; i += 1) {
+    const rung = rungs[i];
+    if (!isRecord(rung)) return `${prefix}[${i}] 不是对象`;
+    if (!Array.isArray(rung.elements)) return `${prefix}[${i}].elements 不是数组`;
+    for (let j = 0; j < rung.elements.length; j += 1) {
+      const element = rung.elements[j];
+      if (!isRecord(element)) return `${prefix}[${i}].elements[${j}] 不是对象`;
+      if (typeof element.kind !== 'string' || !ELEMENT_KINDS.has(element.kind)) {
+        return `${prefix}[${i}].elements[${j}].kind「${String(element.kind)}」不是支持的元件类型（NO/NC/COIL/SET/RESET/TON/TOF/TP/TONR/CTU/CTD/CTUD/CMP/MATH/PID/CALL/INTERLOCK）`;
+      }
+      const address = typeof element.address === 'string' ? element.address.trim() : '';
+      if (ADDRESS_REQUIRED.has(element.kind)) {
+        if (!address) return `${prefix}[${i}].elements[${j}].address 缺失或不是字符串`;
+        const check = normalizeAddress(address);
+        if (!check.ok) {
+          return `${prefix}[${i}].elements[${j}].address「${address}」不是合法地址：${check.error}`;
+        }
+      } else if (SYMBOL_ADDRESS_ALLOWED.has(element.kind)) {
+        if (!address) return `${prefix}[${i}].elements[${j}].address 缺失（应为 T/C 地址或局部实例名）`;
+        if (!normalizeAddress(address).ok && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(address)) {
+          return `${prefix}[${i}].elements[${j}].address「${address}」既不是合法地址，也不是合法的局部变量名`;
+        }
+      }
+      if (element.kind === 'CALL') {
+        const call = element.call;
+        if (!isRecord(call)) return `${prefix}[${i}].elements[${j}].call 缺失（调用元件需要实例名与 FB 类型）`;
+        if (typeof call.instance !== 'string' || !call.instance.trim()) {
+          return `${prefix}[${i}].elements[${j}].call.instance 缺失`;
+        }
+        if (typeof call.fbType !== 'string' || !call.fbType.trim()) {
+          return `${prefix}[${i}].elements[${j}].call.fbType 缺失`;
+        }
+      }
+    }
+  }
+  return undefined;
 }
 
 /** 结构校验：返回第一条可读错误（undefined 表示结构没问题） */
@@ -42,25 +105,25 @@ function checkStructure(project: Record<string, unknown>, variables: unknown): s
     return 'description 字段必须是字符串';
   }
 
-  for (let i = 0; i < project.rungs.length; i += 1) {
-    const rung = project.rungs[i];
-    if (!isRecord(rung)) return `rungs[${i}] 不是对象`;
-    if (!Array.isArray(rung.elements)) return `rungs[${i}].elements 不是数组`;
-    for (let j = 0; j < rung.elements.length; j += 1) {
-      const element = rung.elements[j];
-      if (!isRecord(element)) return `rungs[${i}].elements[${j}] 不是对象`;
-      if (typeof element.kind !== 'string' || !ELEMENT_KINDS.has(element.kind)) {
-        return `rungs[${i}].elements[${j}].kind「${String(element.kind)}」不是支持的元件类型（NO/NC/COIL/SET/RESET/TON/INTERLOCK）`;
+  const rungError = checkElements(project.rungs, 'rungs');
+  if (rungError) return rungError;
+
+  // 多 POU（v4）：pous 必须是非空数组，pous[0] 恒为 PROGRAM
+  if (project.pous !== undefined) {
+    if (!Array.isArray(project.pous) || project.pous.length === 0) {
+      return 'pous 字段必须是非空数组';
+    }
+    for (let i = 0; i < project.pous.length; i += 1) {
+      const pou = project.pous[i];
+      if (!isRecord(pou)) return `pous[${i}] 不是对象`;
+      if (typeof pou.name !== 'string' || !pou.name.trim()) return `pous[${i}].name 缺失`;
+      if (pou.kind !== undefined && !['PROGRAM', 'FUNCTION_BLOCK', 'FUNCTION'].includes(String(pou.kind))) {
+        return `pous[${i}].kind「${String(pou.kind)}」不是 PROGRAM / FUNCTION_BLOCK / FUNCTION`;
       }
-      if (element.kind !== 'INTERLOCK' && typeof element.address !== 'string') {
-        return `rungs[${i}].elements[${j}].address 缺失或不是字符串`;
-      }
-      if (element.kind !== 'INTERLOCK') {
-        const check = normalizeAddress(String(element.address));
-        if (!check.ok) {
-          return `rungs[${i}].elements[${j}].address「${String(element.address)}」不是合法地址：${check.error}`;
-        }
-      }
+      if (!Array.isArray(pou.rungs)) return `pous[${i}].rungs 不是数组`;
+      const nested = checkElements(pou.rungs, `pous[${i}].rungs`);
+      if (nested) return nested;
+      if (pou.variables !== undefined && !Array.isArray(pou.variables)) return `pous[${i}].variables 不是数组`;
     }
   }
 

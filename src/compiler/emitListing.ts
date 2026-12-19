@@ -33,9 +33,13 @@ export interface EmitContext {
   convention: AddressConvention;
   /** 实例槽位 → 显示名（T0 / C0） */
   instances: Map<number, InstanceSlot>;
+  /** 当前 POU 的实例字段显示名（指令表按 POU 切换） */
+  localNames?: Record<string, string>;
+  /** 当前 POU 的 VAR_TEMP 显示名 */
+  frameNames?: Record<string, string>;
 }
 
-/** 操作数渲染：`t3` / `I0.0` / `T0` / `T#3000ms` / `L4` */
+/** 操作数渲染：`t3` / `I0.0` / `T0` / `T#3000ms` / `MAIN.MyTimer` */
 export function renderOperand(operand: Operand | undefined, ctx: EmitContext): string {
   if (!operand) return '';
   switch (operand.k) {
@@ -45,6 +49,12 @@ export function renderOperand(operand: Operand | undefined, ctx: EmitContext): s
       return `t${operand.index}`;
     case 'slot':
       return ctx.instances.get(operand.slot)?.displayName ?? `slot#${operand.slot}`;
+    case 'local':
+      return ctx.localNames?.[String(operand.index)] ?? `f${operand.index}`;
+    case 'frame':
+      return ctx.frameNames?.[String(operand.index)] ?? `T${operand.index}`;
+    case 'pou':
+      return operand.name;
     case 'bit':
       return displayAddress({ area: operand.area, offset: operand.bit, width: 'BIT' }, ctx.convention);
     case 'word':
@@ -135,6 +145,12 @@ export function buildListing(pous: IRPou[], ctx: EmitContext): ListingTable {
   const lines: ListingLine[] = [];
   let pc = 0;
   for (const pou of pous) {
+    // 每个 POU 一份渲染上下文：同一字段下标在不同 POU 里显示名不同
+    const pouCtx: EmitContext = {
+      ...ctx,
+      localNames: pou.localNames,
+      frameNames: pou.frameNames,
+    };
     for (const block of pou.blocks) {
       const labelsAtIndex = new Map<number, number[]>();
       for (const label of block.labels) {
@@ -152,6 +168,8 @@ export function buildListing(pous: IRPou[], ctx: EmitContext): ListingTable {
             mnemonic: `L${id}:`,
             operands: '',
             comment: '',
+            pouId: pou.pouId,
+            pouName: pou.name,
             rungId: block.rungId,
             rungOrder: block.rungOrder,
           });
@@ -164,8 +182,10 @@ export function buildListing(pous: IRPou[], ctx: EmitContext): ListingTable {
           kind: 'instr',
           address: pc.toString(16).toUpperCase().padStart(4, '0'),
           mnemonic: mnemonicOf(instr.op),
-          operands: renderOperands(instr, ctx),
+          operands: renderOperands(instr, pouCtx),
           comment: instr.comment ?? '',
+          pouId: pou.pouId,
+          pouName: pou.name,
           rungId: block.rungId,
           rungOrder: block.rungOrder,
           elementId: instr.loc?.elementId,
@@ -179,11 +199,12 @@ export function buildListing(pous: IRPou[], ctx: EmitContext): ListingTable {
 
   const rows = lines.map((line) => [
     line.address,
+    line.pouName ?? '',
     line.mnemonic,
     line.operands,
     renderAccess(line.access) ? `${line.comment}｜${renderAccess(line.access)}` : line.comment,
   ]);
-  return { lines, text: toText(['地址', '操作码', '操作数', '注释'], rows) };
+  return { lines, text: toText(['地址', 'POU', '操作码', '操作数', '注释'], rows) };
 }
 
 function renderRefs(refs: CrossRefRef[]): string {
@@ -247,6 +268,12 @@ function operandKey(operand: Operand | undefined): string | null {
       return `t${operand.index}`;
     case 'slot':
       return `s${operand.slot}`;
+    case 'local':
+      return `l${operand.index}`;
+    case 'frame':
+      return `f${operand.index}`;
+    case 'pou':
+      return `p:${operand.name}`;
     case 'bit':
       return `b:${operand.area}${operand.bit}`;
     case 'word':
@@ -302,6 +329,10 @@ function normalizePou(pou: IRPou): unknown[] {
     pou.kind,
     pou.entryLabel,
     pou.tempSlots,
+    pou.tempVars,
+    pou.frameSize,
+    pou.instanceBase,
+    pou.vars.map((decl) => [decl.name, decl.section, typeKey(decl.type)]),
     pou.blocks.map((block) => normalizeBlock(block)),
   ];
 }
@@ -331,6 +362,8 @@ function normalizeMemoryMap(memoryMap: MemoryMap): unknown {
       instance.symbolId,
       instance.sizeBytes,
       instance.fbTypeId,
+      instance.path ?? null,
+      instance.baseField ?? null,
       instance.pid
         ? [
             instance.pid.kp,

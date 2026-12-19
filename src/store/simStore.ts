@@ -120,7 +120,11 @@ export function simReducer(state: SimSlice, action: SimAction): SimSlice {
     }
     case 'sim/step': {
       if (state.status === 'estopped') return state;
-      const next = stepSimState(action.project, { ...state, status: 'paused' }, { inputs: action.inputs, forced: state.forced });
+      const next = stepSimState(action.project, { ...state, status: 'paused' }, {
+        inputs: action.inputs,
+        forced: state.forced,
+        trace: true,
+      });
       return next;
     }
     case 'sim/setInput': {

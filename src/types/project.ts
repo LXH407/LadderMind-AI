@@ -6,13 +6,15 @@ import type { Variable } from './variable';
 /**
  * 项目模型版本号（用于持久化与导入迁移）。
  * v2：新增并联支路内串联（parallelBranch）与地址显示约定元信息。
+ * v3：多 POU（PROGRAM / FUNCTION_BLOCK / FUNCTION）+ 局部变量 + 功能块调用元件。
  */
-export const PROJECT_SCHEMA_VERSION = 2;
+export const PROJECT_SCHEMA_VERSION = 3;
 
 /**
  * 梯形图元件种类。
  * INTERLOCK 是「互锁标注」：不参与导电求值，只参与渲染与规则检查。
  * v1 新增：CTU / CTD / CTUD（计数器）、CMP（比较触点）、MATH（算术 / 传送块）。
+ * v3 新增：CALL（功能块调用：实例名 + FB 类型 + 引脚绑定）。
  */
 export type ElementKind =
   | 'NO'
@@ -30,6 +32,7 @@ export type ElementKind =
   | 'CMP'
   | 'MATH'
   | 'PID'
+  | 'CALL'
   | 'INTERLOCK';
 
 /** 定时器元件种类（v2 四种：TON / TOF / TP / TONR） */
@@ -102,7 +105,7 @@ export interface PidSpec {
 export interface LadderElement {
   id: string;
   kind: ElementKind;
-  /** 关联地址，例如 X0 / Y0 / T0 / C0 / C0.Q；INTERLOCK、CMP、MATH 不占用地址，为空字符串 */
+  /** 关联地址，例如 X0 / Y0 / T0 / C0 / C0.Q；INTERLOCK、CMP、MATH、CALL 不占用地址，为空字符串 */
   address: string;
   /** 元件显示别名（可选，缺省使用变量名称） */
   label?: string;
@@ -118,6 +121,8 @@ export interface LadderElement {
   math?: MathSpec;
   /** PID 参数（kind 为 PID 时填写） */
   pid?: PidSpec;
+  /** 功能块调用参数（kind 为 CALL 时填写） */
+  call?: CallSpec;
   /** 互锁组标记，例如 'forward-reverse'（梯级级互锁分组） */
   group?: string;
   /**
@@ -152,6 +157,55 @@ export interface Rung {
   disabled?: boolean;
 }
 
+/**
+ * 功能块调用参数（v3）。
+ * - `instance`：实例名，必须在所属 POU 的局部变量表里声明（类型 = `fbType`）；
+ * - `fbType`：内建 FB 类型（TON / TOF / TP / TONR / CTU / CTD / CTUD / PID）或用户自定义 FB 名称；
+ * - `inputs` / `outputs`：引脚 → 操作数文本（位地址、字地址、常数或本 POU 局部变量名）。
+ */
+export interface CallSpec {
+  instance: string;
+  fbType: string;
+  inputs: Record<string, string>;
+  outputs: Record<string, string>;
+}
+
+/** POU 种类：PROGRAM 周期执行；FUNCTION_BLOCK 有实例数据；FUNCTION 无状态（本阶段仅登记） */
+export type PouKind = 'PROGRAM' | 'FUNCTION_BLOCK' | 'FUNCTION';
+
+/** 局部变量区段（IEC 61131-3 习惯；局部变量只有符号，不占 I/Q/M 地址） */
+export type LocalVarSection = 'VAR_INPUT' | 'VAR_OUTPUT' | 'VAR_IN_OUT' | 'VAR' | 'VAR_TEMP';
+
+/** 基本数据类型（局部变量与 FB 引脚只落地这 6 个） */
+export type ElementaryTypeName = 'BOOL' | 'INT' | 'DINT' | 'REAL' | 'TIME' | 'WORD';
+
+/**
+ * POU 局部变量。
+ * `type` 可以是基本类型，也可以是内建 / 用户功能块类型名（此时该变量是一个 FB 实例）。
+ */
+export interface LocalVariable {
+  id: string;
+  name: string;
+  section: LocalVarSection;
+  type: ElementaryTypeName | string;
+  initial?: boolean | number;
+  comment?: string;
+}
+
+/** 一个 POU（程序 / 功能块 / 函数） */
+export interface Pou {
+  id: string;
+  name: string;
+  kind: PouKind;
+  /** FUNCTION 的返回类型（本阶段仅登记，不求值） */
+  returnType?: ElementaryTypeName;
+  /** 局部变量（VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT / VAR / VAR_TEMP） */
+  variables: LocalVariable[];
+  /** 本 POU 的梯形图体 */
+  rungs: Rung[];
+  comment?: string;
+}
+
 /** 项目元信息 */
 export interface ProjectMeta {
   author?: string;
@@ -167,7 +221,15 @@ export interface ProjectMeta {
   addressConvention?: 'iec' | 'legacy';
 }
 
-/** 完整梯形图项目 */
+/**
+ * 完整梯形图项目。
+ *
+ * 多 POU 约定（v3）：
+ * - `pous` 至少一项，`pous[0]` 恒为 `PROGRAM MAIN`；
+ * - `rungs` 是 MAIN 的梯级**兼容镜像**（与 `pous[0].rungs` 同一数组），
+ *   保证旧代码（规则 / 旧引擎 / AI 上下文）不改一行仍按单程序语义工作；
+ * - 其余 POU（其他 PROGRAM / FUNCTION_BLOCK / FUNCTION）只存在于 `pous` 中。
+ */
 export interface LadderProject {
   schemaVersion: number;
   id: string;
@@ -180,4 +242,6 @@ export interface LadderProject {
   rungs: Rung[];
   variables: Variable[];
   meta: ProjectMeta;
+  /** 多 POU 列表，`pous[0]` 为 MAIN（v3 起必填；缺失时由迁移补齐） */
+  pous?: Pou[];
 }

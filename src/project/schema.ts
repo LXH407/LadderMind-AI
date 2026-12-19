@@ -21,8 +21,8 @@ import type { LadderProject, Variable } from '../types';
 
 export const PROJECT_FILE_KIND = 'laddermind-project';
 
-/** 当前文件信封版本：v3 = 封装 + 变量 + 元数据 + 地址显示约定；v2 = 封装文件；v1 = 扁平项目 */
-export const PROJECT_FILE_SCHEMA_VERSION = 3;
+/** 当前文件信封版本：v4 = 多 POU（pous + 局部变量）；v3 = 封装 + 变量 + 元数据 + 地址显示约定；v2 = 封装文件；v1 = 扁平项目 */
+export const PROJECT_FILE_SCHEMA_VERSION = 4;
 
 export const APP_NAME = 'LadderMind AI';
 export const APP_VERSION = '0.1.0';
@@ -69,9 +69,26 @@ export function stripRuntimeVariable(variable: Variable): ExportedVariable {
   };
 }
 
-/** 构造可下载的项目文件（纯函数，便于测试） */
+/**
+ * 构造可下载的项目文件（纯函数，便于测试）。
+ * v4：完整导出 `pous`（含局部变量），`rungs` 仍是 MAIN 的镜像。
+ */
 export function buildProjectFile(project: LadderProject): ProjectFileDocument {
   const variables = project.variables.map(stripRuntimeVariable);
+  const rungs = project.rungs.map((rung) => ({
+    ...rung,
+    elements: rung.elements.map((element) => ({ ...element })),
+  }));
+  const pous = (project.pous ?? []).map((pou) => ({
+    ...pou,
+    variables: pou.variables.map((variable) => ({ ...variable })),
+    rungs: pou.rungs.map((rung) => ({
+      ...rung,
+      elements: rung.elements.map((element) => ({ ...element })),
+    })),
+  }));
+  // 保证 pous[0] 与 rungs 同源（MAIN 的梯级镜像）
+  if (pous.length > 0) pous[0] = { ...pous[0], kind: 'PROGRAM', rungs };
   const cleanProject: LadderProject = {
     schemaVersion: project.schemaVersion,
     id: project.id,
@@ -79,12 +96,10 @@ export function buildProjectFile(project: LadderProject): ProjectFileDocument {
     description: project.description,
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
-    rungs: project.rungs.map((rung) => ({
-      ...rung,
-      elements: rung.elements.map((element) => ({ ...element })),
-    })),
+    rungs,
     variables: variables.map((variable) => ({ ...variable, origin: 'local', forced: false })),
     meta: { ...project.meta, addressConvention: 'iec' },
+    ...(pous.length > 0 ? { pous } : {}),
   };
   return {
     kind: PROJECT_FILE_KIND,
@@ -99,6 +114,7 @@ export function buildProjectFile(project: LadderProject): ProjectFileDocument {
       rungCount: project.rungs.length,
       variableCount: project.variables.length,
       addressConvention: 'iec',
+      note: pous.length > 1 ? `多 POU 项目：${pous.length} 个 POU（MAIN + ${pous.length - 1}）` : undefined,
     },
   };
 }

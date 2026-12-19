@@ -15,6 +15,7 @@ import { brokenInterlockExample } from './brokenInterlockExample';
 import { conveyorDelayStop } from './conveyorDelayStop';
 import { conveyorTof } from './conveyorTof';
 import { motorForwardReverse } from './motorForwardReverse';
+import { fbMotorRev } from './fbMotorRev';
 import { instructionLab } from './instructionLab';
 import { pidThermal } from './pidThermal';
 import { trafficLight } from './trafficLight';
@@ -50,6 +51,7 @@ export function buildTemplateProject(templateId: string = DEFAULT_TEMPLATE_ID): 
 }
 
 registerTemplate(motorForwardReverse);
+registerTemplate(fbMotorRev);
 registerTemplate(conveyorDelayStop);
 registerTemplate(conveyorTof);
 registerTemplate(trafficLight);

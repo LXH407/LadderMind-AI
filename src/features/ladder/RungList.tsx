@@ -3,10 +3,13 @@ import { deleteRung, moveRung } from '../../store/actions';
 import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
 import { selectVariableNames } from '../../store/selectors';
+import { getPou } from '../../project/pous';
 import { simStore } from '../../store/simStore';
 import RungRow from './RungRow';
 
 interface RungListProps {
+  /** 当前编辑的 POU（只渲染该 POU 的梯级） */
+  pouId: string;
   selectedRungId: string | null;
   selectedElementId: string | null;
   locked: boolean;
@@ -15,8 +18,10 @@ interface RungListProps {
 }
 
 /** 梯级列表：只读 project + simState，所有写入走 projectStore action */
-export function RungList({ selectedRungId, selectedElementId, locked, onSelectRung, onSelectElement }: RungListProps) {
+export function RungList({ pouId, selectedRungId, selectedElementId, locked, onSelectRung, onSelectElement }: RungListProps) {
   const project = useStoreSelector(projectStore, (state) => state.project);
+  const pou = getPou(project, pouId);
+  const rungs = pou.rungs;
   const rungStates = useStoreSelector(simStore, (state) => state.rungStates);
   const elementStates = useStoreSelector(simStore, (state) => state.elementStates);
   const timers = useStoreSelector(simStore, (state) => state.timers);
@@ -36,11 +41,11 @@ export function RungList({ selectedRungId, selectedElementId, locked, onSelectRu
     // 目标放到列表上部 1/3，长梯级与 64 梯级时都能立刻看到
     const offset = nodeRect.top - listRect.top - list.clientHeight / 3;
     list.scrollTop = Math.max(0, list.scrollTop + offset);
-  }, [selectedRungId, project.rungs.length]);
+  }, [selectedRungId, rungs.length]);
 
   return (
     <div className="lm-rung-list" ref={listRef}>
-      {project.rungs.map((rung, index) => (
+      {rungs.map((rung, index) => (
         <RungRow
           key={rung.id}
           rung={rung}

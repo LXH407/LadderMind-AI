@@ -35,6 +35,7 @@ export function InstructionTable({ lines, fileBase, onJumpToRung }: InstructionT
   const localize = useLocalizeAddressText();
   const [query, setQuery] = useState('');
   const [area, setArea] = useState<AreaCode | 'all'>('all');
+  const [pou, setPou] = useState<string>('all');
 
   const areas = useMemo(() => {
     const present = new Set<AreaCode>();
@@ -44,9 +45,18 @@ export function InstructionTable({ lines, fileBase, onJumpToRung }: InstructionT
     return AREA_ORDER.filter((item) => present.has(item));
   }, [lines]);
 
+  const pouNames = useMemo(() => {
+    const names = new Set<string>();
+    lines.forEach((line) => {
+      if (line.pouName) names.add(line.pouName);
+    });
+    return [...names];
+  }, [lines]);
+
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     return lines.filter((line) => {
+      if (pou !== 'all' && line.pouName !== pou) return false;
       if (area !== 'all' && line.access?.area !== area) return false;
       if (!keyword) return true;
       return (
@@ -55,14 +65,14 @@ export function InstructionTable({ lines, fileBase, onJumpToRung }: InstructionT
         line.operands.toLowerCase().includes(keyword)
       );
     });
-  }, [lines, query, area]);
+  }, [lines, query, area, pou]);
 
   const exportCsv = () => {
-    const header = ['指令地址', '操作码', '操作数', '注释（含区可见性）', '来源梯级'];
+    const header = ['指令地址', 'POU', '操作码', '操作数', '注释（含区可见性）', '来源梯级'];
     const rows = filtered.map((line) => {
       const access = renderAccess(line.access);
       const comment = localize(access ? `${line.comment}｜${access}` : line.comment);
-      return [line.address, line.mnemonic, localize(line.operands), comment, rungLabelOf(line)];
+      return [line.address, line.pouName ?? '', line.mnemonic, localize(line.operands), comment, rungLabelOf(line)];
     });
     const csv = [header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n');
     downloadText(`${fileBase}-listing.csv`, `\ufeff${csv}`, 'text/csv;charset=utf-8');
@@ -98,6 +108,23 @@ export function InstructionTable({ lines, fileBase, onJumpToRung }: InstructionT
             </button>
           ))}
         </div>
+        <label className="lm-eng__field">
+          <span className="lm-eng__field-label">POU</span>
+          <select
+            className="lm-eng__select"
+            value={pou}
+            aria-label="按 POU 过滤指令"
+            onChange={(event) => setPou(event.target.value)}
+            data-field="listing-pou"
+          >
+            <option value="all">全部 POU</option>
+            {pouNames.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
         <span className="lm-eng__count">
           显示 {filtered.length} / {lines.length} 行
         </span>
@@ -111,6 +138,7 @@ export function InstructionTable({ lines, fileBase, onJumpToRung }: InstructionT
           <thead>
             <tr>
               <th scope="col">指令地址</th>
+              <th scope="col">POU</th>
               <th scope="col">操作码</th>
               <th scope="col">操作数</th>
               <th scope="col">注释（区可见性）</th>
@@ -120,7 +148,7 @@ export function InstructionTable({ lines, fileBase, onJumpToRung }: InstructionT
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={5} className="lm-eng__empty">
+                <td colSpan={6} className="lm-eng__empty">
                   没有匹配的指令，试试清空搜索或切换区筛选
                 </td>
               </tr>
@@ -152,6 +180,9 @@ export function InstructionTable({ lines, fileBase, onJumpToRung }: InstructionT
                     }}
                   >
                     <td className="lm-eng__mono">{line.address}</td>
+                    <td className="lm-eng__mono" data-pou-cell={line.pouName ?? ''}>
+                      {line.pouName ?? '—'}
+                    </td>
                     <td className="lm-eng__mono lm-eng__mnemonic">{line.mnemonic}</td>
                     <td className="lm-eng__mono">{localize(line.operands) || '—'}</td>
                     <td className="lm-eng__comment">{comment || '—'}</td>

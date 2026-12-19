@@ -1,8 +1,23 @@
-import type { LadderElement, LadderProject, Rung, Variable } from '../types';
+import type {
+  CallSpec,
+  CompareSpec,
+  CounterSpec,
+  LadderElement,
+  LadderProject,
+  LocalVariable,
+  LocalVarSection,
+  MathSpec,
+  PidSpec,
+  Pou,
+  PouKind,
+  Rung,
+  Variable,
+} from '../types';
 import { PROJECT_SCHEMA_VERSION } from '../types/project';
 import { normalizeAddress, parseArea } from './address';
 import { createId } from './id';
 import { nowIso } from './time';
+import { MAIN_POU_ID, MAIN_POU_NAME } from '../project/pous';
 
 export interface ValidationResult {
   ok: boolean;
@@ -10,43 +25,138 @@ export interface ValidationResult {
   error?: string;
 }
 
+const ELEMENT_KINDS = new Set([
+  'NO',
+  'NC',
+  'COIL',
+  'SET',
+  'RESET',
+  'TON',
+  'TOF',
+  'TP',
+  'TONR',
+  'CTU',
+  'CTD',
+  'CTUD',
+  'CMP',
+  'MATH',
+  'PID',
+  'CALL',
+  'INTERLOCK',
+]);
+
+const LOCAL_SECTIONS: LocalVarSection[] = ['VAR_INPUT', 'VAR_OUTPUT', 'VAR_IN_OUT', 'VAR', 'VAR_TEMP'];
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function str(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function num(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function normalizeAddressText(raw: unknown): string {
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!text) return '';
+  const check = normalizeAddress(text);
+  return check.ok ? check.normalized : text.toUpperCase();
+}
+
+function normalizeCompare(raw: unknown): CompareSpec | undefined {
+  if (!isRecord(raw)) return undefined;
+  const op = str(raw.op, '>=');
+  return {
+    op: (['==', '<>', '>', '>=', '<', '<='].includes(op) ? op : '>=') as CompareSpec['op'],
+    left: normalizeAddressText(raw.left) || str(raw.left),
+    right: normalizeAddressText(raw.right) || str(raw.right),
+  };
+}
+
+function normalizeCounter(raw: unknown): CounterSpec | undefined {
+  if (!isRecord(raw)) return undefined;
+  const preset = typeof raw.preset === 'number' ? raw.preset : (normalizeAddressText(raw.preset) || 0);
+  return { preset, reset: normalizeAddressText(raw.reset) || '' };
+}
+
+function normalizeMath(raw: unknown): MathSpec | undefined {
+  if (!isRecord(raw)) return undefined;
+  return {
+    op: str(raw.op, 'MOV') as MathSpec['op'],
+    dst: normalizeAddressText(raw.dst) || str(raw.dst),
+    a: normalizeAddressText(raw.a) || str(raw.a),
+    b: normalizeAddressText(raw.b) || str(raw.b),
+  };
+}
+
+function normalizePid(raw: unknown): PidSpec | undefined {
+  if (!isRecord(raw)) return undefined;
+  return {
+    kp: num(raw.kp) ?? 1,
+    ki: num(raw.ki) ?? 0,
+    kd: num(raw.kd) ?? 0,
+    sampleMs: num(raw.sampleMs) ?? 200,
+    outMin: num(raw.outMin) ?? 0,
+    outMax: num(raw.outMax) ?? 100,
+    pv: normalizeAddressText(raw.pv) || 'IW0',
+    sp: normalizeAddressText(raw.sp) || 'MW0',
+    mv: normalizeAddressText(raw.mv) || 'QW0',
+    autoInput: normalizeAddressText(raw.autoInput) || '',
+    manual: str(raw.manual, '0'),
+  };
+}
+
+function normalizeStringMap(raw: unknown): Record<string, string> {
+  if (!isRecord(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === 'string') out[key] = value;
+  }
+  return out;
+}
+
+function normalizeCall(raw: unknown): CallSpec | undefined {
+  if (!isRecord(raw)) return undefined;
+  return {
+    instance: str(raw.instance).trim(),
+    fbType: str(raw.fbType).trim(),
+    inputs: normalizeStringMap(raw.inputs),
+    outputs: normalizeStringMap(raw.outputs),
+  };
 }
 
 function normalizeElement(raw: unknown, rungId: string, index: number): LadderElement | null {
   if (!isRecord(raw)) return null;
   const kind = raw.kind;
-  if (
-    kind !== 'NO' &&
-    kind !== 'NC' &&
-    kind !== 'COIL' &&
-    kind !== 'SET' &&
-    kind !== 'RESET' &&
-    kind !== 'TON' &&
-    kind !== 'INTERLOCK'
-  ) {
-    return null;
-  }
-  const rawAddress = typeof raw.address === 'string' ? raw.address.trim() : '';
-  const addressCheck = normalizeAddress(rawAddress);
-  const address = addressCheck.ok ? addressCheck.normalized : rawAddress.toUpperCase();
-  if (kind !== 'INTERLOCK' && !address) return null;
+  if (typeof kind !== 'string' || !ELEMENT_KINDS.has(kind)) return null;
+  const address = normalizeAddressText(raw.address);
+  const needsAddress = kind === 'NO' || kind === 'NC' || kind === 'COIL' || kind === 'SET' || kind === 'RESET';
+  const isInstanceElement =
+    kind === 'TON' || kind === 'TOF' || kind === 'TP' || kind === 'TONR' || kind === 'CTU' || kind === 'CTD' || kind === 'CTUD' || kind === 'PID';
+  if (needsAddress && !address) return null;
+  // 定时器 / 计数器 / PID 的地址可以是局部符号（FB 体内的实例），不能强制要求是合法 I/Q/M 地址
+  if (isInstanceElement && !address) return null;
   const interlock = isRecord(raw.interlock)
     ? {
-        targetAddress:
-          typeof raw.interlock.targetAddress === 'string'
-            ? normalizeAddress(raw.interlock.targetAddress).normalized || raw.interlock.targetAddress
-            : '',
-        note: typeof raw.interlock.note === 'string' ? raw.interlock.note : '',
+        targetAddress: normalizeAddressText(raw.interlock.targetAddress),
+        note: str(raw.interlock.note),
       }
     : undefined;
   return {
-    id: typeof raw.id === 'string' && raw.id ? raw.id : `${rungId}-e${index + 1}`,
-    kind,
+    id: str(raw.id) || `${rungId}-e${index + 1}`,
+    kind: kind as LadderElement['kind'],
     address,
     label: typeof raw.label === 'string' ? raw.label : undefined,
-    presetMs: typeof raw.presetMs === 'number' ? raw.presetMs : undefined,
+    presetMs: num(raw.presetMs),
+    resetInput: normalizeAddressText(raw.resetInput) || undefined,
+    counter: normalizeCounter(raw.counter),
+    compare: normalizeCompare(raw.compare),
+    math: normalizeMath(raw.math),
+    pid: normalizePid(raw.pid),
+    call: normalizeCall(raw.call),
     group: typeof raw.group === 'string' ? raw.group : undefined,
     parallelGroup: typeof raw.parallelGroup === 'string' ? raw.parallelGroup : undefined,
     parallelBranch: typeof raw.parallelBranch === 'number' ? raw.parallelBranch : undefined,
@@ -77,7 +187,7 @@ function normalizeVariable(raw: unknown): Variable | null {
   const address = check.normalized;
   const area = parseArea(address);
   if (!area) return null;
-  const type = raw.type === 'TIMER' || raw.type === 'WORD' ? raw.type : 'BOOL';
+  const type = raw.type === 'TIMER' || raw.type === 'WORD' || raw.type === 'COUNTER' || raw.type === 'PID' ? raw.type : 'BOOL';
   const value = typeof raw.value === 'number' || typeof raw.value === 'boolean' ? raw.value : type === 'BOOL' ? false : 0;
   const origin =
     raw.origin === 'template' ||
@@ -108,9 +218,49 @@ function normalizeVariable(raw: unknown): Variable | null {
   };
 }
 
+function normalizeLocalVariable(raw: unknown, index: number): LocalVariable | null {
+  if (!isRecord(raw)) return null;
+  const name = str(raw.name).trim();
+  if (!name) return null;
+  const section = LOCAL_SECTIONS.includes(raw.section as LocalVarSection) ? (raw.section as LocalVarSection) : 'VAR';
+  return {
+    id: str(raw.id) || `var-${index + 1}`,
+    name,
+    section,
+    type: str(raw.type, 'BOOL').toUpperCase(),
+    initial: typeof raw.initial === 'number' || typeof raw.initial === 'boolean' ? raw.initial : undefined,
+    comment: typeof raw.comment === 'string' ? raw.comment : undefined,
+  };
+}
+
+function normalizePou(raw: unknown, index: number): Pou | null {
+  if (!isRecord(raw)) return null;
+  const kind: PouKind =
+    raw.kind === 'FUNCTION_BLOCK' || raw.kind === 'FUNCTION' || raw.kind === 'PROGRAM' ? raw.kind : 'PROGRAM';
+  const name = str(raw.name).trim() || (index === 0 ? MAIN_POU_NAME : `POU_${index + 1}`);
+  const variables = Array.isArray(raw.variables)
+    ? raw.variables.map((variable, varIndex) => normalizeLocalVariable(variable, varIndex)).filter((v): v is LocalVariable => v !== null)
+    : [];
+  const rungs = Array.isArray(raw.rungs)
+    ? raw.rungs.map((rung, rungIndex) => normalizeRung(rung, rungIndex)).filter((rung): rung is Rung => rung !== null)
+    : [];
+  return {
+    id: str(raw.id) || (index === 0 ? MAIN_POU_ID : createId('pou')),
+    name,
+    kind: index === 0 ? 'PROGRAM' : kind,
+    returnType: str(raw.returnType) ? (str(raw.returnType).toUpperCase() as Pou['returnType']) : undefined,
+    variables,
+    rungs,
+    comment: typeof raw.comment === 'string' ? raw.comment : undefined,
+  };
+}
+
 /**
  * 导入 JSON 的结构校验（手写，不引 zod）。
  * 校验失败返回可读错误，调用方给 Toast 提示，不允许崩溃。
+ *
+ * v3：`pous` 缺失时按「单个 PROGRAM MAIN」补齐（旧文件 / 旧 localStorage 自动迁移），
+ * 并且 `project.rungs` 始终是 MAIN 的梯级镜像。
  */
 export function validateProject(raw: unknown): ValidationResult {
   if (!isRecord(raw)) {
@@ -132,6 +282,17 @@ export function validateProject(raw: unknown): ValidationResult {
     return { ok: false, error: '项目中没有任何有效变量' };
   }
 
+  const pous: Pou[] = Array.isArray(raw.pous)
+    ? raw.pous.map((pou, index) => normalizePou(pou, index)).filter((pou): pou is Pou => pou !== null)
+    : [];
+  if (pous.length === 0) {
+    pous.push({ id: MAIN_POU_ID, name: MAIN_POU_NAME, kind: 'PROGRAM', variables: [], rungs });
+  } else {
+    pous[0] = { ...pous[0], kind: 'PROGRAM', rungs };
+    // 第一个 POU 必须是 MAIN：旧文件里可能叫别的名字
+    if (!pous[0].name) pous[0] = { ...pous[0], name: MAIN_POU_NAME };
+  }
+
   const now = nowIso();
   const project: LadderProject = {
     schemaVersion: typeof raw.schemaVersion === 'number' ? raw.schemaVersion : PROJECT_SCHEMA_VERSION,
@@ -140,9 +301,10 @@ export function validateProject(raw: unknown): ValidationResult {
     description: typeof raw.description === 'string' ? raw.description : '',
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : now,
     updatedAt: now,
-    rungs,
+    rungs: pous[0].rungs,
     variables,
     meta: isRecord(raw.meta) ? (raw.meta as LadderProject['meta']) : {},
+    pous,
   };
 
   return { ok: true, project };

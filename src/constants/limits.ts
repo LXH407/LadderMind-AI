@@ -17,4 +17,13 @@ export const LIMITS = {
   maxPresetMs: 3600000,
   /** 计数器预设值范围（DINT 语义，v1 限 16 位有符号上限） */
   maxCounterPreset: 32767,
+  /** POU 数量上限（含 MAIN） */
+  maxPous: 32,
+  /** 单 POU 局部变量上限 */
+  maxLocalVariables: 64,
+  /** 调用深度上限（编译期静态检查 + 运行期调用栈保护同一口径） */
+  maxCallDepth: 16,
 } as const;
+
+/** 调用深度上限（编译期与 VM 共用，避免两套数字漂移） */
+export const MAX_CALL_DEPTH = LIMITS.maxCallDepth;

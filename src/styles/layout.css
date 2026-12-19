@@ -431,6 +431,24 @@
   color: var(--color-text-subtle);
 }
 
+/* 当前 POU 快捷入口（移动端 44px 命中区） */
+.lm-topbar__pou-chip {
+  flex: none;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--color-surface);
+  color: var(--color-primary);
+  font-family: var(--font-mono);
+  font-size: var(--font-12);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 45vw;
+}
+
 @media (max-width: 1140px) and (min-width: 900px) {
   /* 900–1140 紧凑桌面：主题按钮是预留入口，优先让位给地址约定开关 */
   .lm-topbar__right button[aria-label='切换主题'] {

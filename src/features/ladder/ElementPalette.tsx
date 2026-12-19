@@ -32,6 +32,7 @@ const BLOCK_ENTRIES: PaletteEntry[] = [
   { kind: 'CTD', label: ELEMENT_KIND_LABELS.CTD, glyph: ELEMENT_GLYPHS.CTD, hint: '减计数器：计数输入每个上升沿 CV-1，CV 到 0 后 Q 置位' },
   { kind: 'CTUD', label: ELEMENT_KIND_LABELS.CTUD, glyph: ELEMENT_GLYPHS.CTUD, hint: '加减计数器：同时具备加 / 减计数与复位（v2 梯形图只接一个计数输入）' },
   { kind: 'PID', label: ELEMENT_KIND_LABELS.PID, glyph: ELEMENT_GLYPHS.PID, hint: 'PID 功能块：PV/SP 为字地址，MV 写 QW / MW；支持手动/自动与输出限幅' },
+  { kind: 'CALL', label: ELEMENT_KIND_LABELS.CALL, glyph: ELEMENT_GLYPHS.CALL, hint: '功能块调用：实例名 : FB 类型 + 引脚绑定（内建 TON/CTU/PID 与自定义 FB 同一语义）' },
 ];
 
 /** 运算块（每项插入 MATH 并预选运算符） */
@@ -83,17 +84,17 @@ export function ElementPalette({ disabled, onInsert }: ElementPaletteProps) {
 
   return (
     <div className="lm-palette" role="group" aria-label="插入元件">
-      <div className="lm-palette__group" role="group" aria-label="触点与线圈">
-        <span className="lm-palette__group-title">触点 / 线圈</span>
-        <div className="lm-palette__grid">{CONTACT_ENTRIES.map(renderEntry)}</div>
+      {/* 单行横向滚动：面板高度有限（桌面 429px），三组竖排会把梯级列表挤出可视区 */}
+      <div className="lm-palette__row" role="group" aria-label="触点与线圈">
+        {CONTACT_ENTRIES.map(renderEntry)}
       </div>
-      <div className="lm-palette__group" role="group" aria-label="定时器与功能块">
-        <span className="lm-palette__group-title">定时器 / 功能块</span>
-        <div className="lm-palette__grid">{BLOCK_ENTRIES.map(renderEntry)}</div>
+      <span className="lm-palette__divider" aria-hidden="true" />
+      <div className="lm-palette__row" role="group" aria-label="定时器与功能块">
+        {BLOCK_ENTRIES.map(renderEntry)}
       </div>
-      <div className="lm-palette__group" role="group" aria-label="运算与移位">
-        <span className="lm-palette__group-title">运算 / 移位</span>
-        <div className="lm-palette__grid">{MATH_ENTRIES.map(renderEntry)}</div>
+      <span className="lm-palette__divider" aria-hidden="true" />
+      <div className="lm-palette__row" role="group" aria-label="运算与移位">
+        {MATH_ENTRIES.map(renderEntry)}
       </div>
     </div>
   );

@@ -86,9 +86,10 @@ export function VariableTablePanel() {
     <Panel
       className="lm-panel--vars"
       title="变量表"
-      hint={`${project.variables.length} 个变量`}
+      hint={`全局 VAR_GLOBAL · ${project.variables.length} 个变量 · 局部变量在 POU 编辑器的「局部变量」页签`}
       actions={
         <>
+          <Badge tone="primary">全局 VAR_GLOBAL</Badge>
           <Badge tone="neutral">值来源 / 远程状态</Badge>
           <Badge tone="primary">扫描实时联动</Badge>
         </>

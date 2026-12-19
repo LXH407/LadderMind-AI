@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
 import type {
+  CallSpec,
   CompareOperator,
   ElementKind,
   LadderElement,
+  LocalVariable,
   MathOperator,
   PidSpec,
+  Pou,
   Rung,
 } from '../../types';
 import {
@@ -31,6 +34,8 @@ import {
 } from '../../utils/address';
 import { formatValue } from '../../utils/format';
 import { formatDuration } from '../../utils/time';
+import { BUILTIN_FB_NAMES, builtinFbType, defaultPinBindings } from '../../fblib';
+import { findPouByRungId, getPous } from '../../project/pous';
 
 const KINDS: ElementKind[] = [
   'NO',
@@ -48,6 +53,7 @@ const KINDS: ElementKind[] = [
   'CMP',
   'MATH',
   'PID',
+  'CALL',
   'INTERLOCK',
 ];
 
@@ -67,6 +73,26 @@ const DEFAULT_PID: PidSpec = {
   autoInput: '',
   manual: '0',
 };
+
+interface InspectorPin {
+  name: string;
+  direction: 'IN' | 'OUT';
+  type: string;
+}
+
+/** FB 类型 → 引脚表（内建类型来自 fblib，用户 FB 用 VAR_INPUT / VAR_OUTPUT） */
+function pinsOfType(fbType: string, pous: Pou[]): InspectorPin[] {
+  const builtin = builtinFbType(fbType);
+  if (builtin) return builtin.pins.map((pin) => ({ name: pin.name, direction: pin.direction, type: pin.type }));
+  const userFb = pous.find((pou) => pou.kind === 'FUNCTION_BLOCK' && pou.name.toUpperCase() === fbType.toUpperCase());
+  if (!userFb) return [];
+  const pins: InspectorPin[] = [];
+  for (const variable of userFb.variables) {
+    if (variable.section === 'VAR_INPUT') pins.push({ name: variable.name, direction: 'IN', type: variable.type.toUpperCase() });
+    else if (variable.section === 'VAR_OUTPUT') pins.push({ name: variable.name, direction: 'OUT', type: variable.type.toUpperCase() });
+  }
+  return pins;
+}
 
 interface ElementInspectorProps {
   rung: Rung;
@@ -104,6 +130,19 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
   const [mathA, setMathA] = useState(element.math?.a ?? 'MW0');
   const [mathB, setMathB] = useState(element.math?.b ?? '1');
   const [pidDraft, setPidDraft] = useState<Record<string, string>>({});
+
+  const pous = getPous(project);
+  const pou = findPouByRungId(project, rung.id) ?? pous[0];
+  const localVariables: LocalVariable[] = pou.variables;
+  const localNameSet = new Set(localVariables.map((variable) => variable.name.toUpperCase()));
+  const isCall = element.kind === 'CALL';
+  const callSpec: CallSpec = element.call ?? { instance: '', fbType: 'TON', inputs: {}, outputs: {} };
+  const callPins = pinsOfType(callSpec.fbType, pous);
+  const instanceOptions = localVariables.filter((variable) => variable.section !== 'VAR_TEMP');
+  const fbTypeOptions = [
+    ...BUILTIN_FB_NAMES,
+    ...pous.filter((item) => item.kind === 'FUNCTION_BLOCK').map((item) => item.name),
+  ];
 
   const pidValue = (element.pid ?? DEFAULT_PID) as PidSpec;
   const pidField = (key: keyof PidSpec): string => pidDraft[key] ?? String(pidValue[key] ?? '');
@@ -150,7 +189,14 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
   const isCompare = element.kind === 'CMP';
   const isMath = element.kind === 'MATH';
   const isPid = element.kind === 'PID';
-  const check = validateElementAddress(element.kind, address, convention);
+  const rawCheck = validateElementAddress(element.kind, address, convention);
+  const addressSymbol = Boolean(address.trim()) && localNameSet.has(address.trim().toUpperCase());
+  const declaredSymbol = addressSymbol
+    ? localVariables.find((variable) => variable.name.toUpperCase() === address.trim().toUpperCase())
+    : undefined;
+  const check = addressSymbol
+    ? { ok: true, normalized: declaredSymbol?.name ?? address.trim(), display: declaredSymbol?.name ?? address.trim(), error: undefined }
+    : rawCheck;
   const variable = project.variables.find((item) => item.address === element.address.toUpperCase());
   const elementIndex = rung.elements.findIndex((item) => item.id === element.id);
   const isContact = element.kind === 'NO' || element.kind === 'NC' || element.kind === 'CMP';
@@ -162,6 +208,20 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
 
   const dispatchUpdate = (patch: Partial<LadderElement>) =>
     projectStore.dispatch({ type: 'element/update', rungId: rung.id, elementId: element.id, patch });
+
+  const commitCall = (patch: Partial<CallSpec>) => dispatchUpdate({ call: { ...callSpec, ...patch } });
+
+  const commitCallPin = (pin: InspectorPin, value: string) => {
+    const next = pin.direction === 'IN'
+      ? { ...callSpec.inputs, [pin.name]: value }
+      : { ...callSpec.outputs, [pin.name]: value };
+    commitCall(pin.direction === 'IN' ? { inputs: next } : { outputs: next });
+  };
+
+  const changeFbType = (fbType: string) => {
+    const bindings = defaultPinBindings(fbType);
+    commitCall({ fbType, inputs: bindings.inputs, outputs: bindings.outputs });
+  };
 
   const commitAddress = () => {
     if (!check.ok) return;
@@ -338,7 +398,9 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
         ? `${mathDst} := ${mathA}${isUnaryMathOperator(mathOp) ? '' : ` ${mathOp} ${mathB}`}`
         : isPid
           ? `${element.address} · PV ${pidValue.pv} / SP ${pidValue.sp} / MV ${pidValue.mv}`
-          : format(element.address);
+          : isCall
+            ? `${callSpec.instance || '（未声明实例）'} : ${callSpec.fbType}`
+            : format(element.address);
 
   return (
     <section className="lm-inspector" aria-label="元件属性">
@@ -570,6 +632,79 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
                 {mathBCheck.ok ? null : <span className="lm-field__error">{mathBCheck.error}</span>}
               </label>
             )}
+          </>
+        ) : isCall ? (
+          <>
+            <label className="lm-field">
+              <span className="lm-field__label">实例（{pou.name} 的局部变量）</span>
+              <input
+                className={`lm-field__control lm-field__control--mono${
+                  callSpec.instance && localNameSet.has(callSpec.instance.toUpperCase()) ? '' : ' is-invalid'
+                }`}
+                value={callSpec.instance}
+                disabled={locked}
+                list="lm-call-instances"
+                placeholder="MyTimer"
+                data-field="call-instance"
+                onChange={(event) => commitCall({ instance: event.target.value })}
+                onBlur={() => {
+                  const found = declaredSymbol
+                    ? undefined
+                    : localVariables.find((variable) => variable.name.toUpperCase() === callSpec.instance.trim().toUpperCase());
+                  if (found) commitCall({ instance: found.name });
+                }}
+              />
+              <datalist id="lm-call-instances">
+                {instanceOptions.map((variable) => (
+                  <option key={variable.id} value={variable.name}>
+                    {variable.name} : {variable.type}
+                  </option>
+                ))}
+              </datalist>
+              {callSpec.instance && localNameSet.has(callSpec.instance.toUpperCase()) ? (
+                <span className="lm-field__hint">
+                  实例路径 {pou.name}.{callSpec.instance} · 状态保存在实例区，跨扫描保持
+                </span>
+              ) : (
+                <span className="lm-field__error">
+                  需先在「局部变量」页签声明「{callSpec.instance || '实例名'} : {callSpec.fbType}」，否则编译报 E6009
+                </span>
+              )}
+            </label>
+            <label className="lm-field">
+              <span className="lm-field__label">功能块类型</span>
+              <select
+                className="lm-field__control"
+                value={callSpec.fbType}
+                disabled={locked}
+                data-field="call-fbtype"
+                onChange={(event) => changeFbType(event.target.value)}
+              >
+                {fbTypeOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+              <span className="lm-field__hint">内建 FB 与自定义 FB 使用同一套实例化 / 调用语义</span>
+            </label>
+            {callPins.map((pin) => {
+              const value = (pin.direction === 'IN' ? callSpec.inputs[pin.name] : callSpec.outputs[pin.name]) ?? '';
+              return (
+                <label className="lm-field" key={`${pin.direction}-${pin.name}`} data-field={`call-pin-${pin.name}`}>
+                  <span className="lm-field__label">
+                    {pin.name}（{pin.direction === 'IN' ? '输入' : '输出'} · {pin.type}）
+                  </span>
+                  <input
+                    className="lm-field__control lm-field__control--mono"
+                    value={value}
+                    disabled={locked}
+                    placeholder={pin.type === 'BOOL' ? '留空 = 母线' : pin.type === 'TIME' ? '1000' : 'MW0'}
+                    onChange={(event) => commitCallPin(pin, event.target.value)}
+                  />
+                </label>
+              );
+            })}
           </>
         ) : (
           <label className="lm-field">

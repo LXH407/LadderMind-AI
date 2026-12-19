@@ -8,21 +8,36 @@
  * - **I 区**：扫描头锁存。整次扫描只读同一个输入映像，任何写入被忽略（编译期已报 E3010）；
  * - **Q 区**：读上一扫描末提交的映像（`qRead`），写本扫描映像（`qWrite`），扫描末整体提交；
  * - **M 区**：单映像。前一条指令写、后一条指令立刻读到新值（不再双缓冲）；
- * - **T/C**：按实例槽（`MemSymbol.slot`）寻址，不按地址串查表；跨扫描状态经 `SimState.timers`
+ * - **T/C/PID**：按实例槽（`MemSymbol.slot`）寻址；跨扫描状态经 `SimState.timers`
  *   快照传递，每个 T 地址只允许绑定一个 TON（编译期 E2007），因此槽位之间不会互相覆盖。
  *
- * 性能取向：指令与操作数在 `prepareProgram()` 里预解析（标签目标表、实例槽地址表），
- * 扫描期只做数值读写，不解析地址字符串、不分配 IR 对象。
+ * v3 多 POU / 功能块（§6）：
+ * - **实例区字段**（`fields: Float64Array`）：所有 PROGRAM 的静态变量与全部 FB 实例的数据，
+ *   字段下标相对调用帧基址（`frame.instanceBase`）寻址，同一份 FB 体被多个实例共享；
+ *   跨扫描状态经 `SimState.fbFields` 快照传递；
+ * - **调用帧**（`Frame`）：每次 CALL 新建，`temps` 数组（块临时值 + VAR_TEMP）**全零**，
+ *   因此 VAR_TEMP 每次调用重新初始化；PROGRAM 每扫描也新建帧；
+ * - **调用栈**：`CALL` 递归进入被调 POU，`RET` 返回；深度超过 `MAX_CALL_DEPTH` 报 R2001 并跳过该次调用；
+ * - **内建 FB**（TON/TOF/TP/TONR/CTU/CTD/CTUD/PID）与用户 FB 走同一条 CALL 通道，
+ *   状态字段按实例基址存放在实例区，不再依赖 T/C 地址。
  */
-import { LIMITS } from '../constants/limits';
+import { LIMITS, MAX_CALL_DEPTH } from '../constants/limits';
 import type { SimCounterRuntime, SimPidRuntime, SimTimerRuntime, WordImages } from '../types';
-import type { CompileResult, IRModule, Instr, InstanceSlot, Operand, PidInstanceConfig } from '../ir/types';
+import type {
+  CompileResult,
+  Instr,
+  InstanceSlot,
+  IRPou,
+  Operand,
+  PidInstanceConfig,
+} from '../ir/types';
 import { OP } from '../ir/opcodes';
 import { INPUT_COUNT, OUTPUT_COUNT, INTERNAL_COUNT } from './memory';
 import { stepTimer, type TimerKind, type TimerMemory } from './timers';
 import { clampPreset, createCounter, stepCtd, stepCtu, stepCtud, type CounterMemory } from './counters';
 import { createPidMemory, stepPid, type PidMemory } from './pid';
 import { clampInteger, convertValue, modValue, shiftWord, type NumericTypeId } from './wordMath';
+import { builtinFbType } from '../fblib';
 
 /** R / S 为 IR 层保留区：P1 不发射任何访问指令，这里只保留等长存储以避免越界 */
 const RESERVED_R_BITS = 128;
@@ -31,6 +46,7 @@ const RESERVED_S_BITS = 32;
 /** 预解析后的 IR 块：标签 id → 块内指令下标 */
 interface PreparedBlock {
   rungId?: string;
+  rungOrder?: number;
   instrs: Instr[];
   /** 下标 = 标签 id，值 = 块内指令下标（越界表示块末） */
   labelTargets: Int32Array;
@@ -38,16 +54,54 @@ interface PreparedBlock {
   result: Operand | null;
 }
 
+/** FB 调用引脚（fieldIndex 为相对实例基址的字段下标） */
+export interface PreparedPin {
+  name: string;
+  direction: 'IN' | 'OUT';
+  fieldIndex: number;
+  type: string;
+}
+
 interface PreparedPou {
+  index: number;
+  pouId: string;
+  name: string;
+  kind: IRPou['kind'];
   blocks: PreparedBlock[];
   tempSlots: number;
+  frameSize: number;
+  instanceBase: number;
+  pins: PreparedPin[];
+}
+
+/** 调用目标：内建 FB 或用户 FUNCTION_BLOCK */
+interface CallTarget {
+  kind: 'builtin' | 'pou';
+  name: string;
+  pouIndex?: number;
+  pins: PreparedPin[];
+  /** 引脚名（大写）→ 在 CALL.extra 里的顺序下标 */
+  pinOrder: Record<string, number>;
+  fieldCount: number;
+  /** 内建 FB 类型名（大写） */
+  builtin?: string;
 }
 
 /** 一次编译产物对应的可执行程序（同一 project 版本只构建一次） */
 export interface VmProgram {
   fingerprint: string;
-  module: IRModule;
-  pou: PreparedPou;
+  module: IRModuleLike;
+  pous: PreparedPou[];
+  /** PROGRAM 类型的 POU 下标（按项目顺序执行） */
+  programs: number[];
+  /** POU id → 下标 */
+  pouById: Map<string, number>;
+  /** FB 类型名（大写）→ 调用目标 */
+  targets: Map<string, CallTarget>;
+  /** 实例区字段总数 */
+  fieldCount: number;
+  /** 字段初值（首次扫描前写入） */
+  fieldInitial: Float64Array;
   /** 槽位 → T / C / PID 地址（如 T0 / PID0），用于跨扫描快照存取 */
   slotAddress: string[];
   /** 槽位 → 该定时器 / 计数器的预设值（首次执行前的默认值） */
@@ -58,6 +112,13 @@ export interface VmProgram {
   /** 槽位 → PID 整定参数（PID 区） */
   slotPid: Array<PidInstanceConfig | undefined>;
   instrCount: number;
+}
+
+/** 只取 VM 需要的最小模块形状（避免把整个 IRModule 拖进运行时） */
+interface IRModuleLike {
+  fingerprint: string;
+  pous: IRPou[];
+  memMap: { instances: InstanceSlot[]; sections: Array<{ area: string; byteLength: number }> };
 }
 
 export interface VmScanInput {
@@ -75,14 +136,31 @@ export interface VmScanInput {
   prevPids?: SimPidRuntime[];
   /** 上一扫描末的字区映像（MW / IW / QW） */
   prevWords?: WordImages;
+  /** 上一扫描末的实例区字段快照（v3） */
+  prevFbFields?: number[];
   /** 逻辑步长（ms） */
   stepMs: number;
+  /** 是否记录调用轨迹（单步调试用；默认关闭以保证性能） */
+  trace?: boolean;
 }
 
-/** VM 运行期诊断（除零 / 溢出 / 预设越界），不中断扫描 */
+/** VM 运行期诊断（除零 / 溢出 / 预设越界 / 调用深度），不中断扫描 */
 export interface VmRuntimeDiagnostic {
   code: string;
   message: string;
+}
+
+/** 扫描内调用轨迹条目（单步调试展示「当前 POU / 梯级」） */
+export interface VmTraceEntry {
+  kind: 'rung' | 'call' | 'return';
+  pouId: string;
+  pouName: string;
+  rungId?: string;
+  rungOrder?: number;
+  elementId?: string;
+  /** 调用 / 返回的目标 FB 名称 */
+  target?: string;
+  depth: number;
 }
 
 export interface VmScanOutcome {
@@ -98,10 +176,19 @@ export interface VmScanOutcome {
   words: WordImages;
   rungStates: Record<string, boolean>;
   elementStates: Record<string, boolean>;
-  /** 运行期诊断码（R1001 除零 / R1002 整数溢出 / R1005 预设越界） */
+  /** 实例区字段快照（v3，跨扫描保持 FB 状态） */
+  fbFields: number[];
+  /** 运行期诊断码（R1001 除零 / R1002 整数溢出 / R1005 预设越界 / R2001 调用深度） */
   diagnostics: VmRuntimeDiagnostic[];
   /** 实际执行的指令条数（诊断用） */
   executed: number;
+  /** 调用轨迹（仅在输入 trace=true 时非空） */
+  trace: VmTraceEntry[];
+  /** 最后一个执行到的 POU / 梯级（单步高亮用） */
+  lastPouId?: string;
+  lastPouName?: string;
+  lastRungId?: string;
+  lastRungOrder?: number;
 }
 
 /**
@@ -111,7 +198,6 @@ export interface VmScanOutcome {
 export function prepareProgram(result: CompileResult): VmProgram | null {
   const module = result.ir;
   if (!module || module.pous.length === 0) return null;
-  const pou = module.pous[0];
 
   const maxSlots = module.memMap.instances.reduce((max, instance) => Math.max(max, instance.slot), -1) + 1;
   const slotAddress = new Array<string>(maxSlots).fill('');
@@ -128,40 +214,119 @@ export function prepareProgram(result: CompileResult): VmProgram | null {
   }
 
   let instrCount = 0;
-  const blocks: PreparedBlock[] = pou.blocks.map((block) => {
-    instrCount += block.instrs.length;
-    const maxLabel = block.labels.reduce((max, label) => Math.max(max, label.id), 0);
-    const labelTargets = new Int32Array(maxLabel + 1).fill(-1);
-    for (const label of block.labels) labelTargets[label.id] = label.index;
+  const pous: PreparedPou[] = module.pous.map((pou, index) => {
+    const blocks: PreparedBlock[] = pou.blocks.map((block) => {
+      instrCount += block.instrs.length;
+      const maxLabel = block.labels.reduce((max, label) => Math.max(max, label.id), 0);
+      const labelTargets = new Int32Array(maxLabel + 1).fill(-1);
+      for (const label of block.labels) labelTargets[label.id] = label.index;
+      return {
+        rungId: block.rungId,
+        rungOrder: block.rungOrder,
+        instrs: block.instrs,
+        labelTargets,
+        result: blockResultOperand(block.instrs),
+      };
+    });
+    const pins: PreparedPin[] = [];
+    for (const variable of pou.vars) {
+      if (variable.section !== 'VAR_INPUT' && variable.section !== 'VAR_OUTPUT') continue;
+      const fieldIndex = pou.localMap?.[variable.name.toUpperCase()];
+      if (typeof fieldIndex !== 'number') continue;
+      pins.push({
+        name: variable.name,
+        direction: variable.section === 'VAR_INPUT' ? 'IN' : 'OUT',
+        fieldIndex,
+        type: variable.type.kind === 'elementary' ? variable.type.id : 'INT',
+      });
+    }
     return {
-      rungId: block.rungId,
-      instrs: block.instrs,
-      labelTargets,
-      result: blockResultOperand(block.instrs),
+      index,
+      pouId: pou.pouId,
+      name: pou.name,
+      kind: pou.kind,
+      blocks,
+      tempSlots: Math.max(1, pou.tempSlots),
+      frameSize: Math.max(1, pou.frameSize),
+      instanceBase: pou.instanceBase,
+      pins,
     };
   });
+
+  const pouById = new Map<string, number>();
+  const programs: number[] = [];
+  const targets = new Map<string, CallTarget>();
+  for (const pou of pous) {
+    pouById.set(pou.pouId, pou.index);
+    if (pou.kind === 'PROGRAM') programs.push(pou.index);
+    if (pou.kind !== 'FUNCTION_BLOCK') continue;
+    const pinOrder: Record<string, number> = {};
+    pou.pins.forEach((pin, index) => {
+      if (!(pin.name.toUpperCase() in pinOrder)) pinOrder[pin.name.toUpperCase()] = index;
+    });
+    const fieldCount = (pou.instanceBase, Math.max(0, pou.frameSize));
+    void fieldCount;
+    targets.set(pou.name.toUpperCase(), {
+      kind: 'pou',
+      name: pou.name,
+      pouIndex: pou.index,
+      pins: pou.pins,
+      pinOrder,
+      fieldCount: 0,
+    });
+  }
+  // 内建 FB：引脚顺序与 fblib 一致（CALL.extra 按此顺序）
+  for (const name of ['TON', 'TOF', 'TP', 'TONR', 'CTU', 'CTD', 'CTUD', 'PID']) {
+    const def = builtinFbType(name);
+    if (!def) continue;
+    const pins: PreparedPin[] = def.pins.map((pin) => ({ name: pin.name, direction: pin.direction, fieldIndex: -1, type: pin.type }));
+    const pinOrder: Record<string, number> = {};
+    pins.forEach((pin, index) => {
+      pinOrder[pin.name.toUpperCase()] = index;
+    });
+    targets.set(name, { kind: 'builtin', name, pins, pinOrder, fieldCount: def.fieldCount, builtin: name });
+  }
 
   // 槽位预设值：实例初值（CTUD 的 PV）与定时器 / 计数器指令的常量操作数
   for (const instance of module.memMap.instances) {
     if (typeof instance.initial === 'number') slotPreset[instance.slot] = instance.initial;
   }
-  for (const block of blocks) {
-    for (const instr of block.instrs) {
-      if (!instr.dst || instr.dst.k !== 'slot') continue;
-      if (instr.op === OP.TON || instr.op === OP.TOF || instr.op === OP.TP || instr.op === OP.TONR) {
-        const preset = instr.b && instr.b.k === 'const' && typeof instr.b.value === 'number' ? instr.b.value : 0;
-        slotPreset[instr.dst.slot] = preset;
-      } else if (instr.op === OP.CTU || instr.op === OP.CTD) {
-        const preset = instr.c && instr.c.k === 'const' && typeof instr.c.value === 'number' ? instr.c.value : 0;
-        slotPreset[instr.dst.slot] = preset;
+  for (const pou of pous) {
+    for (const block of pou.blocks) {
+      for (const instr of block.instrs) {
+        if (!instr.dst || instr.dst.k !== 'slot') continue;
+        if (instr.op === OP.TON || instr.op === OP.TOF || instr.op === OP.TP || instr.op === OP.TONR) {
+          const preset = instr.b && instr.b.k === 'const' && typeof instr.b.value === 'number' ? instr.b.value : 0;
+          slotPreset[instr.dst.slot] = preset;
+        } else if (instr.op === OP.CTU || instr.op === OP.CTD) {
+          const preset = instr.c && instr.c.k === 'const' && typeof instr.c.value === 'number' ? instr.c.value : 0;
+          slotPreset[instr.dst.slot] = preset;
+        }
       }
+    }
+  }
+
+  // 实例区：字段总数与首次扫描初值
+  const fbSection = module.memMap.sections.find((section) => section.area === 'FB');
+  const fieldCount = fbSection ? Math.round(fbSection.byteLength / 16) : 0;
+  const fieldInitial = new Float64Array(fieldCount);
+  for (const pou of module.pous) {
+    if (pou.kind !== 'PROGRAM' || !pou.localInitials) continue;
+    for (const [key, value] of Object.entries(pou.localInitials)) {
+      const index = pou.instanceBase + Number(key);
+      if (index >= 0 && index < fieldCount) fieldInitial[index] = value;
     }
   }
 
   return {
     fingerprint: module.fingerprint,
     module,
-    pou: { blocks, tempSlots: Math.max(1, pou.tempSlots) },
+    pous,
+    programs,
+    pouById,
+    targets,
+    fieldCount,
+    fieldInitial,
     slotAddress,
     slotPreset,
     slotArea,
@@ -189,6 +354,9 @@ function blockResultOperand(instrs: Instr[]): Operand | null {
       (instr.op === OP.STORE_BIT ||
         instr.op === OP.SET_BIT ||
         instr.op === OP.RST_BIT ||
+        instr.op === OP.STORE_LOCAL ||
+        instr.op === OP.SET_LOCAL ||
+        instr.op === OP.RST_LOCAL ||
         instr.op === OP.TON ||
         instr.op === OP.TOF ||
         instr.op === OP.TP ||
@@ -219,8 +387,8 @@ function blockResultOperand(instrs: Instr[]): Operand | null {
     ) {
       return instr.c ?? instr.a ?? null;
     }
-    // PID 功能块不串接母线，但所在梯级执行到即视为有电（与旧引擎一致）
-    if (instr.op === OP.PID) {
+    // PID / FB 调用不串接母线，但所在梯级执行到即视为有电（与旧引擎一致）
+    if (instr.op === OP.PID || instr.op === OP.CALL) {
       return { k: 'const', type: { kind: 'elementary', id: 'BOOL' }, value: true };
     }
   }
@@ -241,6 +409,14 @@ interface VmImages {
   iw: Float64Array;
   qw: Float64Array;
   mw: Float64Array;
+}
+
+/** 调用帧：每次 CALL / 每个 PROGRAM 新建；VAR_TEMP 与块临时值都在 `temps` 里 */
+export interface VmFrame {
+  pouIndex: number;
+  /** 实例区字段基址（PROGRAM 为自身块基址，FB 为实例基址） */
+  instanceBase: number;
+  temps: Float64Array;
 }
 
 const WORD_SIZES = { IW: 8, QW: 8, MW: 32 } as const;
@@ -367,6 +543,12 @@ function readBit(images: VmImages, area: string, bit: number): number {
   }
 }
 
+/** 实例字段的定时器状态编码：bit0 done / bit1 lastInput / bit2 active / bit3 reset */
+const T_DONE = 1;
+const T_LAST = 2;
+const T_ACTIVE = 4;
+const T_RESET = 8;
+
 /** 执行一次扫描。纯函数：不读写模块级可变状态。 */
 export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
   const wordImages = wordsOf(input.prevWords);
@@ -391,18 +573,41 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
     pidsBucket[slot] = readPidSeed(program, slot, input.prevPids);
   }
 
-  const temps = new Float64Array(program.pou.tempSlots);
+  // 实例区：跨扫描保持；首次扫描写入初值
+  const fields = new Float64Array(program.fieldCount);
+  if (input.prevFbFields && input.prevFbFields.length === program.fieldCount) {
+    fields.set(input.prevFbFields);
+  } else if (program.fieldCount === 0 || !input.prevFbFields) {
+    if (program.fieldInitial.length === fields.length) fields.set(program.fieldInitial);
+  }
+
   const rungStates: Record<string, boolean> = {};
   const elementStates: Record<string, boolean> = {};
   const pidsRuntime: Array<SimPidRuntime | undefined> = new Array(program.slotAddress.length);
   const diagnostics: VmRuntimeDiagnostic[] = [];
   const diagnosticCodes = new Set<string>();
+  const trace: VmTraceEntry[] = [];
+  const recordTrace = Boolean(input.trace);
   let executed = 0;
+  let lastPouId: string | undefined;
+  let lastPouName: string | undefined;
+  let lastRungId: string | undefined;
+  let lastRungOrder: number | undefined;
+  let depthPeak = 0;
 
   const reportDiagnostic = (code: string, message: string): void => {
     if (diagnosticCodes.has(code)) return;
     diagnosticCodes.add(code);
     diagnostics.push({ code, message });
+  };
+
+  const frameStack: VmFrame[] = [];
+  const frameOf = (): VmFrame => frameStack[frameStack.length - 1];
+
+  const absLocal = (operand: Operand): number => {
+    const base = frameOf().instanceBase;
+    if (operand.k === 'local') return base + operand.index;
+    return -1;
   };
 
   const readOperand = (operand: Operand | undefined): number => {
@@ -411,11 +616,17 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
       case 'const':
         return operand.value === true || (typeof operand.value === 'number' && operand.value !== 0) ? 1 : 0;
       case 'temp':
-        return temps[operand.index] ?? 0;
+        return frameOf().temps[operand.index] ?? 0;
       case 'bit':
         return readBit(images, operand.area, operand.bit);
       case 'word':
         return readWordImage(images, operand.area, operand.word);
+      case 'local': {
+        const index = absLocal(operand);
+        return index >= 0 ? (fields[index] ?? 0) : 0;
+      }
+      case 'frame':
+        return frameOf().temps[operand.index] ?? 0;
       case 'slot':
         throw new Error(`VM 不能把实例槽 #${operand.slot} 当作布尔值读取`);
       default:
@@ -435,11 +646,27 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
   };
 
   const writeTemp = (operand: Operand | undefined, value: number): void => {
-    if (operand && operand.k === 'temp') temps[operand.index] = value;
+    if (operand && operand.k === 'temp') frameOf().temps[operand.index] = value;
+  };
+
+  const writeLocal = (operand: Operand | undefined, value: number): void => {
+    if (!operand) return;
+    if (operand.k === 'local') {
+      const index = absLocal(operand);
+      if (index >= 0 && index < fields.length) fields[index] = value;
+    } else if (operand.k === 'frame') {
+      const frame = frameOf();
+      if (operand.index < frame.temps.length) frame.temps[operand.index] = value;
+    }
   };
 
   const writeBitOperand = (operand: Operand | undefined, value: number): void => {
-    if (!operand || operand.k !== 'bit') return;
+    if (!operand) return;
+    if (operand.k === 'local' || operand.k === 'frame') {
+      writeLocal(operand, value);
+      return;
+    }
+    if (operand.k !== 'bit') return;
     if (operand.area === 'Q') {
       images.qWrite[operand.bit] = value ? 1 : 0;
       return;
@@ -452,7 +679,12 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
   };
 
   const writeWordOperand = (operand: Operand | undefined, value: number): void => {
-    if (!operand || operand.k !== 'word') return;
+    if (!operand) return;
+    if (operand.k === 'local' || operand.k === 'frame') {
+      writeLocal(operand, value);
+      return;
+    }
+    if (operand.k !== 'word') return;
     writeWordImage(images, operand.area, operand.word, value);
   };
 
@@ -463,348 +695,718 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
     elementStates[elementId] = value !== 0;
   };
 
-  for (const block of program.pou.blocks) {
-    const instrs = block.instrs;
-    let pc = 0;
-    while (pc < instrs.length) {
-      const instr = instrs[pc];
-      executed += 1;
-      switch (instr.op) {
-        case OP.NOP:
-          // 互锁标注 / 已禁用梯级 / 未识别元件：不参与逻辑，元件状态为 false
-          note(instr, 0);
-          pc += 1;
-          break;
-        case OP.LOAD_BIT: {
-          const value = instr.a && instr.a.k === 'bit' ? readBit(images, instr.a.area, instr.a.bit) : 0;
-          writeTemp(instr.dst, value);
-          note(instr, value);
-          pc += 1;
-          break;
+  /* ---------- 实例区内的内建 FB 状态存取 ---------- */
+
+  const timerAt = (operand: Operand, kind: TimerKind): TimerMemory => {
+    if (operand.k === 'slot') return timersBucket[operand.slot] ?? { presetMs: 0, elapsedMs: 0, done: false, lastInput: false, kind, active: false, reset: false };
+    const base = absLocal(operand);
+    const flags = base >= 0 ? fields[base + 2] ?? 0 : 0;
+    return {
+      presetMs: base >= 0 ? fields[base + 1] ?? 0 : 0,
+      elapsedMs: base >= 0 ? fields[base] ?? 0 : 0,
+      done: (flags & T_DONE) !== 0,
+      lastInput: (flags & T_LAST) !== 0,
+      active: (flags & T_ACTIVE) !== 0,
+      reset: (flags & T_RESET) !== 0,
+      kind,
+    };
+  };
+
+  const storeTimer = (operand: Operand, memory: TimerMemory): void => {
+    if (operand.k === 'slot') {
+      timersBucket[operand.slot] = memory;
+      return;
+    }
+    const base = absLocal(operand);
+    if (base < 0 || base + 2 >= fields.length) return;
+    fields[base] = memory.elapsedMs;
+    fields[base + 1] = memory.presetMs;
+    fields[base + 2] =
+      (memory.done ? T_DONE : 0) |
+      (memory.lastInput ? T_LAST : 0) |
+      (memory.active ? T_ACTIVE : 0) |
+      (memory.reset ? T_RESET : 0);
+  };
+
+  const counterAt = (operand: Operand): CounterMemory => {
+    if (operand.k === 'slot') return countersBucket[operand.slot] ?? createCounter(0);
+    const base = absLocal(operand);
+    if (base < 0 || base + 4 >= fields.length) return createCounter(0);
+    return {
+      preset: fields[base] ?? 0,
+      current: fields[base + 1] ?? 0,
+      done: (fields[base + 2] ?? 0) !== 0,
+      lastCU: (fields[base + 3] ?? 0) !== 0,
+      lastCD: (fields[base + 4] ?? 0) !== 0,
+    };
+  };
+
+  const storeCounter = (operand: Operand, memory: CounterMemory): void => {
+    if (operand.k === 'slot') {
+      countersBucket[operand.slot] = memory;
+      return;
+    }
+    const base = absLocal(operand);
+    if (base < 0 || base + 4 >= fields.length) return;
+    fields[base] = memory.preset;
+    fields[base + 1] = memory.current;
+    fields[base + 2] = memory.done ? 1 : 0;
+    fields[base + 3] = memory.lastCU ? 1 : 0;
+    fields[base + 4] = memory.lastCD ? 1 : 0;
+  };
+
+  const pidAt = (operand: Operand): PidMemory => {
+    const memory = createPidMemory();
+    if (operand.k === 'slot') return pidsBucket[operand.slot] ?? memory;
+    const base = absLocal(operand);
+    if (base < 0 || base + 6 >= fields.length) return memory;
+    return {
+      ...memory,
+      integral: fields[base] ?? 0,
+      lastError: fields[base + 1] ?? 0,
+      lastMv: fields[base + 2] ?? 0,
+      initialized: (fields[base + 3] ?? 0) !== 0,
+      sampleAccMs: fields[base + 4] ?? 0,
+      lastAuto: (fields[base + 5] ?? 0) !== 0,
+      autoSeen: (fields[base + 6] ?? 0) !== 0,
+    };
+  };
+
+  const storePid = (operand: Operand, memory: PidMemory): void => {
+    if (operand.k === 'slot') {
+      pidsBucket[operand.slot] = memory;
+      return;
+    }
+    const base = absLocal(operand);
+    if (base < 0 || base + 6 >= fields.length) return;
+    fields[base] = memory.integral;
+    fields[base + 1] = memory.lastError;
+    fields[base + 2] = memory.lastMv;
+    fields[base + 3] = memory.initialized ? 1 : 0;
+    fields[base + 4] = memory.sampleAccMs;
+    fields[base + 5] = memory.lastAuto ? 1 : 0;
+    fields[base + 6] = memory.autoSeen ? 1 : 0;
+  };
+
+  const slotLabel = (operand: Operand): string => {
+    if (operand.k === 'slot') return program.slotAddress[operand.slot] || `#${operand.slot}`;
+    const abs = absLocal(operand);
+    return `field#${abs}`;
+  };
+
+  /** 内建 FB 的 CALL：引脚 → 实例字段状态，输出引脚回写 */
+  const execBuiltin = (target: CallTarget, base: number, instr: Instr): void => {
+    const pins = instr.extra ?? [];
+    const order = target.pinOrder;
+    const pin = (name: string): Operand | undefined => {
+      const index = order[name];
+      return index === undefined ? undefined : pins[index];
+    };
+    const type = target.builtin ?? 'TON';
+    if (type === 'TON' || type === 'TOF' || type === 'TP' || type === 'TONR') {
+      if (base + 2 >= fields.length) return;
+      const flags = fields[base + 2] ?? 0;
+      const memory: TimerMemory = {
+        presetMs: fields[base + 1] ?? 0,
+        elapsedMs: fields[base] ?? 0,
+        done: (flags & T_DONE) !== 0,
+        lastInput: (flags & T_LAST) !== 0,
+        active: (flags & T_ACTIVE) !== 0,
+        reset: (flags & T_RESET) !== 0,
+        kind: type,
+      };
+      const preset = readNumeric(pin('PT'));
+      const reset = type === 'TONR' ? readOperand(pin('R')) !== 0 : false;
+      const next = stepTimer(type, memory, readOperand(pin('IN')) !== 0, reset, input.stepMs, preset);
+      fields[base] = next.elapsedMs;
+      fields[base + 1] = next.presetMs;
+      fields[base + 2] =
+        (next.done ? T_DONE : 0) |
+        (next.lastInput ? T_LAST : 0) |
+        (next.active ? T_ACTIVE : 0) |
+        (next.reset ? T_RESET : 0);
+      const q = pin('Q');
+      if (q) writeBitOperand(q, next.done ? 1 : 0);
+      const et = pin('ET');
+      if (et) writeWordOperand(et, next.elapsedMs);
+      return;
+    }
+    if (type === 'CTU' || type === 'CTD' || type === 'CTUD') {
+      if (base + 4 >= fields.length) return;
+      const memory: CounterMemory = {
+        preset: fields[base] ?? 0,
+        current: fields[base + 1] ?? 0,
+        done: (fields[base + 2] ?? 0) !== 0,
+        lastCU: (fields[base + 3] ?? 0) !== 0,
+        lastCD: (fields[base + 4] ?? 0) !== 0,
+      };
+      const rawPreset = readNumeric(pin('PV'));
+      const clamped = clampPreset(rawPreset);
+      if (clamped.invalid) {
+        reportDiagnostic(
+          'R1005',
+          `计数器实例字段 #${base} 的预设值 ${rawPreset} 超出 0 ~ ${LIMITS.maxCounterPreset}，运行期按 ${clamped.value} 处理。`,
+        );
+      }
+      let next: CounterMemory;
+      if (type === 'CTU') next = stepCtu(memory, readOperand(pin('CU')) !== 0, readOperand(pin('R')) !== 0, clamped.value);
+      else if (type === 'CTD') next = stepCtd(memory, readOperand(pin('CD')) !== 0, readOperand(pin('LD')) !== 0, clamped.value);
+      else next = stepCtud(memory, readOperand(pin('CU')) !== 0, readOperand(pin('CD')) !== 0, readOperand(pin('R')) !== 0, clamped.value);
+      fields[base] = next.preset;
+      fields[base + 1] = next.current;
+      fields[base + 2] = next.done ? 1 : 0;
+      fields[base + 3] = next.lastCU ? 1 : 0;
+      fields[base + 4] = next.lastCD ? 1 : 0;
+      const q = pin('Q');
+      if (q) writeBitOperand(q, next.done ? 1 : 0);
+      const cv = pin('CV');
+      if (cv) writeWordOperand(cv, next.current);
+      return;
+    }
+    // PID
+    if (base + 6 >= fields.length) return;
+    const memory: PidMemory = {
+      ...createPidMemory(),
+      integral: fields[base] ?? 0,
+      lastError: fields[base + 1] ?? 0,
+      lastMv: fields[base + 2] ?? 0,
+      initialized: (fields[base + 3] ?? 0) !== 0,
+      sampleAccMs: fields[base + 4] ?? 0,
+      lastAuto: (fields[base + 5] ?? 0) !== 0,
+      autoSeen: (fields[base + 6] ?? 0) !== 0,
+    };
+    const config: PidInstanceConfig = instr.params
+      ? {
+          kp: Number(instr.params.kp ?? 1),
+          ki: Number(instr.params.ki ?? 0),
+          kd: Number(instr.params.kd ?? 0),
+          sampleMs: Number(instr.params.sampleMs ?? 200),
+          outMin: Number(instr.params.outMin ?? 0),
+          outMax: Number(instr.params.outMax ?? 100),
+          hasAutoInput: Boolean(instr.params.hasAutoInput),
         }
-        case OP.NOT: {
-          const value = readOperand(instr.a) ? 0 : 1;
-          writeTemp(instr.dst, value);
-          note(instr, value);
-          pc += 1;
-          break;
-        }
-        case OP.AND: {
-          const value = readOperand(instr.a) && readOperand(instr.b) ? 1 : 0;
-          writeTemp(instr.dst, value);
-          pc += 1;
-          break;
-        }
-        case OP.OR: {
-          const value = readOperand(instr.a) || readOperand(instr.b) ? 1 : 0;
-          writeTemp(instr.dst, value);
-          pc += 1;
-          break;
-        }
-        case OP.MOV: {
-          const enabled = instr.c ? readOperand(instr.c) !== 0 : true;
-          if (enabled) {
-            if (instr.dst && instr.dst.k === 'word') writeWordOperand(instr.dst, readNumeric(instr.a));
-            else writeTemp(instr.dst, readOperand(instr.a));
-          }
-          // 只有运算块的 MOV（目标是字）才代表元件得电；并联组初值的 MOV 不参与监视
-          if (instr.dst && instr.dst.k === 'word') note(instr, enabled ? 1 : 0);
-          pc += 1;
-          break;
-        }
-        case OP.STORE_BIT:
-          note(instr, readOperand(instr.a));
-          writeBitOperand(instr.dst, readOperand(instr.a));
-          pc += 1;
-          break;
-        case OP.SET_BIT: {
-          const value = readOperand(instr.a);
-          note(instr, value);
-          if (value) writeBitOperand(instr.dst, 1);
-          pc += 1;
-          break;
-        }
-        case OP.RST_BIT: {
-          const value = readOperand(instr.a);
-          note(instr, value);
-          if (value) writeBitOperand(instr.dst, 0);
-          pc += 1;
-          break;
-        }
-        case OP.TON:
-        case OP.TOF:
-        case OP.TP:
-        case OP.TONR: {
-          if (!instr.dst || instr.dst.k !== 'slot') throw new Error(`定时器缺少实例槽位（指令 #${instr.id}）`);
-          const slot = instr.dst.slot;
-          const kind: TimerKind =
-            instr.op === OP.TOF ? 'TOF' : instr.op === OP.TP ? 'TP' : instr.op === OP.TONR ? 'TONR' : 'TON';
-          const preset = instr.b && instr.b.k === 'const' && typeof instr.b.value === 'number' ? instr.b.value : 0;
-          const reset = instr.c ? readOperand(instr.c) !== 0 : false;
-          const next = stepTimer(kind, timersBucket[slot], readOperand(instr.a) !== 0, reset, input.stepMs, preset);
-          timersBucket[slot] = next;
-          note(instr, next.done ? 1 : 0);
-          pc += 1;
-          break;
-        }
-        case OP.TIMER_Q: {
-          const slot = instr.a && instr.a.k === 'slot' ? instr.a.slot : -1;
-          const value = slot >= 0 && timersBucket[slot] ? (timersBucket[slot].done ? 1 : 0) : 0;
-          writeTemp(instr.dst, value);
-          note(instr, value);
-          pc += 1;
-          break;
-        }
-        case OP.TIMER_ET: {
-          const slot = instr.a && instr.a.k === 'slot' ? instr.a.slot : -1;
-          writeTemp(instr.dst, slot >= 0 && timersBucket[slot] ? timersBucket[slot].elapsedMs : 0);
-          pc += 1;
-          break;
-        }
-        case OP.CTU:
-        case OP.CTD:
-        case OP.CTUD: {
-          if (!instr.dst || instr.dst.k !== 'slot') {
-            throw new Error(`${instr.op === OP.CTU ? 'CTU' : instr.op === OP.CTD ? 'CTD' : 'CTUD'} 缺少实例槽位（指令 #${instr.id}）`);
-          }
-          const slot = instr.dst.slot;
-          const memory = countersBucket[slot] ?? createCounter(0);
-          const countInput = readOperand(instr.a) !== 0;
-          const presetOperand = instr.op === OP.CTUD ? undefined : instr.c;
-          const rawPreset = presetOperand ? readNumeric(presetOperand) : (program.slotPreset[slot] ?? memory.preset);
-          const clamped = clampPreset(rawPreset);
-          if (clamped.invalid) {
-            reportDiagnostic(
-              'R1005',
-              `计数器 ${program.slotAddress[slot] || `#${slot}`} 的预设值 ${rawPreset} 超出 0 ~ ${LIMITS.maxCounterPreset}，运行期按 ${clamped.value} 处理。`,
-            );
-          }
-          let next: CounterMemory;
-          if (instr.op === OP.CTU) {
-            next = stepCtu(memory, countInput, instr.b ? readOperand(instr.b) !== 0 : false, clamped.value);
-          } else if (instr.op === OP.CTD) {
-            next = stepCtd(memory, countInput, instr.b ? readOperand(instr.b) !== 0 : false, clamped.value);
-          } else {
-            next = stepCtud(
-              memory,
-              countInput,
-              instr.b ? readOperand(instr.b) !== 0 : false,
-              instr.c ? readOperand(instr.c) !== 0 : false,
-              clamped.value,
-            );
-          }
-          countersBucket[slot] = next;
-          note(instr, next.done ? 1 : 0);
-          pc += 1;
-          break;
-        }
-        case OP.CNT_Q: {
-          const slot = instr.a && instr.a.k === 'slot' ? instr.a.slot : -1;
-          const value = slot >= 0 && countersBucket[slot] && countersBucket[slot].done ? 1 : 0;
-          writeTemp(instr.dst, value);
-          note(instr, value);
-          pc += 1;
-          break;
-        }
-        case OP.CNT_CV: {
-          const slot = instr.a && instr.a.k === 'slot' ? instr.a.slot : -1;
-          const value = slot >= 0 && countersBucket[slot] ? countersBucket[slot].current : 0;
-          writeTemp(instr.dst, value);
-          pc += 1;
-          break;
-        }
-        case OP.PID: {
-          if (!instr.dst || instr.dst.k !== 'slot') throw new Error(`PID 缺少实例槽位（指令 #${instr.id}）`);
-          const slot = instr.dst.slot;
-          const config = program.slotPid[slot] ?? {
-            kp: 1,
-            ki: 0,
-            kd: 0,
-            sampleMs: 200,
-            outMin: 0,
-            outMax: 100,
-            hasAutoInput: false,
-          };
-          const pv = readNumeric(instr.a);
-          const sp = readNumeric(instr.b);
-          const auto = instr.extra?.[0] ? readOperand(instr.extra[0]) !== 0 : true;
-          const manual = instr.extra?.[1] ? readNumeric(instr.extra[1]) : 0;
-          const result = stepPid(config, pidsBucket[slot], {
-            pv,
-            sp,
-            auto,
-            manual,
-            dtMs: input.stepMs,
-          });
-          pidsBucket[slot] = result.memory;
-          if (instr.c) writeWordOperand(instr.c, result.mv);
-          pidsRuntime[slot] = {
-            address: program.slotAddress[slot] || `PID#${slot}`,
-            elementId: instr.loc?.elementId ?? '',
-            sp,
-            pv,
-            mv: result.mv,
-            error: result.error,
-            p: result.p,
-            i: result.i,
-            d: result.d,
-            mode: result.mode,
-            saturated: result.saturated,
-            sampled: result.sampled,
-            integralState: result.memory.integral,
-            lastError: result.memory.lastError,
-            lastMv: result.memory.lastMv,
-            initialized: result.memory.initialized,
-            sampleAccMs: result.memory.sampleAccMs,
-          };
-          note(instr, 1);
-          pc += 1;
-          break;
-        }
-        case OP.EQ:
-        case OP.NE:
-        case OP.LT:
-        case OP.LE:
-        case OP.GT:
-        case OP.GE: {
-          const left = readNumeric(instr.a);
-          const right = readNumeric(instr.b);
-          const value =
-            instr.op === OP.EQ
-              ? left === right
-              : instr.op === OP.NE
-                ? left !== right
-                : instr.op === OP.LT
-                  ? left < right
-                  : instr.op === OP.LE
-                    ? left <= right
-                    : instr.op === OP.GT
-                      ? left > right
-                      : left >= right;
-          writeTemp(instr.dst, value ? 1 : 0);
-          note(instr, value ? 1 : 0);
-          pc += 1;
-          break;
-        }
-        case OP.ADD:
-        case OP.SUB:
-        case OP.MUL:
-        case OP.DIV:
-        case OP.MOD:
-        case OP.NEG:
-        case OP.ABS:
-        case OP.CONV:
-        case OP.SHL:
-        case OP.SHR:
-        case OP.ROL:
-        case OP.ROR: {
-          const enabled = instr.c ? readOperand(instr.c) !== 0 : true;
-          if (!enabled) {
+      : { kp: 1, ki: 0, kd: 0, sampleMs: 200, outMin: 0, outMax: 100, hasAutoInput: false };
+    const result = stepPid(config, memory, {
+      pv: readNumeric(pin('PV')),
+      sp: readNumeric(pin('SP')),
+      auto: config.hasAutoInput ? readOperand(pin('AUTO')) !== 0 : true,
+      manual: readNumeric(pin('MANUAL')),
+      dtMs: input.stepMs,
+    });
+    fields[base] = result.memory.integral;
+    fields[base + 1] = result.memory.lastError;
+    fields[base + 2] = result.memory.lastMv;
+    fields[base + 3] = result.memory.initialized ? 1 : 0;
+    fields[base + 4] = result.memory.sampleAccMs;
+    fields[base + 5] = result.memory.lastAuto ? 1 : 0;
+    fields[base + 6] = result.memory.autoSeen ? 1 : 0;
+    const mv = pin('MV');
+    if (mv) writeWordOperand(mv, result.mv);
+  };
+
+  const runPou = (pouIndex: number, depth: number): void => {
+    const pou = program.pous[pouIndex];
+    if (depth > depthPeak) depthPeak = depth;
+    for (const block of pou.blocks) {
+      const instrs = block.instrs;
+      let pc = 0;
+      while (pc < instrs.length) {
+        const instr = instrs[pc];
+        executed += 1;
+        switch (instr.op) {
+          case OP.NOP:
+            // 互锁标注 / 已禁用梯级 / 未识别元件：不参与逻辑，元件状态为 false
             note(instr, 0);
             pc += 1;
             break;
-          }
-          const left = readNumeric(instr.a);
-          const right = readNumeric(instr.b);
-          const typeId = instr.type.kind === 'elementary' ? (instr.type.id as NumericTypeId) : 'DINT';
-          let value: number;
-          if (instr.op === OP.ADD) value = left + right;
-          else if (instr.op === OP.SUB) value = left - right;
-          else if (instr.op === OP.MUL) value = left * right;
-          else if (instr.op === OP.DIV) value = right === 0 ? 0 : left / right;
-          else if (instr.op === OP.MOD) value = modValue(left, right);
-          else if (instr.op === OP.NEG) value = -left;
-          else if (instr.op === OP.ABS) value = Math.abs(left);
-          else if (instr.op === OP.CONV) value = left;
-          else if (instr.op === OP.SHL) value = shiftWord(left, right, 'SHL');
-          else if (instr.op === OP.SHR) value = shiftWord(left, right, 'SHR');
-          else if (instr.op === OP.ROL) value = shiftWord(left, right, 'ROL');
-          else value = shiftWord(left, right, 'ROR');
-
-          if ((instr.op === OP.DIV || instr.op === OP.MOD) && right === 0) {
-            reportDiagnostic(
-              'R1001',
-              `运算块 ${instr.comment ?? ''} 出现除零（除数 = 0），本次结果为 0；请在程序中先判断除数非零。`,
-            );
-            value = 0;
-          }
-
-          if (instr.op === OP.CONV) {
-            const converted = convertValue(value, typeId);
-            if (converted.clamped) {
-              reportDiagnostic(
-                'R1006',
-                `CONV ${instr.comment ?? ''} 的源值 ${value} 超出目标类型 ${typeId} 范围，运行期已截断 / 钳制为 ${converted.value}。`,
-              );
-            }
-            value = converted.value;
-          } else if (instr.op === OP.SHL || instr.op === OP.SHR || instr.op === OP.ROL || instr.op === OP.ROR) {
-            // 16 位字级移位，结果天然在 0 ~ 65535
-            value = Math.trunc(value);
-          } else if (typeId === 'INT' || typeId === 'DINT' || typeId === 'WORD') {
-            const clamped = clampInteger(value, typeId);
-            if (clamped.clamped) {
-              const range = typeId === 'INT' ? '-32768 ~ 32767' : typeId === 'WORD' ? '0 ~ 65535' : '-2147483648 ~ 2147483647';
-              reportDiagnostic(
-                'R1002',
-                `运算块 ${instr.comment ?? ''} 结果 ${value} 超出 ${typeId} 范围 ${range}，运行期已钳制到边界。`,
-              );
-            }
-            value = clamped.value;
-          }
-          writeWordOperand(instr.dst, value);
-          note(instr, 1);
-          pc += 1;
-          break;
-        }
-        case OP.JMP: {
-          const target = instr.dst && instr.dst.k === 'label' ? block.labelTargets[instr.dst.id] ?? -1 : -1;
-          if (target < 0) throw new Error(`JMP 目标标签 L${instr.dst?.k === 'label' ? instr.dst.id : '?'} 不存在`);
-          pc = target;
-          break;
-        }
-        case OP.JMPC: {
-          if (readOperand(instr.a)) {
-            const target = instr.dst && instr.dst.k === 'label' ? block.labelTargets[instr.dst.id] ?? -1 : -1;
-            if (target < 0) throw new Error(`JMPC 目标标签不存在（指令 #${instr.id}）`);
-            pc = target;
-          } else {
+          case OP.LOAD_BIT: {
+            const value = instr.a && instr.a.k === 'bit' ? readBit(images, instr.a.area, instr.a.bit) : 0;
+            writeTemp(instr.dst, value);
+            note(instr, value);
             pc += 1;
+            break;
           }
-          break;
+          case OP.LOAD_LOCAL: {
+            const value = readOperand(instr.a);
+            writeTemp(instr.dst, value);
+            note(instr, value);
+            pc += 1;
+            break;
+          }
+          case OP.STORE_LOCAL: {
+            const value = readOperand(instr.a);
+            note(instr, value);
+            writeLocal(instr.dst, value);
+            pc += 1;
+            break;
+          }
+          case OP.SET_LOCAL: {
+            const value = readOperand(instr.a);
+            note(instr, value);
+            if (value) writeLocal(instr.dst, 1);
+            pc += 1;
+            break;
+          }
+          case OP.RST_LOCAL: {
+            const value = readOperand(instr.a);
+            note(instr, value);
+            if (value) writeLocal(instr.dst, 0);
+            pc += 1;
+            break;
+          }
+          case OP.NOT: {
+            const value = readOperand(instr.a) ? 0 : 1;
+            writeTemp(instr.dst, value);
+            note(instr, value);
+            pc += 1;
+            break;
+          }
+          case OP.AND: {
+            const value = readOperand(instr.a) && readOperand(instr.b) ? 1 : 0;
+            writeTemp(instr.dst, value);
+            pc += 1;
+            break;
+          }
+          case OP.OR: {
+            const value = readOperand(instr.a) || readOperand(instr.b) ? 1 : 0;
+            writeTemp(instr.dst, value);
+            pc += 1;
+            break;
+          }
+          case OP.MOV: {
+            const enabled = instr.c ? readOperand(instr.c) !== 0 : true;
+            if (enabled) {
+              if (instr.dst && (instr.dst.k === 'word' || instr.dst.k === 'local' || instr.dst.k === 'frame')) {
+                writeWordOperand(instr.dst, readNumeric(instr.a));
+              } else writeTemp(instr.dst, readOperand(instr.a));
+            }
+            // 只有运算块的 MOV（目标是字 / 局部字段）才代表元件得电；并联组初值的 MOV 不参与监视
+            if (instr.dst && (instr.dst.k === 'word' || instr.dst.k === 'local' || instr.dst.k === 'frame')) {
+              note(instr, enabled ? 1 : 0);
+            }
+            pc += 1;
+            break;
+          }
+          case OP.STORE_BIT:
+            note(instr, readOperand(instr.a));
+            writeBitOperand(instr.dst, readOperand(instr.a));
+            pc += 1;
+            break;
+          case OP.SET_BIT: {
+            const value = readOperand(instr.a);
+            note(instr, value);
+            if (value) writeBitOperand(instr.dst, 1);
+            pc += 1;
+            break;
+          }
+          case OP.RST_BIT: {
+            const value = readOperand(instr.a);
+            note(instr, value);
+            if (value) writeBitOperand(instr.dst, 0);
+            pc += 1;
+            break;
+          }
+          case OP.TON:
+          case OP.TOF:
+          case OP.TP:
+          case OP.TONR: {
+            if (!instr.dst || (instr.dst.k !== 'slot' && instr.dst.k !== 'local')) {
+              throw new Error(`定时器缺少实例槽位（指令 #${instr.id}）`);
+            }
+            const kind: TimerKind =
+              instr.op === OP.TOF ? 'TOF' : instr.op === OP.TP ? 'TP' : instr.op === OP.TONR ? 'TONR' : 'TON';
+            const preset = instr.b && instr.b.k === 'const' && typeof instr.b.value === 'number' ? instr.b.value : 0;
+            const reset = instr.c ? readOperand(instr.c) !== 0 : false;
+            const next = stepTimer(kind, timerAt(instr.dst, kind), readOperand(instr.a) !== 0, reset, input.stepMs, preset);
+            storeTimer(instr.dst, next);
+            note(instr, next.done ? 1 : 0);
+            pc += 1;
+            break;
+          }
+          case OP.TIMER_Q: {
+            const operand = instr.a;
+            const done =
+              operand && (operand.k === 'slot' || operand.k === 'local')
+                ? timerAt(operand, 'TON').done
+                : false;
+            const value = done ? 1 : 0;
+            writeTemp(instr.dst, value);
+            note(instr, value);
+            pc += 1;
+            break;
+          }
+          case OP.TIMER_ET: {
+            const operand = instr.a;
+            writeTemp(
+              instr.dst,
+              operand && (operand.k === 'slot' || operand.k === 'local') ? timerAt(operand, 'TON').elapsedMs : 0,
+            );
+            pc += 1;
+            break;
+          }
+          case OP.CTU:
+          case OP.CTD:
+          case OP.CTUD: {
+            if (!instr.dst || (instr.dst.k !== 'slot' && instr.dst.k !== 'local')) {
+              throw new Error(`${instr.op === OP.CTU ? 'CTU' : instr.op === OP.CTD ? 'CTD' : 'CTUD'} 缺少实例槽位（指令 #${instr.id}）`);
+            }
+            const memory = counterAt(instr.dst);
+            const countInput = readOperand(instr.a) !== 0;
+            const presetOperand = instr.op === OP.CTUD ? undefined : instr.c;
+            const rawPreset = presetOperand ? readNumeric(presetOperand) : memory.preset;
+            const clamped = clampPreset(rawPreset);
+            if (clamped.invalid) {
+              reportDiagnostic(
+                'R1005',
+                `计数器 ${slotLabel(instr.dst)} 的预设值 ${rawPreset} 超出 0 ~ ${LIMITS.maxCounterPreset}，运行期按 ${clamped.value} 处理。`,
+              );
+            }
+            let next: CounterMemory;
+            if (instr.op === OP.CTU) {
+              next = stepCtu(memory, countInput, instr.b ? readOperand(instr.b) !== 0 : false, clamped.value);
+            } else if (instr.op === OP.CTD) {
+              next = stepCtd(memory, countInput, instr.b ? readOperand(instr.b) !== 0 : false, clamped.value);
+            } else {
+              next = stepCtud(
+                memory,
+                countInput,
+                instr.b ? readOperand(instr.b) !== 0 : false,
+                instr.c ? readOperand(instr.c) !== 0 : false,
+                clamped.value,
+              );
+            }
+            storeCounter(instr.dst, next);
+            note(instr, next.done ? 1 : 0);
+            pc += 1;
+            break;
+          }
+          case OP.CNT_Q: {
+            const operand = instr.a;
+            const value =
+              operand && (operand.k === 'slot' || operand.k === 'local') && counterAt(operand).done ? 1 : 0;
+            writeTemp(instr.dst, value);
+            note(instr, value);
+            pc += 1;
+            break;
+          }
+          case OP.CNT_CV: {
+            const operand = instr.a;
+            const value = operand && (operand.k === 'slot' || operand.k === 'local') ? counterAt(operand).current : 0;
+            writeTemp(instr.dst, value);
+            pc += 1;
+            break;
+          }
+          case OP.PID: {
+            if (!instr.dst || (instr.dst.k !== 'slot' && instr.dst.k !== 'local')) {
+              throw new Error(`PID 缺少实例槽位（指令 #${instr.id}）`);
+            }
+            const slotOf = instr.dst.k === 'slot' ? instr.dst.slot : -1;
+            const config = (slotOf >= 0 ? program.slotPid[slotOf] : undefined) ?? {
+              kp: 1,
+              ki: 0,
+              kd: 0,
+              sampleMs: 200,
+              outMin: 0,
+              outMax: 100,
+              hasAutoInput: false,
+            };
+            const pv = readNumeric(instr.a);
+            const sp = readNumeric(instr.b);
+            const auto = instr.extra?.[0] ? readOperand(instr.extra[0]) !== 0 : true;
+            const manual = instr.extra?.[1] ? readNumeric(instr.extra[1]) : 0;
+            const result = stepPid(config, pidAt(instr.dst), {
+              pv,
+              sp,
+              auto,
+              manual,
+              dtMs: input.stepMs,
+            });
+            storePid(instr.dst, result.memory);
+            if (instr.c) writeWordOperand(instr.c, result.mv);
+            pidsRuntime[slotOf] = {
+              address: slotOf >= 0 ? program.slotAddress[slotOf] || `PID#${slotOf}` : `FB#${absLocal(instr.dst)}`,
+              elementId: instr.loc?.elementId ?? '',
+              sp,
+              pv,
+              mv: result.mv,
+              error: result.error,
+              p: result.p,
+              i: result.i,
+              d: result.d,
+              mode: result.mode,
+              saturated: result.saturated,
+              sampled: result.sampled,
+              integralState: result.memory.integral,
+              lastError: result.memory.lastError,
+              lastMv: result.memory.lastMv,
+              initialized: result.memory.initialized,
+              sampleAccMs: result.memory.sampleAccMs,
+            };
+            note(instr, 1);
+            pc += 1;
+            break;
+          }
+          case OP.EQ:
+          case OP.NE:
+          case OP.LT:
+          case OP.LE:
+          case OP.GT:
+          case OP.GE: {
+            const left = readNumeric(instr.a);
+            const right = readNumeric(instr.b);
+            const value =
+              instr.op === OP.EQ
+                ? left === right
+                : instr.op === OP.NE
+                  ? left !== right
+                  : instr.op === OP.LT
+                    ? left < right
+                    : instr.op === OP.LE
+                      ? left <= right
+                      : instr.op === OP.GT
+                        ? left > right
+                        : left >= right;
+            writeTemp(instr.dst, value ? 1 : 0);
+            note(instr, value ? 1 : 0);
+            pc += 1;
+            break;
+          }
+          case OP.ADD:
+          case OP.SUB:
+          case OP.MUL:
+          case OP.DIV:
+          case OP.MOD:
+          case OP.NEG:
+          case OP.ABS:
+          case OP.CONV:
+          case OP.SHL:
+          case OP.SHR:
+          case OP.ROL:
+          case OP.ROR: {
+            const enabled = instr.c ? readOperand(instr.c) !== 0 : true;
+            if (!enabled) {
+              note(instr, 0);
+              pc += 1;
+              break;
+            }
+            const left = readNumeric(instr.a);
+            const right = readNumeric(instr.b);
+            const typeId = instr.type.kind === 'elementary' ? (instr.type.id as NumericTypeId) : 'DINT';
+            let value: number;
+            if (instr.op === OP.ADD) value = left + right;
+            else if (instr.op === OP.SUB) value = left - right;
+            else if (instr.op === OP.MUL) value = left * right;
+            else if (instr.op === OP.DIV) value = right === 0 ? 0 : left / right;
+            else if (instr.op === OP.MOD) value = modValue(left, right);
+            else if (instr.op === OP.NEG) value = -left;
+            else if (instr.op === OP.ABS) value = Math.abs(left);
+            else if (instr.op === OP.CONV) value = left;
+            else if (instr.op === OP.SHL) value = shiftWord(left, right, 'SHL');
+            else if (instr.op === OP.SHR) value = shiftWord(left, right, 'SHR');
+            else if (instr.op === OP.ROL) value = shiftWord(left, right, 'ROL');
+            else value = shiftWord(left, right, 'ROR');
+
+            if ((instr.op === OP.DIV || instr.op === OP.MOD) && right === 0) {
+              reportDiagnostic(
+                'R1001',
+                `运算块 ${instr.comment ?? ''} 出现除零（除数 = 0），本次结果为 0；请在程序中先判断除数非零。`,
+              );
+              value = 0;
+            }
+
+            if (instr.op === OP.CONV) {
+              const converted = convertValue(value, typeId);
+              if (converted.clamped) {
+                reportDiagnostic(
+                  'R1006',
+                  `CONV ${instr.comment ?? ''} 的源值 ${value} 超出目标类型 ${typeId} 范围，运行期已截断 / 钳制为 ${converted.value}。`,
+                );
+              }
+              value = converted.value;
+            } else if (instr.op === OP.SHL || instr.op === OP.SHR || instr.op === OP.ROL || instr.op === OP.ROR) {
+              // 16 位字级移位，结果天然在 0 ~ 65535
+              value = Math.trunc(value);
+            } else if (typeId === 'INT' || typeId === 'DINT' || typeId === 'WORD') {
+              const clamped = clampInteger(value, typeId);
+              if (clamped.clamped) {
+                const range = typeId === 'INT' ? '-32768 ~ 32767' : typeId === 'WORD' ? '0 ~ 65535' : '-2147483648 ~ 2147483647';
+                reportDiagnostic(
+                  'R1002',
+                  `运算块 ${instr.comment ?? ''} 结果 ${value} 超出 ${typeId} 范围 ${range}，运行期已钳制到边界。`,
+                );
+              }
+              value = clamped.value;
+            }
+            writeWordOperand(instr.dst, value);
+            note(instr, 1);
+            pc += 1;
+            break;
+          }
+          case OP.JMP: {
+            const target = instr.dst && instr.dst.k === 'label' ? block.labelTargets[instr.dst.id] ?? -1 : -1;
+            if (target < 0) throw new Error(`JMP 目标标签 L${instr.dst?.k === 'label' ? instr.dst.id : '?'} 不存在`);
+            pc = target;
+            break;
+          }
+          case OP.JMPC: {
+            if (readOperand(instr.a)) {
+              const target = instr.dst && instr.dst.k === 'label' ? block.labelTargets[instr.dst.id] ?? -1 : -1;
+              if (target < 0) throw new Error(`JMPC 目标标签不存在（指令 #${instr.id}）`);
+              pc = target;
+            } else {
+              pc += 1;
+            }
+            break;
+          }
+          case OP.CALL: {
+            const calleeName = instr.b && instr.b.k === 'pou' ? instr.b.name.toUpperCase() : '';
+            const target = program.targets.get(calleeName);
+            const base = frameOf().instanceBase + (instr.dst?.k === 'local' ? instr.dst.index : 0);
+            if (!target) {
+              reportDiagnostic('R2002', `CALL 目标「${instr.b?.k === 'pou' ? instr.b.name : '?'}」不在可执行模块里，已跳过该次调用。`);
+              note(instr, 0);
+              pc += 1;
+              break;
+            }
+            if (depth >= MAX_CALL_DEPTH) {
+              reportDiagnostic(
+                'R2001',
+                `调用深度超过上限 ${MAX_CALL_DEPTH}：${pou.name} 的 CALL 未执行。请检查是否存在过深嵌套。`,
+              );
+              note(instr, 0);
+              pc += 1;
+              break;
+            }
+            if (recordTrace) {
+              trace.push({
+                kind: 'call',
+                pouId: pou.pouId,
+                pouName: pou.name,
+                rungId: block.rungId,
+                rungOrder: block.rungOrder,
+                elementId: instr.loc?.elementId,
+                target: target.name,
+                depth,
+              });
+            }
+            if (target.kind === 'builtin') {
+              execBuiltin(target, base, instr);
+              note(instr, 1);
+              pc += 1;
+              break;
+            }
+            // 用户 FB：IN 引脚 → 实例字段，执行 FB 体，OUT 引脚 → 绑定目标
+            const pins = target.pins;
+            const extra = instr.extra ?? [];
+            for (let pinIndex = 0; pinIndex < pins.length; pinIndex += 1) {
+              const pin = pins[pinIndex];
+              if (pin.direction !== 'IN') continue;
+              const value = readNumeric(extra[pinIndex]);
+              const field = base + pin.fieldIndex;
+              if (field >= 0 && field < fields.length) fields[field] = value;
+            }
+            const callee = program.pous[target.pouIndex!];
+            const frame: VmFrame = {
+              pouIndex: callee.index,
+              instanceBase: base,
+              temps: new Float64Array(callee.frameSize),
+            };
+            frameStack.push(frame);
+            runPou(callee.index, depth + 1);
+            frameStack.pop();
+            for (let pinIndex = 0; pinIndex < pins.length; pinIndex += 1) {
+              const pin = pins[pinIndex];
+              if (pin.direction !== 'OUT') continue;
+              const field = base + pin.fieldIndex;
+              const value = field >= 0 && field < fields.length ? fields[field] ?? 0 : 0;
+              // 引脚类型决定回写通道：BOOL → 位（Q/M/局部），INT/TIME/WORD → 字地址 / 局部字段
+              if (pin.type === 'BOOL') writeBitOperand(extra[pinIndex], value);
+              else writeWordOperand(extra[pinIndex], value);
+            }
+            if (recordTrace) {
+              trace.push({
+                kind: 'return',
+                pouId: pou.pouId,
+                pouName: pou.name,
+                rungId: block.rungId,
+                rungOrder: block.rungOrder,
+                elementId: instr.loc?.elementId,
+                target: target.name,
+                depth,
+              });
+            }
+            note(instr, 1);
+            pc += 1;
+            break;
+          }
+          case OP.RET:
+            pc = instrs.length;
+            break;
+          default:
+            throw new Error(`VM 未实现的指令 0x${instr.op.toString(16)}（${instr.comment ?? '无注释'}）`);
         }
-        case OP.RET:
-          pc = instrs.length;
-          break;
-        default:
-          throw new Error(`VM 未实现的指令 0x${instr.op.toString(16)}（${instr.comment ?? '无注释'}）`);
+      }
+
+      if (block.rungId) {
+        rungStates[block.rungId] = block.result ? readOperand(block.result) !== 0 : false;
+        lastRungId = block.rungId;
+        lastRungOrder = block.rungOrder;
+      }
+      lastPouId = pou.pouId;
+      lastPouName = pou.name;
+      if (recordTrace && block.rungId) {
+        trace.push({
+          kind: 'rung',
+          pouId: pou.pouId,
+          pouName: pou.name,
+          rungId: block.rungId,
+          rungOrder: block.rungOrder,
+          depth,
+        });
       }
     }
+  };
 
-    if (block.rungId) {
-      rungStates[block.rungId] = block.result ? readOperand(block.result) !== 0 : false;
-    }
+  // 按项目顺序执行全部 PROGRAM（确定性）：每个 PROGRAM 一个独立帧
+  for (const pouIndex of program.programs) {
+    const pou = program.pous[pouIndex];
+    const frame: VmFrame = {
+      pouIndex,
+      instanceBase: pou.instanceBase,
+      temps: new Float64Array(pou.frameSize),
+    };
+    frameStack.push(frame);
+    runPou(pouIndex, 1);
+    frameStack.pop();
   }
 
   // 短路求值的显示补全：并联组"命中即跳"会跳过后续支路，被跳过的触点没有执行记录，
   // 但监视层要看到位值（真实 PLC 监视的是位值，不区分是否被执行过）。
   // 只补没有执行记录的触点元件，用扫描末映像求值；逆序遍历让 NC 的 NOT 先生效。
-  for (let blockIndex = program.pou.blocks.length - 1; blockIndex >= 0; blockIndex -= 1) {
-    const instrs = program.pou.blocks[blockIndex].instrs;
-    for (let cursor = instrs.length - 1; cursor >= 0; cursor -= 1) {
-      const instr = instrs[cursor];
-      const elementId = instr.loc?.elementId;
-      if (!elementId || elementId in elementStates) continue;
-      if (instr.op === OP.NOT) {
-        elementStates[elementId] = readOperand(instr.a) === 0;
-      } else if (instr.op === OP.LOAD_BIT && instr.a && instr.a.k === 'bit') {
-        elementStates[elementId] = readBit(images, instr.a.area, instr.a.bit) === 1;
-      } else if (instr.op === OP.TIMER_Q || instr.op === OP.CNT_Q) {
-        const slot = instr.a && instr.a.k === 'slot' ? instr.a.slot : -1;
-        if (instr.op === OP.TIMER_Q) {
-          elementStates[elementId] = slot >= 0 && timersBucket[slot] ? timersBucket[slot].done : false;
-        } else {
-          elementStates[elementId] = slot >= 0 && countersBucket[slot] ? countersBucket[slot].done : false;
+  // 注意：此时帧栈为空，`local` / `frame` 操作数不能求值，跳过（FB 实例内的触点由执行路径记录）。
+  for (let pouIndex = program.pous.length - 1; pouIndex >= 0; pouIndex -= 1) {
+    const blocks = program.pous[pouIndex].blocks;
+    for (let blockIndex = blocks.length - 1; blockIndex >= 0; blockIndex -= 1) {
+      const instrs = blocks[blockIndex].instrs;
+      for (let cursor = instrs.length - 1; cursor >= 0; cursor -= 1) {
+        const instr = instrs[cursor];
+        const elementId = instr.loc?.elementId;
+        if (!elementId || elementId in elementStates) continue;
+        if (instr.op === OP.NOT) {
+          const inner = instr.a;
+          if (inner?.k === 'local' || inner?.k === 'frame') continue;
+          elementStates[elementId] = readOperand(inner) === 0;
+        } else if (instr.op === OP.LOAD_BIT && instr.a && instr.a.k === 'bit') {
+          elementStates[elementId] = readBit(images, instr.a.area, instr.a.bit) === 1;
+        } else if (instr.op === OP.TIMER_Q || instr.op === OP.CNT_Q) {
+          const operand = instr.a;
+          if (!operand) continue;
+          if (operand.k === 'slot') {
+            elementStates[elementId] =
+              instr.op === OP.TIMER_Q
+                ? Boolean(timersBucket[operand.slot]?.done)
+                : Boolean(countersBucket[operand.slot]?.done);
+          }
         }
       }
     }
@@ -836,5 +1438,26 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
     MW: Array.from(images.mw),
   };
 
-  return { outputs, internal, timers, counters, pids, words, rungStates, elementStates, diagnostics, executed };
+  return {
+    outputs,
+    internal,
+    timers,
+    counters,
+    pids,
+    words,
+    rungStates,
+    elementStates,
+    fbFields: Array.from(fields),
+    diagnostics,
+    executed,
+    trace,
+    lastPouId,
+    lastPouName,
+    lastRungId,
+    lastRungOrder,
+  };
 }
+
+/** 供调试面板使用：调用深度上限 */
+export const VM_MAX_CALL_DEPTH = MAX_CALL_DEPTH;
+export { MAX_CALL_DEPTH };

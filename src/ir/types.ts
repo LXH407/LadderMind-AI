@@ -13,10 +13,10 @@
 import type { Rung } from '../types';
 
 /** 产物格式版本：结构变化时 +1，缓存键随之变化 */
-export const IR_VERSION = 2;
+export const IR_VERSION = 3;
 
 /** 编译器版本：任何影响产物的改动都要 +1（指纹缓存的安全边界） */
-export const COMPILER_VERSION = '0.3.0-ir-v2-instructions';
+export const COMPILER_VERSION = '0.4.0-ir-v3-multi-pou';
 
 /* ---------------- 类型系统 ---------------- */
 
@@ -147,12 +147,19 @@ export type Operand =
   | { k: 'const'; type: TypeRef; value: boolean | number }
   | { k: 'slot'; slot: number } // 实例区槽位（T/C/FB）
   | { k: 'temp'; index: number } // 当前帧临时槽
+  /** 实例数据字段：下标**相对当前调用帧的实例基址**（PROGRAM 的基址非 0） */
+  | { k: 'local'; index: number }
+  /** VAR_TEMP 槽：帧内下标（每次调用清零） */
+  | { k: 'frame'; index: number }
+  /** 调用目标 POU / FB 类型名 */
+  | { k: 'pou'; name: string }
   | { k: 'bit'; area: BitAreaCode; bit: number }
   | { k: 'word'; area: WordAreaCode; word: number }
   | { k: 'label'; id: number };
 
 export interface SourceLoc {
   pouId: string;
+  pouName?: string;
   rungId?: string;
   rungOrder?: number;
   elementId?: string;
@@ -205,10 +212,26 @@ export interface IRPou {
   name: string;
   kind: PouKind;
   blocks: IRBlock[];
-  /** 最大临时槽数 */
+  /** 最大临时槽数（块内临时值，不含 VAR_TEMP） */
   tempSlots: number;
+  /** VAR_TEMP 个数（帧内紧随临时槽之后，每次调用清零） */
+  tempVars: number;
+  /** 调用帧大小 = tempSlots + tempVars */
+  frameSize: number;
+  /** 程序块在实例区的绝对字段基址（FUNCTION_BLOCK 固定 0） */
+  instanceBase: number;
   entryLabel: number;
   vars: VarDecl[];
+  /** 实例字段下标 → 显示名（指令表用，不参与指纹） */
+  localNames?: Record<string, string>;
+  /** VAR_TEMP 槽下标 → 显示名（指令表用，不参与指纹） */
+  frameNames?: Record<string, string>;
+  /** 局部变量名（大写）→ 相对实例字段下标（VM 按引脚名绑定） */
+  localMap?: Record<string, number>;
+  /** VAR_TEMP 变量名（大写）→ 帧内下标 */
+  frameMap?: Record<string, number>;
+  /** 字段初值（下标 → 数值），只含声明了初值的局部变量 */
+  localInitials?: Record<string, number>;
 }
 
 export interface IRModule {
@@ -239,7 +262,7 @@ export interface MemSection {
 
 export interface MemSymbol {
   symbolId: string;
-  /** 按显示约定格式化后的地址，例如 I0.0 / T0 */
+  /** 按显示约定格式化后的地址，例如 I0.0 / T0；FB 实例是实例路径 */
   displayName: string;
   area: AreaCode;
   offset: number;
@@ -254,6 +277,10 @@ export interface MemSymbol {
   declared: boolean;
   /** 变量名（有则填写） */
   name?: string;
+  /** FB 实例才有：实例路径（如 MAIN.MyTimer） */
+  path?: string;
+  /** FB 实例才有：所属 POU 名称 */
+  ownerPou?: string;
 }
 
 export interface InstanceField {
@@ -289,6 +316,12 @@ export interface InstanceSlot {
   initial?: number;
   /** PID 整定参数（area === 'PID' 时存在） */
   pid?: PidInstanceConfig;
+  /** FB 实例路径（area === 'FB' 时存在，如 MAIN.MyTimer） */
+  path?: string;
+  /** FB 实例所属 POU（area === 'FB' 时存在） */
+  ownerPou?: string;
+  /** FB 实例的绝对字段基址（VM 按字段寻址，area === 'FB' 时存在） */
+  baseField?: number;
 }
 
 export interface AreaPolicy {
@@ -316,6 +349,9 @@ export interface MemoryMap {
 export interface CrossRefRef {
   instrIndex: number;
   blockId: string;
+  /** 所属 POU（跨 POU 交叉引用） */
+  pouId?: string;
+  pouName?: string;
   rungId?: string;
   rungOrder?: number;
   elementId?: string;
@@ -348,6 +384,9 @@ export interface CompileError {
   severity: Severity;
   /** 中文提示，包含"位置 + 期望 + 实际 + 动作"四要素 */
   message: string;
+  /** 诊断所属 POU（跨 POU 编译时必填，单 POU 时可为空） */
+  pouId?: string;
+  pouName?: string;
   rungId?: string;
   rungOrder?: number;
   elementId?: string;
@@ -363,6 +402,9 @@ export interface ListingLine {
   mnemonic: string;
   operands: string;
   comment: string;
+  /** 所属 POU（指令表按 POU 过滤用） */
+  pouId?: string;
+  pouName?: string;
   /** 源码定位 */
   rungId?: string;
   rungOrder?: number;
@@ -387,6 +429,12 @@ export interface CompileStats {
   counterInstances: number;
   /** PID 实例数 */
   pidInstances: number;
+  /** POU 数量（含 MAIN） */
+  pouCount: number;
+  /** 功能块实例数（含内建 FB 实例与嵌套实例） */
+  fbInstances: number;
+  /** 实例区字段数（1 字段 = 16B） */
+  fbFields: number;
 }
 
 export interface CompileResult {

@@ -23,6 +23,7 @@ import { simStore } from '../../store/simStore';
 import { uiStore } from '../../store/uiStore';
 import { openEngineering } from '../../store/engineeringStore';
 import { getTemplate } from '../../templates';
+import { getPou } from '../../project/pous';
 import TemplateMenu from '../../features/project/TemplateMenu';
 import { RemoteRuntime } from '../remote/RemoteRuntime';
 import { formatClock } from '../../utils/time';
@@ -69,6 +70,7 @@ function StatusItem({ label, value, tone }: { label: string; value: string; tone
 
 export function TopBar({ variant }: TopBarProps) {
   const project = useStoreSelector(projectStore, (state) => state.project);
+  const activePouId = useStoreSelector(projectStore, (state) => state.activePouId);
   const lastSavedAt = useStoreSelector(projectStore, (state) => state.lastSavedAt);
   const simStatus = useStoreSelector(simStore, (state) => state.status);
   const connection = useStoreSelector(remoteStore, (state) => state.session.connection);
@@ -82,6 +84,7 @@ export function TopBar({ variant }: TopBarProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const template = project.meta.templateId ? getTemplate(project.meta.templateId) : undefined;
+  const activePou = getPou(project, activePouId);
   const connectionLabel = CONNECTION_LABELS[connection];
   const connectionTone: BadgeTone =
     connection === 'connected' ? 'success' : connection === 'connecting' ? 'warning' : connection === 'demo' ? 'primary' : 'neutral';
@@ -194,6 +197,15 @@ export function TopBar({ variant }: TopBarProps) {
 
         <div className="lm-topbar__mobile-project">
           <span className="lm-topbar__project-name">{project.name}</span>
+          <button
+            type="button"
+            className="lm-topbar__pou-chip"
+            data-active-pou={activePou.name}
+            onClick={() => projectStore.dispatch({ type: 'pou/select', pouId: activePou.id })}
+            title={`当前编辑对象：${activePou.name}（${activePou.kind}）`}
+          >
+            POU {activePou.name}
+          </button>
           <span className="lm-topbar__mobile-plc" title={adapterFallback ? `已回退：${fallbackReason ?? ''}` : undefined}>
             <Badge tone={adapterTone} dot>
               {adapterLabel}
@@ -218,6 +230,7 @@ export function TopBar({ variant }: TopBarProps) {
           <span className="lm-topbar__project-name" title={project.name}>
             {project.name}
           </span>
+          <Badge tone="primary">POU {activePou.name}</Badge>
           {template ? <Badge tone="outline">{template.category}</Badge> : null}
           <span className="lm-topbar__saved" title="localStorage 自动保存（600ms 防抖）">
             {lastSavedAt ? `已保存 ${formatClock(lastSavedAt)}` : '自动保存已开启'}

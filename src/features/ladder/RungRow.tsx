@@ -5,6 +5,7 @@ import { useFormatAddress } from '../../hooks/useAddressDisplay';
 import { projectStore } from '../../store/projectStore';
 import { formatDuration } from '../../utils/time';
 import { toPercent } from '../../utils/format';
+import { parseAddress } from '../../utils/address';
 
 interface Stage {
   key: string;
@@ -59,7 +60,8 @@ function elementConductive(element: LadderElement, elementStates: Record<string,
     element.kind === 'TONR' ||
     element.kind === 'PID' ||
     element.kind === 'INTERLOCK' ||
-    element.kind === 'MATH'
+    element.kind === 'MATH' ||
+    element.kind === 'CALL'
   ) {
     return true;
   }
@@ -91,21 +93,30 @@ function ElementNode({ element, energized, selected, names, timer, counter, onSe
   const isCounter = element.kind === 'CTU' || element.kind === 'CTD' || element.kind === 'CTUD';
   const isTimer =
     element.kind === 'TON' || element.kind === 'TOF' || element.kind === 'TP' || element.kind === 'TONR';
+  const isCall = element.kind === 'CALL';
+  /** 局部变量只有符号（FB 体内），不做地址格式化，避免把 startBtn 当作地址 */
+  const isPlcAddress = Boolean(element.address) && Boolean(parseAddress(element.address));
   const compare = element.compare;
   const math = element.math;
   const unaryMath =
     math?.op === 'MOV' || math?.op === 'NEG' || math?.op === 'ABS' || math?.op === 'CONV';
-  const label = isCompare
+  const label = isCall
+    ? `${element.call?.instance || '未声明'} : ${element.call?.fbType ?? 'FB'}`
+    : isCompare
     ? `${compare?.left ?? 'MW0'} ${compare?.op ?? '>='} ${compare?.right ?? '0'}`
     : isMath
       ? `${math?.dst ?? 'MW0'} := ${math?.a ?? '0'}${unaryMath ? '' : ` ${math?.op ?? 'ADD'} ${math?.b ?? '0'}`}`
       : element.kind === 'PID'
         ? `${format(element.address)} ${element.pid?.pv ?? 'IW0'}/SP${element.pid?.sp ?? 'MW0'}→${element.pid?.mv ?? 'QW0'}`
-        : format(element.address);
+        : isPlcAddress
+          ? format(element.address)
+          : element.address;
   const interlockTarget = element.interlock?.targetAddress ? format(element.interlock.targetAddress) : '';
   const name = isInterlock
     ? element.interlock?.note ?? '互锁标注'
-    : names[element.address] ?? '';
+    : isCall
+      ? element.comment ?? ''
+      : names[element.address] ?? '';
   const classes = [
     'lm-el',
     `lm-el--${element.kind.toLowerCase()}`,

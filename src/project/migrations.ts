@@ -64,10 +64,50 @@ const migrateV2ToV3: FileMigration = (raw) => {
   };
 };
 
+/**
+ * v3 → v4：多 POU 模型。
+ *
+ * - 旧项目只有一张梯形图 → 迁移成 `PROGRAM MAIN`（`pous[0]`，rungs 同源）；
+ * - 项目模型版本号升到 3（`LadderProject.schemaVersion`）；
+ * - 地址与梯级内容**一律不改写**，因此迁移后行为与迁移前完全一致（对拍零差异）。
+ */
+const migrateV3ToV4: FileMigration = (raw) => {
+  const project = isRecord(raw.project) ? raw.project : {};
+  const metadata = isRecord(raw.metadata) ? raw.metadata : {};
+  const rungs = Array.isArray(project.rungs) ? project.rungs : [];
+  const existing = Array.isArray(project.pous) ? project.pous : [];
+  const main = existing.length > 0 && isRecord(existing[0]) ? existing[0] : {};
+  const mainPou = {
+    id: typeof main.id === 'string' && main.id ? main.id : 'pou:MAIN',
+    name: typeof main.name === 'string' && main.name ? main.name : 'MAIN',
+    kind: 'PROGRAM',
+    variables: Array.isArray(main.variables) ? main.variables : [],
+    rungs,
+  };
+  return {
+    ...raw,
+    schemaVersion: 4,
+    project: {
+      ...project,
+      schemaVersion: 3,
+      pous: existing.length > 0 ? [mainPou, ...existing.slice(1)] : [mainPou],
+      rungs,
+    },
+    metadata: {
+      ...metadata,
+      app: APP_NAME,
+      appVersion: APP_VERSION,
+      migratedFrom: 3,
+      note: '由 v3 文件迁移（v3 → v4）：单梯形图 → PROGRAM MAIN，新增多 POU / 功能块实例模型',
+    },
+  };
+};
+
 export const FILE_MIGRATIONS: Record<number, FileMigration> = {
   0: migrateV0ToV1,
   1: migrateV1ToV2,
   2: migrateV2ToV3,
+  3: migrateV3ToV4,
 };
 
 export interface MigrationOutcome {

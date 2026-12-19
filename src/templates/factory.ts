@@ -1,4 +1,5 @@
 import type {
+  CallSpec,
   CompareSpec,
   CounterSpec,
   ElementKind,
@@ -40,6 +41,8 @@ export interface ElementSpec {
   math?: MathSpec;
   /** PID 参数（PID） */
   pid?: PidSpec;
+  /** 功能块调用参数（CALL）：实例名 + FB 类型 + 引脚绑定 */
+  call?: CallSpec;
   comment?: string;
 }
 
@@ -106,6 +109,7 @@ export function buildProject(spec: ProjectSpec): LadderProject {
       compare: elementSpec.compare,
       math: elementSpec.math,
       pid: elementSpec.pid,
+      call: elementSpec.call,
       comment: elementSpec.comment,
     }));
     return {

@@ -40,6 +40,8 @@ export function MemoryMapView({ memoryMap, stats }: MemoryMapViewProps) {
   const wordCount = wordSections.reduce((sum, section) => sum + section.count, 0);
   const timerSection = memoryMap.sections.find((section) => section.area === 'T');
   const counterSection = memoryMap.sections.find((section) => section.area === 'C');
+  const fbSection = memoryMap.sections.find((section) => section.area === 'FB');
+  const fbInstances = memoryMap.instances.filter((instance) => instance.area === 'FB');
 
   const cards: Array<{ key: string; label: string; value: string; hint: string }> = [
     {
@@ -65,6 +67,12 @@ export function MemoryMapView({ memoryMap, stats }: MemoryMapViewProps) {
       label: 'C 实例槽',
       value: `${stats.counterInstances} / ${counterSection?.count ?? 0}`,
       hint: '每实例 16 B',
+    },
+    {
+      key: 'fb',
+      label: 'FB 实例区',
+      value: `${stats.fbInstances} 个 / ${fbSection?.byteLength ?? 0} B`,
+      hint: `实例字段 ${stats.fbFields} × 16 B · 按实例路径分配`,
     },
     {
       key: 'bits',
@@ -136,6 +144,39 @@ export function MemoryMapView({ memoryMap, stats }: MemoryMapViewProps) {
           </tbody>
         </table>
       </div>
+
+      {fbInstances.length > 0 ? (
+        <div className="lm-eng__table-scroll" data-panel="fb-instances">
+          <table className="lm-eng__table lm-eng__table--mem">
+            <thead>
+              <tr>
+                <th scope="col">FB 实例路径</th>
+                <th scope="col">FB 类型</th>
+                <th scope="col">所属 POU</th>
+                <th scope="col">字段基址</th>
+                <th scope="col">字节偏移</th>
+                <th scope="col">字节数</th>
+                <th scope="col">字段</th>
+              </tr>
+            </thead>
+            <tbody>
+              {fbInstances.map((instance) => (
+                <tr className="lm-eng__row" key={instance.symbolId} data-instance={instance.path ?? instance.symbolId}>
+                  <td className="lm-eng__mono">{instance.path ?? instance.symbolId}</td>
+                  <td className="lm-eng__mono">{instance.fbTypeId}</td>
+                  <td>{instance.ownerPou ?? '—'}</td>
+                  <td className="lm-eng__mono">{instance.baseField ?? '—'}</td>
+                  <td className="lm-eng__mono">{instance.byteOffset} B</td>
+                  <td className="lm-eng__mono">{instance.sizeBytes} B</td>
+                  <td className="lm-eng__comment">
+                    {instance.fields.map((field) => `${field.name}@${field.offset}`).join('、') || '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
     </section>
   );
 }

@@ -142,12 +142,23 @@ export function runCompatChecks(): { ok: boolean; log: string; report: string } 
       `schemaVersion=${v2.project.schemaVersion}`,
     );
 
-    // 5. 导出 v3
+    // 5. 导出 v4（多 POU）
     const file = buildProjectFile(v2.project);
     check(
-      '导出升级为 v3 并写 addressConvention',
-      file.schemaVersion === 3 && file.metadata.addressConvention === 'iec' && file.project.meta.addressConvention === 'iec',
-      `file v${file.schemaVersion} / convention=${String(file.metadata.addressConvention)} / 地址 ${addresses(file.project).slice(0, 4).join(',')}`,
+      '导出升级为 v4 并写 addressConvention + pous',
+      file.schemaVersion === 4 &&
+        file.metadata.addressConvention === 'iec' &&
+        file.project.meta.addressConvention === 'iec' &&
+        Array.isArray(file.project.pous) &&
+        file.project.pous.length === 1 &&
+        file.project.pous[0].kind === 'PROGRAM' &&
+        file.project.pous[0].rungs === file.project.rungs,
+      `file v${file.schemaVersion} / convention=${String(file.metadata.addressConvention)} / pous=${file.project.pous?.length ?? 0} / 地址 ${addresses(file.project).slice(0, 4).join(',')}`,
+    );
+    check(
+      '旧项目迁移后自动获得 PROGRAM MAIN（多 POU 模型）',
+      v2.project.pous?.length === 1 && v2.project.pous[0].kind === 'PROGRAM' && v2.project.pous[0].rungs === v2.project.rungs,
+      `pous=${v2.project.pous?.length ?? 0} / kind=${v2.project.pous?.[0]?.kind ?? '-'} / 名称 ${v2.project.pous?.[0]?.name ?? '-'}`,
     );
   }
 

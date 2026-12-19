@@ -23,6 +23,12 @@ export const OP = {
   EDGE_R: 0x0120,
   EDGE_F: 0x0121,
   SEL: 0x0130,
+  /** 局部 / 实例字段读：dst ← 实例字段或 VAR_TEMP 槽 */
+  LOAD_LOCAL: 0x0140,
+  /** 局部 / 实例字段写：实例字段或 VAR_TEMP 槽 ← a */
+  STORE_LOCAL: 0x0141,
+  SET_LOCAL: 0x0142,
+  RST_LOCAL: 0x0143,
 
   // 组 0x02：定时器
   TON: 0x0201,
@@ -116,6 +122,10 @@ export const OP_META: Record<number, OpMeta> = {
   [OP.EDGE_R]: { mnemonic: 'EDGE_R', group: 'BIT', operands: 'dst,a,prev', touchesMemory: false },
   [OP.EDGE_F]: { mnemonic: 'EDGE_F', group: 'BIT', operands: 'dst,a,prev', touchesMemory: false },
   [OP.SEL]: { mnemonic: 'SEL', group: 'BIT', operands: 'dst,cond,a,b', touchesMemory: false },
+  [OP.LOAD_LOCAL]: { mnemonic: 'LOAD_LOCAL', group: 'BIT', operands: 'dst,src', touchesMemory: true },
+  [OP.STORE_LOCAL]: { mnemonic: 'STORE_LOCAL', group: 'BIT', operands: 'dst,src', touchesMemory: true },
+  [OP.SET_LOCAL]: { mnemonic: 'SET_LOCAL', group: 'BIT', operands: 'dst,a', touchesMemory: true },
+  [OP.RST_LOCAL]: { mnemonic: 'RST_LOCAL', group: 'BIT', operands: 'dst,a', touchesMemory: true },
   [OP.TON]: { mnemonic: 'TON', group: 'TIMER', operands: 'inst,a,b', touchesMemory: true },
   [OP.TOF]: { mnemonic: 'TOF', group: 'TIMER', operands: 'inst,a,b', touchesMemory: true },
   [OP.TP]: { mnemonic: 'TP', group: 'TIMER', operands: 'inst,a,b', touchesMemory: true },
@@ -149,6 +159,7 @@ export const OP_META: Record<number, OpMeta> = {
   [OP.PID]: { mnemonic: 'PID', group: 'MISC', operands: 'inst,pv,sp,mv', touchesMemory: true },
   [OP.JMP]: { mnemonic: 'JMP', group: 'CONTROL', operands: 'label', touchesMemory: false },
   [OP.JMPC]: { mnemonic: 'JMPC', group: 'CONTROL', operands: 'label,a', touchesMemory: false },
+  [OP.CALL]: { mnemonic: 'CALL', group: 'CONTROL', operands: 'inst,fb,enable', touchesMemory: true },
   [OP.RET]: { mnemonic: 'RET', group: 'CONTROL', operands: '-', touchesMemory: false },
 };
 

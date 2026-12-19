@@ -3,6 +3,7 @@
  */
 import type { VariableOrigin } from './variable';
 import type { PLCConnectionState } from './adapter';
+import type { VmTraceEntry } from '../engine/vm';
 
 /** 运行状态：待机 / 运行中 / 已暂停 / 急停 */
 export type SimRunStatus = 'idle' | 'running' | 'paused' | 'estopped';
@@ -151,6 +152,13 @@ export interface SimState {
   elementStates: Record<string, boolean>;
   /** 扫描头所在梯级（用于「当前执行梯级」高亮） */
   activeRungId: string | null;
+  /** 扫描末所在的 POU（v3 多 POU：单步 / 监视显示「当前 POU / 梯级」） */
+  activePouId?: string | null;
+  activePouName?: string | null;
+  /** 实例区字段快照（FB 状态跨扫描保持） */
+  fbFields?: number[];
+  /** 最近一次扫描的调用轨迹（仅在单步调试时写入） */
+  callTrace?: VmTraceEntry[];
   /** 扫描末刷新的输出映像 */
   io: IOSnapshot;
   /** 被控对象动画状态 */
@@ -177,6 +185,12 @@ export interface ScanResult {
   rungStates: Record<string, boolean>;
   elementStates: Record<string, boolean>;
   activeRungId: string | null;
+  activePouId?: string | null;
+  activePouName?: string | null;
+  /** 实例区字段快照（v3） */
+  fbFields?: number[];
+  /** 调用轨迹（单步调试） */
+  callTrace?: VmTraceEntry[];
   plant: PlantState;
   /** 本扫描中有变化的地址 */
   changed: string[];

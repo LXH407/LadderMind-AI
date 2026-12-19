@@ -31,9 +31,10 @@ import { evaluateRung, collectPidRuntime } from './evaluate';
 import { createMemory, buildInputImage, padBits, INTERNAL_COUNT, OUTPUT_COUNT } from './memory';
 import { derivePlant } from './plantModels';
 import { getEngineMode, type EngineMode } from './engineMode';
-import { prepareProgram, runVm, type VmProgram, type VmRuntimeDiagnostic } from './vm';
+import { prepareProgram, runVm, type VmProgram, type VmRuntimeDiagnostic, type VmTraceEntry } from './vm';
 import type { TimerMemory, TimerKind } from './timers';
 import type { CounterMemory } from './counters';
+import { getPous } from '../project/pous';
 
 /** 模拟时间步长（ms）：与墙钟解耦，速度只改扫描间隔 */
 export const SIM_STEP_MS = 100;
@@ -59,6 +60,8 @@ export interface ScanOptions {
    * 盲盒候选生成等「旁路判定」必须用它，避免污染正常扫描的编译产物。
    */
   isolated?: boolean;
+  /** 记录调用轨迹（单步调试用；默认关闭，避免影响扫描性能） */
+  trace?: boolean;
 }
 
 export interface EngineNotice {
@@ -202,68 +205,77 @@ function areaIndex(address: string): { area: string; index: number } | null {
 function toRuntimeTimers(project: LadderProject, memoryTimers: Record<string, TimerMemory>): SimTimerRuntime[] {
   const timers: SimTimerRuntime[] = [];
   const seen = new Set<string>();
-  project.rungs.forEach((rung) => {
-    rung.elements.forEach((element) => {
-      if (
-        element.kind !== 'TON' &&
-        element.kind !== 'TOF' &&
-        element.kind !== 'TP' &&
-        element.kind !== 'TONR'
-      ) {
-        return;
-      }
-      if (!element.address || seen.has(element.address)) return;
-      seen.add(element.address);
-      const memory = memoryTimers[element.address];
-      const presetMs = memory?.presetMs ?? element.presetMs ?? 0;
-      const elapsedMs = memory?.elapsedMs ?? 0;
-      const kind = (memory?.kind ?? element.kind) as TimerKind;
-      const timing =
-        kind === 'TP' || kind === 'TONR'
-          ? Boolean(memory?.active)
-          : kind === 'TOF'
+  // 只收集 PROGRAM POU 的 T 地址定时器（FB 体内的定时器是实例字段，不占 T 地址）
+  for (const pou of getPous(project)) {
+    if (pou.kind !== 'PROGRAM') continue;
+    pou.rungs.forEach((rung) => {
+      rung.elements.forEach((element) => {
+        if (
+          element.kind !== 'TON' &&
+          element.kind !== 'TOF' &&
+          element.kind !== 'TP' &&
+          element.kind !== 'TONR'
+        ) {
+          return;
+        }
+        if (!element.address || seen.has(element.address)) return;
+        if (parseAddress(element.address)?.area !== 'T') return;
+        seen.add(element.address);
+        const memory = memoryTimers[element.address];
+        const presetMs = memory?.presetMs ?? element.presetMs ?? 0;
+        const elapsedMs = memory?.elapsedMs ?? 0;
+        const kind = (memory?.kind ?? element.kind) as TimerKind;
+        const timing =
+          kind === 'TP' || kind === 'TONR'
             ? Boolean(memory?.active)
-            : Boolean(memory?.lastInput) && !memory?.done;
-      timers.push({
-        address: element.address,
-        elementId: element.id,
-        kind,
-        presetMs,
-        elapsedMs,
-        remainMs: Math.max(0, presetMs - elapsedMs),
-        done: Boolean(memory?.done),
-        timing,
-        lastInput: Boolean(memory?.lastInput),
-        reset: Boolean(memory?.reset),
+            : kind === 'TOF'
+              ? Boolean(memory?.active)
+              : Boolean(memory?.lastInput) && !memory?.done;
+        timers.push({
+          address: element.address,
+          elementId: element.id,
+          kind,
+          presetMs,
+          elapsedMs,
+          remainMs: Math.max(0, presetMs - elapsedMs),
+          done: Boolean(memory?.done),
+          timing,
+          lastInput: Boolean(memory?.lastInput),
+          reset: Boolean(memory?.reset),
+        });
       });
     });
-  });
+  }
   return timers;
 }
 
 function toRuntimeCounters(project: LadderProject, memoryCounters: Record<string, CounterMemory>): SimCounterRuntime[] {
   const counters: SimCounterRuntime[] = [];
   const seen = new Set<string>();
-  project.rungs.forEach((rung) => {
-    rung.elements.forEach((element) => {
-      if (element.kind !== 'CTU' && element.kind !== 'CTD' && element.kind !== 'CTUD') return;
-      if (!element.address || seen.has(element.address)) return;
-      seen.add(element.address);
-      const memory = memoryCounters[element.address];
-      const preset =
-        memory?.preset ??
-        (typeof element.counter?.preset === 'number' ? element.counter.preset : 0);
-      counters.push({
-        address: element.address,
-        elementId: element.id,
-        preset,
-        current: memory?.current ?? 0,
-        done: Boolean(memory?.done),
-        lastCU: memory?.lastCU,
-        lastCD: memory?.lastCD,
+  for (const pou of getPous(project)) {
+    if (pou.kind !== 'PROGRAM') continue;
+    pou.rungs.forEach((rung) => {
+      rung.elements.forEach((element) => {
+        if (element.kind !== 'CTU' && element.kind !== 'CTD' && element.kind !== 'CTUD') return;
+        if (!element.address || seen.has(element.address)) return;
+        if (parseAddress(element.address)?.area !== 'C') return;
+        seen.add(element.address);
+        const memory = memoryCounters[element.address];
+        const preset =
+          memory?.preset ??
+          (typeof element.counter?.preset === 'number' ? element.counter.preset : 0);
+        counters.push({
+          address: element.address,
+          elementId: element.id,
+          preset,
+          current: memory?.current ?? 0,
+          done: Boolean(memory?.done),
+          lastCU: memory?.lastCU,
+          lastCD: memory?.lastCD,
+        });
       });
     });
-  });
+  }
   return counters;
 }
 
@@ -334,6 +346,14 @@ interface EvalOutcome {
   rungStates: Record<string, boolean>;
   elementStates: Record<string, boolean>;
   diagnostics?: VmRuntimeDiagnostic[];
+  /** 实例区字段快照（v3） */
+  fbFields?: number[];
+  /** 调用轨迹（单步调试） */
+  trace?: VmTraceEntry[];
+  lastPouId?: string;
+  lastPouName?: string;
+  lastRungId?: string;
+  lastRungOrder?: number;
 }
 
 /** 旧解释执行：保持原有语义（M 区双缓冲），仅用于对拍与回退 */
@@ -375,13 +395,15 @@ function evaluateLegacy(
   };
 }
 
-/** VM 路径的显示补全：已禁用梯级没有指令，元件状态统一 false */
+/** VM 路径的显示补全：已禁用 / 未被执行到的元件状态统一 false */
 function completeElementStates(project: LadderProject, states: Record<string, boolean>): void {
-  project.rungs.forEach((rung) => {
-    rung.elements.forEach((element) => {
-      if (states[element.id] === undefined) states[element.id] = false;
+  for (const pou of getPous(project)) {
+    pou.rungs.forEach((rung) => {
+      rung.elements.forEach((element) => {
+        if (states[element.id] === undefined) states[element.id] = false;
+      });
     });
-  });
+  }
 }
 
 /** 执行一次完整扫描 */
@@ -422,7 +444,9 @@ export function scanOnce(project: LadderProject, prev: SimState, options: ScanOp
           prevCounters: prev.counters,
           prevPids: prev.pids,
           prevWords: prev.words,
+          prevFbFields: prev.fbFields,
           stepMs,
+          trace: options.trace,
         });
         completeElementStates(project, vm.elementStates);
         outcome = {
@@ -435,6 +459,12 @@ export function scanOnce(project: LadderProject, prev: SimState, options: ScanOp
           rungStates: vm.rungStates,
           elementStates: vm.elementStates,
           diagnostics: vm.diagnostics,
+          fbFields: vm.fbFields,
+          trace: vm.trace,
+          lastPouId: vm.lastPouId,
+          lastPouName: vm.lastPouName,
+          lastRungId: vm.lastRungId,
+          lastRungOrder: vm.lastRungOrder,
         };
         engine = 'vm';
         if (!options.isolated) {
@@ -502,6 +532,10 @@ export function scanOnce(project: LadderProject, prev: SimState, options: ScanOp
     rungStates: outcome.rungStates,
     elementStates: outcome.elementStates,
     activeRungId,
+    activePouId: outcome.lastPouId ?? null,
+    activePouName: outcome.lastPouName ?? null,
+    fbFields: outcome.fbFields,
+    callTrace: outcome.trace,
     plant,
     changed: collectChanged(prev.values, values),
   };
