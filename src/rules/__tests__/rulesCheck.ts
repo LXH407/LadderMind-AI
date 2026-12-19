@@ -7,6 +7,7 @@
  */
 import type { AIDiff, AnyDiffOp, LadderProject, RuleIssue, Rung, Variable } from '../../types';
 import { buildProject, getTemplate } from '../../templates';
+import { withPous } from '../../project/pous';
 import type { ElementSpec, RungSpec, VariableSpec } from '../../templates';
 import { createInitialSimState, stepSimState } from '../../engine';
 import { formatAddress, normalizeAddress } from '../../utils/address';
@@ -577,6 +578,73 @@ export function runRuleChecks(): RuleCheckResult {
       ? branchCases.map(([, expected, label]) => `${label}=${expected}`).join('；')
       : branchFailures.map(([, expected, label]) => `${label}（期望 ${expected}）结果不符`).join('；'),
   );
+
+  // ---- 数组 / UDT / ST 体规则（新增扫描范围） ----
+  {
+    const rung: Rung = {
+      id: 'data-r1',
+      order: 1,
+      comment: 'buf[9] 越界 + UDT 变量未初始化',
+      elements: [
+        { id: 'data-r1-e1', kind: 'NO', address: 'X0' },
+        { id: 'data-r1-e2', kind: 'MATH', address: '', math: { op: 'ADD', dst: 'buf[9]', a: 'buf[0]', b: '1' } },
+      ],
+    };
+    const dataProject = withPous(
+      buildProject({
+        id: 'data-rules',
+        templateId: 'data-rules',
+        name: '数组 / UDT 规则夹具',
+        description: '',
+        variables: [
+          { address: 'X0', name: 'X0' },
+          { address: 'MW0', name: 'MW0', type: 'INT' },
+        ],
+        rungs: [rung],
+      }),
+      [
+        {
+          id: 'pou:MAIN',
+          name: 'MAIN',
+          kind: 'PROGRAM',
+          variables: [
+            { id: 'data-buf', name: 'buf', section: 'VAR', type: 'INT', array: { lower: 0, upper: 7 } },
+            { id: 'data-recipe', name: 'recipe', section: 'VAR', type: 'Recipe' },
+          ],
+          rungs: [rung],
+          bodyKind: 'ld',
+        },
+        {
+          id: 'pou:FB_Data',
+          name: 'FB_Data',
+          kind: 'FUNCTION_BLOCK',
+          variables: [
+            { id: 'data-active', name: 'active', section: 'VAR', type: 'Recipe' },
+            { id: 'data-unused', name: 'unused', section: 'VAR', type: 'INT' },
+          ],
+          rungs: [],
+          bodyKind: 'st',
+          stCode: 'active.nope := 1;\nMW99 := 1;\n',
+        },
+      ],
+    );
+    const dataProjectWithTypes: LadderProject = {
+      ...dataProject,
+      types: [{ id: 'data-recipe-type', name: 'Recipe', fields: [{ id: 'data-recipe-temp', name: 'temp', type: 'INT' }] }],
+    };
+    const dataIssues = runRules(dataProjectWithTypes);
+    const has = (ruleId: string) => dataIssues.some((issue) => issue.ruleId === ruleId);
+    check(
+      '数组 / UDT / ST 规则：越界、字段不存在、ST 未声明地址、ST 未使用变量均可检出',
+      has('array-index-bounds') && has('udt-field-check') && has('st-address-declared') && has('st-unused-variable'),
+      dataIssues.map((issue) => issue.ruleId).join(', '),
+    );
+    check(
+      'UDT 变量未初始化：warning 而不是静默通过',
+      dataIssues.some((issue) => issue.ruleId === 'udt-field-check' && issue.severity === 'warning' && issue.title.includes('未初始化')),
+      dataIssues.filter((issue) => issue.ruleId === 'udt-field-check').map((issue) => issue.title).join('；'),
+    );
+  }
 
   // ---- 性能 ----
   const perfProject = buildPerfProject();

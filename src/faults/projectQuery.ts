@@ -4,6 +4,7 @@
  */
 import type { LadderElement, LadderProject, Rung } from '../types/project';
 import type { Variable as VariableType } from '../types/variable';
+import { allPouRungs } from '../project/pous';
 
 export const WRITE_KINDS = ['COIL', 'SET', 'RESET'] as const;
 
@@ -16,11 +17,11 @@ export function isContactElement(element: LadderElement): boolean {
 }
 
 export function findRungOf(project: LadderProject, elementId: string): Rung | null {
-  return project.rungs.find((rung) => rung.elements.some((element) => element.id === elementId)) ?? null;
+  return allPouRungs(project).find((rung) => rung.elements.some((element) => element.id === elementId)) ?? null;
 }
 
 export function findElement(project: LadderProject, elementId: string): LadderElement | null {
-  for (const rung of project.rungs) {
+  for (const rung of allPouRungs(project)) {
     const element = rung.elements.find((item) => item.id === elementId);
     if (element) return element;
   }
@@ -30,7 +31,7 @@ export function findElement(project: LadderProject, elementId: string): LadderEl
 /** 全部被线圈写入的地址（COIL / SET / RESET） */
 export function writtenAddresses(project: LadderProject): Set<string> {
   const set = new Set<string>();
-  project.rungs.forEach((rung) => {
+  allPouRungs(project).forEach((rung) => {
     rung.elements.forEach((element) => {
       if (isWriteElement(element) && element.address) set.add(element.address.toUpperCase());
     });
@@ -41,7 +42,7 @@ export function writtenAddresses(project: LadderProject): Set<string> {
 /** 全部被元件引用（读或写）的地址 */
 export function referencedAddresses(project: LadderProject): Set<string> {
   const set = new Set<string>();
-  project.rungs.forEach((rung) => {
+  allPouRungs(project).forEach((rung) => {
     rung.elements.forEach((element) => {
       if (element.address) set.add(element.address.toUpperCase());
     });
@@ -72,7 +73,7 @@ export function hasObservableSink(rung: Rung): boolean {
 export function elementsReferencing(project: LadderProject, address: string): Array<{ element: LadderElement; rung: Rung }> {
   const target = address.toUpperCase();
   const found: Array<{ element: LadderElement; rung: Rung }> = [];
-  project.rungs.forEach((rung) => {
+  allPouRungs(project).forEach((rung) => {
     rung.elements.forEach((element) => {
       if (element.address && element.address.toUpperCase() === target) found.push({ element, rung });
     });
@@ -83,7 +84,7 @@ export function elementsReferencing(project: LadderProject, address: string): Ar
 /** 项目里全部 TON 元件（含所属梯级） */
 export function timerElements(project: LadderProject): Array<{ element: LadderElement; rung: Rung }> {
   const found: Array<{ element: LadderElement; rung: Rung }> = [];
-  project.rungs.forEach((rung) => {
+  allPouRungs(project).forEach((rung) => {
     rung.elements.forEach((element) => {
       if (element.kind === 'TON' && element.address) found.push({ element, rung });
     });
@@ -94,7 +95,7 @@ export function timerElements(project: LadderProject): Array<{ element: LadderEl
 /** 每个 Y 地址的驱动梯级（COIL / SET / RESET） */
 export function drivingRungs(project: LadderProject): Map<string, Rung[]> {
   const map = new Map<string, Rung[]>();
-  project.rungs.forEach((rung) => {
+  allPouRungs(project).forEach((rung) => {
     rung.elements.forEach((element) => {
       if (!isWriteElement(element) || !/^Y\d{1,3}$/i.test(element.address.trim())) return;
       const key = element.address.toUpperCase();

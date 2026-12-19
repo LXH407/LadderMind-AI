@@ -1210,6 +1210,57 @@ export function runVm(program: VmProgram, input: VmScanInput): VmScanOutcome {
             pc = target;
             break;
           }
+          case OP.INDEX_ADDR: {
+            const lower = Number(instr.params?.lower ?? 0);
+            const upper = Number(instr.params?.upper ?? 0);
+            const stride = Number(instr.params?.stride ?? 1);
+            const base = Number(instr.params?.base ?? 0);
+            const offset = Number(instr.params?.offset ?? 0);
+            const raw = Math.trunc(readNumeric(instr.a));
+            let index = raw;
+            if (!Number.isFinite(index) || index < lower || index > upper) {
+              index = Math.min(upper, Math.max(lower, Number.isFinite(index) ? index : lower));
+              reportDiagnostic(
+                'R3001',
+                `${instr.comment ?? '数组访问'} 的下标 ${Number.isFinite(raw) ? raw : '非数值'} 越界（声明范围 ${lower}..${upper}），运行期已钳制为 ${index} 并继续执行。请在程序中先判断下标范围。`,
+              );
+            }
+            writeTemp(instr.dst, base + (index - lower) * stride + offset);
+            pc += 1;
+            break;
+          }
+          case OP.LOAD_IDX: {
+            const addr = Math.trunc(readNumeric(instr.a));
+            const space = String(instr.params?.space ?? 'local');
+            let value = 0;
+            if (space === 'word') {
+              value = readWordImage(images, String(instr.params?.area ?? 'MW'), addr);
+            } else {
+              const abs = frameOf().instanceBase + addr;
+              value = abs >= 0 && abs < fields.length ? fields[abs] ?? 0 : 0;
+            }
+            writeTemp(instr.dst, value);
+            pc += 1;
+            break;
+          }
+          case OP.STORE_IDX: {
+            const enabled = instr.c ? readOperand(instr.c) !== 0 : true;
+            if (!enabled) {
+              pc += 1;
+              break;
+            }
+            const addr = Math.trunc(readNumeric(instr.dst));
+            const value = readNumeric(instr.a);
+            const space = String(instr.params?.space ?? 'local');
+            if (space === 'word') {
+              writeWordImage(images, String(instr.params?.area ?? 'MW'), addr, value);
+            } else {
+              const abs = frameOf().instanceBase + addr;
+              if (abs >= 0 && abs < fields.length) fields[abs] = value;
+            }
+            pc += 1;
+            break;
+          }
           case OP.JMPC: {
             if (readOperand(instr.a)) {
               const target = instr.dst && instr.dst.k === 'label' ? block.labelTargets[instr.dst.id] ?? -1 : -1;

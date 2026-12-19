@@ -29,9 +29,23 @@ export type NamePath = string[];
 export type StExpr =
   | { kind: 'literal'; literal: 'BOOL' | 'INT' | 'REAL' | 'TIME'; value: boolean | number; range: StRange }
   | { kind: 'path'; path: NamePath; range: StRange }
+  /** 带下标 / 字段的引用：recipes[2].temp、buf[i]、recipe.temp */
+  | { kind: 'ref'; path: NamePath; accesses: StAccess[]; range: StRange }
   | { kind: 'call'; callee: NamePath; args: StArg[]; range: StRange }
   | { kind: 'unary'; op: '-' | '+' | 'NOT'; operand: StExpr; range: StRange }
   | { kind: 'binary'; op: StBinaryOp; left: StExpr; right: StExpr; range: StRange };
+
+/** 数组下标 / UDT 字段访问 */
+export type StAccess =
+  | { kind: 'member'; name: string; range: StRange }
+  | { kind: 'index'; index: StExpr; range: StRange };
+
+/** 左值设计ator：buf[3] / recipe.temp / recipes[i].temp */
+export interface StDesignator {
+  path: NamePath;
+  accesses: StAccess[];
+  range: StRange;
+}
 
 export type StBinaryOp =
   | '+'
@@ -65,7 +79,7 @@ export interface StCaseLabel {
 }
 
 export type StStmt =
-  | { kind: 'assign'; target: NamePath; value: StExpr; range: StRange }
+  | { kind: 'assign'; target: StDesignator; value: StExpr; range: StRange }
   | { kind: 'call'; callee: NamePath; args: StArg[]; range: StRange }
   | { kind: 'if'; branches: Array<{ cond: StExpr; body: StStmt[] }>; elseBody?: StStmt[]; range: StRange }
   | { kind: 'case'; selector: StExpr; clauses: Array<{ labels: StCaseLabel[]; body: StStmt[] }>; elseBody?: StStmt[]; range: StRange }
@@ -116,6 +130,11 @@ export function walkExpr(expr: StExpr, visit: (expr: StExpr) => void): void {
       break;
     case 'call':
       for (const arg of expr.args) walkExpr(arg.value, visit);
+      break;
+    case 'ref':
+      for (const access of expr.accesses) {
+        if (access.kind === 'index') walkExpr(access.index, visit);
+      }
       break;
     default:
       break;

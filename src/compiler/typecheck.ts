@@ -36,7 +36,15 @@ import type { CompileError, PidInstanceConfig, Severity, TypeRef } from '../ir/t
 import { builtinFbType, isBuiltinFbType } from '../fblib';
 import { getPous, normalizeProjectPous, pouBodyKind } from '../project/pous';
 import { buildProjectLayout } from './pouScope';
+import type { LocalBinding, PouScope } from './pouScope';
 import { analyzeStPou } from '../st/analyze';
+import {
+  buildDataTypeTable,
+  elementaryInfo,
+  parseDesignator,
+  resolveDesignator,
+  type DataTypeInfo,
+} from './dataTypes';
 
 const CONTACT_KINDS: ReadonlyArray<LadderElement['kind']> = ['NO', 'NC'];
 const WRITE_KINDS: ReadonlyArray<LadderElement['kind']> = ['COIL', 'SET', 'RESET'];
@@ -1274,7 +1282,11 @@ export function typecheckProgramBody(project: LadderProject, pou: Pou, locals = 
 /** 元件的任一操作数字段是否引用了本 POU 的局部变量 */
 function touchesLocal(element: LadderElement, locals: Set<string>): boolean {
   if (locals.size === 0) return false;
-  const hit = (raw: string | undefined): boolean => Boolean(raw && locals.has(raw.trim().toUpperCase()));
+  const hit = (raw: string | undefined): boolean => {
+    if (!raw) return false;
+    const designator = parseDesignator(raw);
+    return Boolean(designator && locals.has(designator.root.toUpperCase()));
+  };
   if (hit(element.address)) return true;
   if (element.compare && (hit(element.compare.left) || hit(element.compare.right))) return true;
   if (element.math && (hit(element.math.dst) || hit(element.math.a) || hit(element.math.b))) return true;
@@ -1315,10 +1327,12 @@ function mergeInto(target: TypecheckResult, source: TypecheckResult): void {
   for (const [key, value] of source.variableByAddress) if (!target.variableByAddress.has(key)) target.variableByAddress.set(key, value);
 }
 
-/** 局部符号解析（大小写不敏感） */
+/** 局部符号解析（大小写不敏感；支持 buf[3] / recipe.temp 的根名） */
 function localOf(scope: { bindings: Map<string, { name: string; type: string; kind: string; fbType?: string; section: string }> } | undefined, raw: string) {
   if (!scope) return undefined;
-  return scope.bindings.get(raw.trim().toUpperCase());
+  const designator = parseDesignator(raw);
+  if (!designator) return undefined;
+  return scope.bindings.get(designator.root.toUpperCase());
 }
 
 /** 引脚绑定是否像「位」 */
@@ -1340,6 +1354,148 @@ function looksNumericBinding(raw: string): boolean {
   const parsed = parseAddress(text);
   if (!parsed) return false;
   return isWordArea(parsed.area) || parsed.area === 'T' || parsed.area === 'C';
+}
+
+/* ---------------- 数组 / UDT 设计ator 检查 ---------------- */
+
+type DesignatorCheck =
+  | { local: false }
+  | {
+      local: true;
+      ok: boolean;
+      code?: string;
+      message?: string;
+      binding?: LocalBinding;
+      resolved?: ReturnType<typeof resolveDesignator>;
+    };
+
+/** 检查 `buf[3]` / `recipe.temp` / `recipes[i].temp` 这类局部设计ator */
+function checkLocalDesignator(
+  scope: PouScope | undefined,
+  raw: string,
+  role: string,
+  expect: 'bool' | 'numeric' | 'any',
+  writable: boolean,
+): DesignatorCheck {
+  if (!scope) return { local: false };
+  const designator = parseDesignator(raw);
+  if (!designator) return { local: false };
+  const binding = scope.bindings.get(designator.root.toUpperCase());
+  if (!binding) return { local: false };
+  if (designator.accesses.length === 0) return { local: false };
+  if (binding.kind === 'instance') {
+    return { local: true, ok: false, code: 'E6016', message: `${role}「${raw}」引用了功能块实例「${binding.name}」的成员。实例只通过 CALL 元件或调用语句访问；请改用实例引脚。`, binding };
+  }
+  const element = binding.dataType ?? elementaryInfo(binding.type);
+  const resolved = resolveDesignator(binding.name, element, binding.array, designator);
+  if (resolved.error) {
+    return { local: true, ok: false, code: resolved.error.code, message: `${role}「${raw}」：${resolved.error.message}`, binding, resolved };
+  }
+  if (resolved.array) {
+    return { local: true, ok: false, code: 'E6028', message: `${role}「${raw}」指向整个数组，缺少下标。请写成 ${raw}[${resolved.array.lower}] 形式。`, binding, resolved };
+  }
+  if (resolved.type.kind === 'udt') {
+    return { local: true, ok: false, code: 'E6029', message: `${role}「${raw}」指向 UDT「${resolved.type.name}」整体。请继续写到具体字段（如 ${raw}.字段名）。`, binding, resolved };
+  }
+  if (expect === 'bool' && resolved.type.name !== 'BOOL') {
+    return { local: true, ok: false, code: 'E6014', message: `${role}「${raw}」类型为 ${resolved.type.name}。期望 BOOL；请改用比较触点或运算块。`, binding, resolved };
+  }
+  if (expect === 'numeric' && (resolved.type.name === 'BOOL')) {
+    return { local: true, ok: false, code: 'E6014', message: `${role}「${raw}」类型为 BOOL。期望 INT / DINT / REAL / TIME / WORD；请修正变量类型。`, binding, resolved };
+  }
+  if (!writable && binding.section === 'VAR_TEMP') {
+    return { local: true, ok: true, binding, resolved };
+  }
+  return { local: true, ok: true, binding, resolved };
+}
+
+/** 全局数组声明检查（编译期前置；allocate 还会做容量检查） */
+function validateGlobalVariables(project: LadderProject, types: Map<string, DataTypeInfo>, errors: CompileError[]): void {
+  for (const variable of project.variables) {
+    if (types.has(variable.type.toUpperCase())) {
+      add(
+        errors,
+        'E6025',
+        'error',
+        `全局变量「${variable.address}」的类型「${variable.type}」是 UDT。全局 UDT 变量不支持；请在 POU 局部变量表声明（作为 FB 字段 / 实例区数据）。`,
+        { address: variable.address },
+      );
+      continue;
+    }
+    if (!variable.array) continue;
+    const { lower, upper } = variable.array;
+    if (!Number.isFinite(lower) || !Number.isFinite(upper) || lower > upper) {
+      add(
+        errors,
+        'E6023',
+        'error',
+        `全局数组「${variable.address}」的上下界 ${lower}..${upper} 非法。期望下界 ≤ 上界；请修正变量表。`,
+        { address: variable.address },
+      );
+      continue;
+    }
+    const bitArea = variable.area === 'X' || variable.area === 'Y' || variable.area === 'M';
+    const wordArea = variable.area === 'IW' || variable.area === 'QW' || variable.area === 'MW';
+    if (bitArea && variable.type !== 'BOOL') {
+      add(errors, 'E6024', 'error', `位区数组「${variable.address}」的元素类型必须是 BOOL，实际为 ${variable.type}。请改到字区或把元素类型改为 BOOL。`, { address: variable.address });
+    } else if (wordArea && !['INT', 'DINT', 'REAL', 'TIME', 'WORD'].includes(variable.type)) {
+      add(errors, 'E6024', 'error', `字区数组「${variable.address}」的元素类型必须是 INT / DINT / REAL / TIME / WORD，实际为 ${variable.type}。请修正类型。`, { address: variable.address });
+    } else if (!bitArea && !wordArea) {
+      add(errors, 'E6024', 'error', `全局数组「${variable.address}」只能声明在 I/Q/M 位区或 IW/QW/MW 字区。`, { address: variable.address });
+    }
+  }
+}
+
+/** 扫一个 POU 的梯形图元件，校验其中引用的局部数组 / UDT 设计ator */
+function validateElementDesignators(
+  pou: Pou,
+  scope: PouScope | undefined,
+  errors: CompileError[],
+): void {
+  if (!scope) return;
+  const issue = (code: string, message: string, rung: Rung, element: LadderElement) => {
+    errors.push({ code, severity: 'error', message, pouId: pou.id, pouName: pou.name, rungId: rung.id, rungOrder: rung.order, elementId: element.id, address: element.address });
+  };
+  const check = (raw: string, role: string, expect: 'bool' | 'numeric' | 'any', rung: Rung, element: LadderElement) => {
+    const result = checkLocalDesignator(scope, raw, role, expect, true);
+    if (result.local && !result.ok) {
+      issue(result.code ?? 'E6029', result.message ?? `${role}「${raw}」不合法。`, rung, element);
+    } else if (result.local && result.ok && result.resolved?.dynamicIndex) {
+      issue(
+        'E6028',
+        `${role}「${raw}」包含运行期下标。梯形图元件地址只支持常量下标（如 ${raw.replace(/\[[^\]]*\]/, '[0]')}）；变量下标请在 ST 体中使用。`,
+        rung,
+        element,
+      );
+    }
+  };
+  for (const rung of pou.rungs) {
+    for (const element of rung.elements) {
+      if (element.kind === 'INTERLOCK' || element.kind === 'CALL') continue;
+      check(element.address, `${element.kind} 地址`, 'bool', rung, element);
+      if (element.compare) {
+        check(element.compare.left, '比较左操作数', 'numeric', rung, element);
+        check(element.compare.right, '比较右操作数', 'numeric', rung, element);
+      }
+      if (element.math) {
+        check(element.math.dst, '运算目标', 'numeric', rung, element);
+        check(element.math.a, '运算操作数 a', 'numeric', rung, element);
+        if (!isUnaryMathOperator(element.math.op)) check(element.math.b, '运算操作数 b', 'numeric', rung, element);
+      }
+      if (element.counter) {
+        if (typeof element.counter.preset === 'string') check(element.counter.preset, '计数器预设值', 'numeric', rung, element);
+        if (element.counter.reset) check(element.counter.reset, '计数器复位输入', 'bool', rung, element);
+      }
+      if (element.resetInput) check(element.resetInput, 'TONR 复位输入', 'bool', rung, element);
+      if (element.pid) {
+        check(element.pid.pv, 'PID PV', 'numeric', rung, element);
+        check(element.pid.sp, 'PID SP', 'numeric', rung, element);
+        check(element.pid.mv, 'PID MV', 'numeric', rung, element);
+        check(element.pid.autoInput, 'PID 自动位', 'bool', rung, element);
+        check(element.pid.manual, 'PID 手动值', 'numeric', rung, element);
+      }
+    }
+  }
 }
 
 /**
@@ -1364,6 +1520,10 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
   };
 
   const layout = buildProjectLayout(norm);
+  // 类型定义错误（重名 / 递归 / 未定义字段类型 / 数组边界）在这里统一报告一次
+  const typeTable = buildDataTypeTable(norm);
+  result.errors.push(...typeTable.errors);
+  validateGlobalVariables(norm, typeTable.types, result.errors);
   // 布局阶段诊断（E6003 实例嵌套环 / E6005 未定义类型 / E6006 重名 / E6011 重复 / E6012 名称像地址）
   result.errors.push(...layout.errors);
   // ST 分析与 LD 分析共用全局变量地址表
@@ -1422,8 +1582,10 @@ export function typecheckProject(project: LadderProject): TypecheckResult {
       }
       mergeInto(result, sub);
       typecheckLocalBody(norm, pou, result, layout);
+      validateElementDesignators(pou, layout.scopes.get(pou.id), result.errors);
     } else if (pou.kind === 'FUNCTION_BLOCK') {
       typecheckLocalBody(norm, pou, result, layout);
+      validateElementDesignators(pou, layout.scopes.get(pou.id), result.errors);
     } else {
       add(
         result.errors,
@@ -1520,6 +1682,11 @@ function typecheckLocalBody(
       }
 
       const local = localOf({ bindings: bindings! }, element.address);
+      const addressDesignator = parseDesignator(element.address);
+      if (local && addressDesignator && addressDesignator.accesses.length > 0) {
+        // 数组元素 / UDT 字段的类型检查由 validateElementDesignators() 统一完成
+        continue;
+      }
       if (!local) {
         const resolved = resolveAddress(element.address);
         if (!resolved) {
@@ -1665,6 +1832,8 @@ function validateCalls(project: LadderProject, result: TypecheckResult): void {
           const text = raw.trim();
           if (!text) continue;
           const local = localOf({ bindings: bindings! }, text);
+          const isDesignator = (parseDesignator(text)?.accesses.length ?? 0) > 0;
+          if (isDesignator) continue; // 由 validateElementDesignators() 校验数组元素 / UDT 字段类型
           if (pin.type === 'BOOL') {
             const ok = local ? local.kind !== 'instance' && local.type === 'BOOL' : looksBoolBinding(text);
             if (!ok) {

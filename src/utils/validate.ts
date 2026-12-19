@@ -11,6 +11,8 @@ import type {
   Pou,
   PouKind,
   Rung,
+  UdtDef,
+  UdtFieldDef,
   Variable,
 } from '../types';
 import { PROJECT_SCHEMA_VERSION } from '../types/project';
@@ -180,6 +182,14 @@ function normalizeRung(raw: unknown, index: number): Rung | null {
   };
 }
 
+function normalizeArray(raw: unknown): { lower: number; upper: number } | undefined {
+  if (!isRecord(raw)) return undefined;
+  const lower = typeof raw.lower === 'number' && Number.isFinite(raw.lower) ? Math.trunc(raw.lower) : 0;
+  const upper = typeof raw.upper === 'number' && Number.isFinite(raw.upper) ? Math.trunc(raw.upper) : -1;
+  if (lower > upper) return undefined;
+  return { lower, upper };
+}
+
 function normalizeVariable(raw: unknown): Variable | null {
   if (!isRecord(raw)) return null;
   const check = normalizeAddress(typeof raw.address === 'string' ? raw.address : '');
@@ -187,7 +197,8 @@ function normalizeVariable(raw: unknown): Variable | null {
   const address = check.normalized;
   const area = parseArea(address);
   if (!area) return null;
-  const type = raw.type === 'TIMER' || raw.type === 'WORD' || raw.type === 'COUNTER' || raw.type === 'PID' ? raw.type : 'BOOL';
+  const allowed = ['BOOL', 'TIMER', 'WORD', 'COUNTER', 'PID', 'INT', 'DINT', 'REAL', 'TIME'];
+  const type = typeof raw.type === 'string' && allowed.includes(raw.type.toUpperCase()) ? (raw.type.toUpperCase() as Variable['type']) : 'BOOL';
   const value = typeof raw.value === 'number' || typeof raw.value === 'boolean' ? raw.value : type === 'BOOL' ? false : 0;
   const origin =
     raw.origin === 'template' ||
@@ -204,6 +215,7 @@ function normalizeVariable(raw: unknown): Variable | null {
     area,
     name: typeof raw.name === 'string' && raw.name ? raw.name : address,
     type,
+    array: normalizeArray(raw.array),
     value,
     presetMs: typeof raw.presetMs === 'number' ? raw.presetMs : undefined,
     origin,
@@ -228,9 +240,43 @@ function normalizeLocalVariable(raw: unknown, index: number): LocalVariable | nu
     name,
     section,
     type: str(raw.type, 'BOOL').toUpperCase(),
+    array: normalizeArray(raw.array),
     initial: typeof raw.initial === 'number' || typeof raw.initial === 'boolean' ? raw.initial : undefined,
     comment: typeof raw.comment === 'string' ? raw.comment : undefined,
   };
+}
+
+function normalizeUdtDefs(raw: unknown): UdtDef[] {
+  if (!Array.isArray(raw)) return [];
+  const defs: UdtDef[] = [];
+  raw.forEach((entry, index) => {
+    if (!isRecord(entry)) return;
+    const name = str(entry.name).trim().toUpperCase();
+    if (!name) return;
+    const fields: UdtFieldDef[] = Array.isArray(entry.fields)
+      ? entry.fields
+          .map((field, fieldIndex): UdtFieldDef | null => {
+            if (!isRecord(field)) return null;
+            const fieldName = str(field.name).trim().toUpperCase();
+            if (!fieldName) return null;
+            return {
+              id: str(field.id) || `field-${index + 1}-${fieldIndex + 1}`,
+              name: fieldName,
+              type: str(field.type, 'BOOL').trim().toUpperCase(),
+              array: normalizeArray(field.array),
+              comment: typeof field.comment === 'string' ? field.comment : undefined,
+            } satisfies UdtFieldDef;
+          })
+          .filter((field): field is UdtFieldDef => field !== null)
+      : [];
+    defs.push({
+      id: str(entry.id) || `udt-${index + 1}`,
+      name,
+      fields,
+      comment: typeof entry.comment === 'string' ? entry.comment : undefined,
+    });
+  });
+  return defs;
 }
 
 function normalizePou(raw: unknown, index: number): Pou | null {
@@ -309,6 +355,7 @@ export function validateProject(raw: unknown): ValidationResult {
     variables,
     meta: isRecord(raw.meta) ? (raw.meta as LadderProject['meta']) : {},
     pous,
+    types: normalizeUdtDefs(raw.types),
   };
 
   return { ok: true, project };

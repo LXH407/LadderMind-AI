@@ -19,6 +19,7 @@ import { fbMotorRev } from './fbMotorRev';
 import { fbConveyorLd, fbConveyorSt } from './fbConveyor';
 import { instructionLab } from './instructionLab';
 import { pidThermal } from './pidThermal';
+import { recipeStorage } from './recipeStorage';
 import { trafficLight } from './trafficLight';
 
 /** 默认打开场景 */
@@ -58,6 +59,7 @@ registerTemplate(fbConveyorLd);
 registerTemplate(conveyorDelayStop);
 registerTemplate(conveyorTof);
 registerTemplate(trafficLight);
+registerTemplate(recipeStorage);
 registerTemplate(boxCounting);
 registerTemplate(brokenInterlockExample);
 registerTemplate(pidThermal);

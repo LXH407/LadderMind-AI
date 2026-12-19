@@ -997,6 +997,146 @@
   border-color: var(--color-primary);
 }
 
+/* ---------------- 数组 / UDT 编辑与展开 ---------------- */
+
+.lm-localvars__types {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--color-surface-2);
+  padding: 6px 8px;
+}
+
+.lm-localvars__types > summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  font-size: var(--font-12);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.lm-localvars__types-hint,
+.lm-localvars__type-foot {
+  font-size: 11px;
+  color: var(--color-text-subtle);
+  margin: 4px 0;
+}
+
+.lm-localvars__type {
+  border-top: 1px dashed var(--color-border);
+  padding-top: 6px;
+  margin-top: 6px;
+}
+
+.lm-localvars__type-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.lm-localvars__type-label,
+.lm-localvars__type-struct {
+  font-family: var(--font-mono);
+  font-size: var(--font-12);
+  color: var(--color-text-subtle);
+}
+
+.lm-localvars__type-head .lm-localvars__input {
+  width: 140px;
+}
+
+.lm-localvars__table--fields {
+  table-layout: auto;
+}
+
+.lm-localvars__array {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.lm-localvars__input--num {
+  width: 64px;
+  min-width: 56px;
+}
+
+.lm-localvars__array-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--color-primary-soft, rgba(45, 120, 220, 0.12));
+  color: var(--color-primary);
+}
+
+.lm-localvars__mini {
+  min-height: 44px;
+  padding: 2px 8px;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-subtle);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.lm-localvars__expand,
+.lm-var-row__expand {
+  width: 28px;
+  min-width: 28px;
+  min-height: 44px;
+  margin-right: 4px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.lm-localvars__fieldrow td {
+  background: var(--color-surface-3, rgba(0, 0, 0, 0.02));
+}
+
+.lm-localvars__fieldname {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-subtle);
+}
+
+.lm-localvars__fieldtype {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-subtle);
+}
+
+@media (max-width: 899px) {
+  .lm-localvars__table,
+  .lm-localvars__table--fields {
+    display: block;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+
+  .lm-localvars__table thead,
+  .lm-localvars__table tbody {
+    display: table;
+    width: 100%;
+  }
+
+  .lm-localvars__input,
+  .lm-localvars__add,
+  .lm-localvars__remove,
+  .lm-localvars__mini,
+  .lm-localvars__expand {
+    min-height: 44px;
+  }
+}
+
+
 .lm-el--call .lm-el__glyph {
   color: var(--color-primary);
 }

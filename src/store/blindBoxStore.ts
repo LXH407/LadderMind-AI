@@ -19,6 +19,7 @@ import type {
   TimelineKind,
 } from '../types/faults';
 import { buildCandidates, gateProject } from '../faults/candidates';
+import { stBodyPous } from '../project/pous';
 import { buildDebrief, exportDebrief } from '../faults/debrief';
 import { localCoachHint, localCoachNext, localCoachOpening, type CoachInput } from '../faults/coach';
 import { abortFault, injectFault, revealFault, resolveFault, restoreFault, transitionStatus } from '../faults/injector';
@@ -192,16 +193,23 @@ export function blindBoxAvailability(project: LadderProject, sim: SimState): Bli
   }
   const gate = gateProject(project);
   if (!gate.ok) return { enabled: false, reason: gate.reason };
+  const stPous = stBodyPous(project);
   const pool = buildCandidates(project);
   if (pool.length === 0) {
-    return { enabled: false, reason: '当前程序没有适合的排障训练场景（建议先补一个定时器或互锁）' };
+    return {
+      enabled: false,
+      reason: stPous.length > 0
+        ? `当前程序的 ${stPous.length} 个 POU 是 ST 体，故障盲盒只对可注入的梯形图梯级生效；ST 体不会被静默注入。请切换到含梯形图的 POU，或先用规则面板排查 ST 体问题。`
+        : '当前程序没有适合的排障训练场景（建议先补一个定时器或互锁）',
+    };
   }
+  const stNote = stPous.length > 0 ? ` · ${stPous.length} 个 ST 体 POU 不参与注入（只注入梯形图梯级）` : '';
   return {
     enabled: true,
     reason:
       gate.warningCount > 0
-        ? `可抽题 ${pool.length} 种 · 存在 ${gate.warningCount} 个警告（不影响训练）`
-        : `可抽题 ${pool.length} 种`,
+        ? `可抽题 ${pool.length} 种 · 存在 ${gate.warningCount} 个警告（不影响训练）${stNote}`
+        : `可抽题 ${pool.length} 种${stNote}`,
   };
 }
 

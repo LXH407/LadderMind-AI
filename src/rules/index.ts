@@ -4,6 +4,7 @@
  * runRules 主流程无需修改。
  */
 import type { RuleDefinition } from '../types';
+import { arrayIndexBoundsRule } from './arrayIndexBounds';
 import { compareTypeMismatchRule } from './compareTypeMismatch';
 import { counterNotResetRule } from './counterNotReset';
 import { deadLogicRule } from './deadLogic';
@@ -12,13 +13,15 @@ import { duplicateAddressRule } from './duplicateAddress';
 import { missingInterlockRule } from './missingInterlock';
 import { pidOutputMappingRule } from './pidOutputMapping';
 import { registerRule } from './registry';
+import { stAddressDeclaredRule, stUnusedVariableRule } from './stBodies';
 import { timerNotResetRule } from './timerNotReset';
 import { timerTypeMismatchRule } from './timerTypeMismatch';
 import { typeMismatchRule } from './typeMismatch';
+import { udtFieldCheckRule } from './udtFieldCheck';
 import { undefinedAddressRule } from './undefinedAddress';
 import { wordAddressRule } from './wordAddress';
 
-/** 内置 12 条确定性规则 */
+/** 内置确定性规则（12 条原有 + 数组/UDT/ST 体 5 条） */
 export const BUILTIN_RULES: RuleDefinition[] = [
   doubleCoilRule,
   missingInterlockRule,
@@ -32,6 +35,10 @@ export const BUILTIN_RULES: RuleDefinition[] = [
   wordAddressRule,
   pidOutputMappingRule,
   timerTypeMismatchRule,
+  arrayIndexBoundsRule,
+  udtFieldCheckRule,
+  stAddressDeclaredRule,
+  stUnusedVariableRule,
 ];
 
 let registered = false;
@@ -61,3 +68,6 @@ export { compareTypeMismatchRule } from './compareTypeMismatch';
 export { wordAddressRule } from './wordAddress';
 export { pidOutputMappingRule } from './pidOutputMapping';
 export { timerTypeMismatchRule } from './timerTypeMismatch';
+export { arrayIndexBoundsRule } from './arrayIndexBounds';
+export { udtFieldCheckRule } from './udtFieldCheck';
+export { stAddressDeclaredRule, stUnusedVariableRule } from './stBodies';

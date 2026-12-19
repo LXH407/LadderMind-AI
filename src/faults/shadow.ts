@@ -7,12 +7,12 @@
  */
 import type { LadderProject } from '../types/project';
 import type { ShadowPatch } from '../types/faults';
+import { allPouRungs } from '../project/pous';
 
 export function applyShadowPatches(project: LadderProject, patches: ShadowPatch[]): LadderProject {
   if (patches.length === 0) return project;
-  return {
-    ...project,
-    rungs: project.rungs.map((rung) => {
+  const patchRungs = (rungs: LadderProject['rungs']) =>
+    rungs.map((rung) => {
       const touched = patches.some((patch) => patch.rungId === rung.id);
       if (!touched) return rung;
       return {
@@ -26,14 +26,23 @@ export function applyShadowPatches(project: LadderProject, patches: ShadowPatch[
           return { ...element, kind: 'INTERLOCK' as const, address: '' };
         }),
       };
-    }),
+    });
+  const rungs = patchRungs(project.rungs);
+  return {
+    ...project,
+    rungs,
+    // 多 POU：补丁可能落在非 MAIN 的梯形图体上，必须同步 pous 内的梯级
+    pous: project.pous?.map((pou, index) => ({
+      ...pou,
+      rungs: index === 0 ? rungs : patchRungs(pou.rungs),
+    })),
   };
 }
 
 /** 结构级补丁只在存在与设计态一致的 rungId / elementId 时才允许应用（B-03） */
 export function patchesAreApplicable(project: LadderProject, patches: ShadowPatch[]): boolean {
   const elementIds = new Set<string>();
-  project.rungs.forEach((rung) => rung.elements.forEach((element) => elementIds.add(element.id)));
+  allPouRungs(project).forEach((rung) => rung.elements.forEach((element) => elementIds.add(element.id)));
   return patches.every((patch) => elementIds.has(patch.elementId));
 }
 

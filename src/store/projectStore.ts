@@ -9,6 +9,8 @@ import type {
   PouBodyKind,
   PouKind,
   Rung,
+  UdtDef,
+  UdtFieldDef,
   Variable,
 } from '../types';
 import { buildTemplateProject } from '../templates';
@@ -61,6 +63,12 @@ export type ProjectAction =
   | { type: 'var/addLocal'; pouId: string; section: LocalVarSection; varType?: string }
   | { type: 'var/updateLocal'; pouId: string; variableId: string; patch: Partial<LocalVariable> }
   | { type: 'var/deleteLocal'; pouId: string; variableId: string }
+  | { type: 'type/add' }
+  | { type: 'type/update'; typeId: string; patch: Partial<UdtDef> }
+  | { type: 'type/delete'; typeId: string }
+  | { type: 'type/addField'; typeId: string }
+  | { type: 'type/updateField'; typeId: string; fieldId: string; patch: Partial<UdtFieldDef> }
+  | { type: 'type/deleteField'; typeId: string; fieldId: string }
   | { type: 'rung/add' }
   | { type: 'rung/insert'; index: number }
   | { type: 'rung/duplicate'; rungId: string }
@@ -499,6 +507,120 @@ export function projectReducer(state: ProjectState, action: ProjectAction): Proj
         ),
       );
       return { ...state, dirty: true, project: { ...next, updatedAt: nowIso() } };
+    }
+
+    /* ---------------- 项目级 TYPE（UDT）定义 ---------------- */
+
+    case 'type/add': {
+      const defs = state.project.types ?? [];
+      const names = new Set(defs.map((def) => def.name.toUpperCase()));
+      let index = defs.length + 1;
+      while (names.has(`TYPE_${index}`)) index += 1;
+      const def: UdtDef = {
+        id: createId('udt'),
+        name: `Type_${index}`,
+        fields: [{ id: createId('udt-field'), name: 'field1', type: 'INT' }],
+      };
+      return {
+        ...state,
+        dirty: true,
+        project: { ...state.project, types: [...defs, def], updatedAt: nowIso() },
+      };
+    }
+    case 'type/update': {
+      const defs = state.project.types ?? [];
+      const patch = { ...action.patch };
+      if (typeof patch.name === 'string') {
+        const name = patch.name.trim();
+        if (!name || /^[0-9]/.test(name)) return state;
+        const upper = name.toUpperCase();
+        if (defs.some((def) => def.id !== action.typeId && def.name.toUpperCase() === upper)) return state;
+        patch.name = name;
+      }
+      return {
+        ...state,
+        dirty: true,
+        project: {
+          ...state.project,
+          types: defs.map((def) => (def.id === action.typeId ? { ...def, ...patch } : def)),
+          updatedAt: nowIso(),
+        },
+      };
+    }
+    case 'type/delete': {
+      const defs = state.project.types ?? [];
+      return {
+        ...state,
+        dirty: true,
+        project: { ...state.project, types: defs.filter((def) => def.id !== action.typeId), updatedAt: nowIso() },
+      };
+    }
+    case 'type/addField': {
+      const defs = state.project.types ?? [];
+      return {
+        ...state,
+        dirty: true,
+        project: {
+          ...state.project,
+          types: defs.map((def) => {
+            if (def.id !== action.typeId) return def;
+            const names = new Set(def.fields.map((field) => field.name.toUpperCase()));
+            let index = def.fields.length + 1;
+            while (names.has(`FIELD${index}`)) index += 1;
+            return {
+              ...def,
+              fields: [...def.fields, { id: createId('udt-field'), name: `field${index}`, type: 'INT' }],
+            };
+          }),
+          updatedAt: nowIso(),
+        },
+      };
+    }
+    case 'type/updateField': {
+      const defs = state.project.types ?? [];
+      const patch = { ...action.patch };
+      if (typeof patch.name === 'string') {
+        const name = patch.name.trim();
+        if (!name || /^[0-9]/.test(name)) return state;
+        patch.name = name;
+      }
+      return {
+        ...state,
+        dirty: true,
+        project: {
+          ...state.project,
+          types: defs.map((def) =>
+            def.id === action.typeId
+              ? {
+                  ...def,
+                  fields: def.fields.map((field) => {
+                    if (field.id !== action.fieldId) return field;
+                    const upper = String(patch.name ?? field.name).toUpperCase();
+                    if (def.fields.some((item) => item.id !== field.id && item.name.toUpperCase() === upper)) return field;
+                    return { ...field, ...patch };
+                  }),
+                }
+              : def,
+          ),
+          updatedAt: nowIso(),
+        },
+      };
+    }
+    case 'type/deleteField': {
+      const defs = state.project.types ?? [];
+      return {
+        ...state,
+        dirty: true,
+        project: {
+          ...state.project,
+          types: defs.map((def) =>
+            def.id === action.typeId
+              ? { ...def, fields: def.fields.filter((field) => field.id !== action.fieldId) }
+              : def,
+          ),
+          updatedAt: nowIso(),
+        },
+      };
     }
 
     /* ---------------- 梯级（作用于当前 POU） ---------------- */

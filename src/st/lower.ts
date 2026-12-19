@@ -17,8 +17,15 @@ import { TYPE_BOOL, TYPE_TIME, TYPE_VOID } from '../ir/types';
 import { getPous } from '../project/pous';
 import type { LocalBinding, PouScope } from '../compiler/pouScope';
 import type { LocalSymbolInfo, XrefAccumulator } from '../compiler/lowerLd';
-import type { NamePath, StExpr, StPos, StStmt } from './ast';
+import type { NamePath, StAccess, StDesignator, StExpr, StPos, StStmt } from './ast';
 import { parseSt } from './parser';
+import {
+  elementaryInfo,
+  resolveDesignator,
+  type Designator,
+  type DesignatorAccess,
+  type ResolvedDesignator,
+} from '../compiler/dataTypes';
 import {
   MAX_LOOP_ITERATIONS,
   buildPinTable,
@@ -115,6 +122,10 @@ export class StLowerer {
       fieldOffset: binding.fieldOffset,
       tempSlot: binding.tempSlot,
       fbType: binding.fbType,
+      dataType: binding.dataType,
+      array: binding.array,
+      udt: binding.udt,
+      span: binding.span,
     };
   }
 
@@ -298,7 +309,7 @@ export class StLowerer {
   }
 
   private lowerAssign(stmt: Extract<StStmt, { kind: 'assign' }>): void {
-    const target = this.resolveTarget(stmt.target, stmt.range.start);
+    const target = this.resolveTarget(stmt.target.path, stmt.range.start, stmt.target.accesses);
     if (!target) {
       this.lowerExpr(stmt.value);
       return;
@@ -312,22 +323,179 @@ export class StLowerer {
       type: target.type,
       loc: this.loc(stmt.range.start),
       access: target.access,
-      comment: `ST 赋值 ${stmt.target.join('.')}`,
+      params: target.indexed
+        ? { space: target.indexed.space, area: target.indexed.area ?? '' }
+        : undefined,
+      comment: `ST 赋值 ${this.targetText(stmt.target)}`,
     });
     if (target.symbolId) this.xrefAcc(target.symbolId).writes.push(this.ref(stmt.range.start, index, 'ST 赋值写'));
+  }
+
+  private targetText(target: StDesignator): string {
+    return `${target.path.join('.')}${target.accesses
+      .map((access) => (access.kind === 'member' ? `.${access.name}` : '[…]'))
+      .join('')}`;
+  }
+
+  /** 用于诊断 / 注释的可读路径：运行期下标显示变量名而不是占位符 */
+  private accessText(path: NamePath, accesses: StAccess[]): string {
+    let text = path.join('.');
+    for (const access of accesses) {
+      text += access.kind === 'member' ? `.${access.name}` : `[${this.exprLabel(access.index)}]`;
+    }
+    return text;
+  }
+
+  private exprLabel(expr: StExpr): string {
+    if (expr.kind === 'literal') return String(expr.value);
+    if (expr.kind === 'path') return expr.path.join('.');
+    if (expr.kind === 'ref') {
+      return `${expr.path.join('.')}${expr.accesses
+        .map((access) => (access.kind === 'member' ? `.${access.name}` : `[${this.exprLabel(access.index)}]`))
+        .join('')}`;
+    }
+    if (expr.kind === 'call') return `${expr.callee.join('.')}(…)`;
+    if (expr.kind === 'unary') return `${expr.op}${this.exprLabel(expr.operand)}`;
+    return '表达式';
+  }
+
+  private constantOf(expr: StExpr): number | null {
+    if (expr.kind === 'literal') return typeof expr.value === 'number' ? expr.value : null;
+    if (expr.kind === 'unary') {
+      const inner = this.constantOf(expr.operand);
+      if (inner === null) return null;
+      return expr.op === '-' ? -inner : inner;
+    }
+    if (expr.kind === 'binary') {
+      const left = this.constantOf(expr.left);
+      const right = this.constantOf(expr.right);
+      if (left === null || right === null) return null;
+      if (expr.op === '+') return left + right;
+      if (expr.op === '-') return left - right;
+      if (expr.op === '*') return left * right;
+      if (expr.op === '/') return right === 0 ? null : Math.trunc(left / right);
+      if (expr.op === 'MOD') return right === 0 ? null : left % right;
+    }
+    return null;
+  }
+
+  private designatorAccesses(accesses: StAccess[]): DesignatorAccess[] {
+    return accesses.map((access) =>
+      access.kind === 'member'
+        ? { kind: 'member', name: access.name }
+        : { kind: 'index', raw: this.constantOf(access.index) === null ? '__runtime__' : String(this.constantOf(access.index)) },
+    );
+  }
+
+  private resolveLocalDesignator(binding: StBinding, path: NamePath, accesses: StAccess[]): ResolvedDesignator | null {
+    const combined: DesignatorAccess[] = [
+      ...path.slice(1).map((name) => ({ kind: 'member' as const, name })),
+      ...this.designatorAccesses(accesses),
+    ];
+    if (combined.length === 0) return null;
+    const designator: Designator = {
+      root: binding.name,
+      accesses: combined,
+      raw: path.join('.') + accesses.map((access) => (access.kind === 'member' ? `.${access.name}` : '[…]')).join(''),
+    };
+    const rootType = binding.dataType ?? elementaryInfo(binding.type);
+    const resolved = resolveDesignator(binding.name, rootType, binding.array, designator);
+    if (resolved.error) return null;
+    if (resolved.array || resolved.type.kind === 'udt') return null;
+    return resolved;
   }
 
   private resolveTarget(
     path: NamePath,
     pos: StPos,
-  ): { operand: Operand; type: TypeRef; storeOp: number; access?: Instr['access']; symbolId?: string } | null {
+    accesses: StAccess[] = [],
+  ): { operand: Operand; type: TypeRef; storeOp: number; access?: Instr['access']; symbolId?: string; indexed?: { space: 'local' | 'word'; area?: string } } | null {
     const name = upperName(path.join('.'));
     // 函数名赋值 = 写返回值（仅函数体内联时）
-    if (this.inlineFrame && path.length === 1 && name === upperName(this.inlineFrame.functionName)) {
+    if (this.inlineFrame && path.length === 1 && accesses.length === 0 && name === upperName(this.inlineFrame.functionName)) {
       return { operand: this.inlineFrame.returnOperand, type: this.inlineFrame.returnOperand.k === 'temp' ? this.inlineReturnType : TYPE_BOOL, storeOp: OP.MOV };
     }
-    const binding = this.bindings.get(name);
-    if (binding && path.length === 1) {
+    const rootBinding = this.bindings.get(upperName(path[0]));
+    if (rootBinding && rootBinding.kind !== 'instance' && (accesses.length > 0 || path.length > 1)) {
+      const resolved = this.resolveLocalDesignator(rootBinding, path, accesses);
+      if (!resolved) return null;
+      this.noteLocal(rootBinding);
+      if (resolved.dynamicIndex) {
+        const runtime = accesses.find((access) => access.kind === 'index' && this.constantOf(access.index) === null);
+        const indexOperand =
+          runtime && runtime.kind === 'index'
+            ? this.lowerExpr(runtime.index).operand
+            : constOf({ kind: 'elementary', id: 'DINT' }, 0);
+        const addr = this.newTemp();
+        this.push({
+          op: OP.INDEX_ADDR,
+          dst: addr,
+          a: indexOperand,
+          type: resolved.type.typeRef,
+          loc: this.loc(pos),
+          params: {
+            space: 'local',
+            base: rootBinding.fieldOffset ?? 0,
+            lower: resolved.dynamicIndex.lower,
+            upper: resolved.dynamicIndex.upper,
+            stride: resolved.dynamicIndex.stride,
+            offset: resolved.dynamicIndex.offsetAfter,
+            variable: rootBinding.name,
+          },
+          comment: `ST 数组下标 ${this.accessText(path, accesses)}`,
+        });
+        return {
+          operand: addr,
+          type: resolved.type.typeRef,
+          storeOp: OP.STORE_IDX,
+          access: { area: rootBinding.kind === 'temp' ? 'L' : 'FB', mode: 'write', visibility: 'IMMEDIATE' },
+          symbolId: this.localSymbolId(rootBinding),
+          indexed: { space: 'local' },
+        };
+      }
+      const operand: Operand = rootBinding.kind === 'temp'
+        ? { k: 'frame', index: (rootBinding.tempSlot ?? 0) + resolved.offset }
+        : { k: 'local', index: (rootBinding.fieldOffset ?? 0) + resolved.offset };
+      return {
+        operand,
+        type: resolved.type.typeRef,
+        storeOp: resolved.type.name === 'BOOL' ? OP.STORE_LOCAL : OP.MOV,
+        access: { area: rootBinding.kind === 'temp' ? 'L' : 'FB', mode: 'write', visibility: 'IMMEDIATE' },
+        symbolId: this.localSymbolId(rootBinding),
+      };
+    }
+
+    // 全局数组常量下标
+    if (accesses.length === 1 && accesses[0].kind === 'index' && path.length === 1 && !rootBinding) {
+      const resolvedAddress = resolveAddress(path[0]);
+      const variable = resolvedAddress ? this.env.project.variables.find((item) => item.address === resolvedAddress.canonical) : undefined;
+      const constant = this.constantOf(accesses[0].index);
+      if (resolvedAddress && variable?.array && constant !== null) {
+        const isWord = resolvedAddress.ref.width === 'WORD';
+        const offset = (constant - variable.array.lower) * (isWord && (variable.type === 'DINT' || variable.type === 'REAL') ? 2 : 1);
+        if (isWord) {
+          const area = resolvedAddress.ref.area as 'IW' | 'QW' | 'MW';
+          return {
+            operand: { k: 'word', area, word: resolvedAddress.ref.offset + offset },
+            type: typeOfStType(variable.type),
+            storeOp: OP.MOV,
+            access: { area, mode: 'write', visibility: area === 'QW' ? 'SCAN_END_COMMIT' : 'IMMEDIATE' },
+            symbolId: resolvedAddress.canonical,
+          };
+        }
+        const area = resolvedAddress.ref.area as 'I' | 'Q' | 'M';
+        return {
+          operand: { k: 'bit', area, bit: resolvedAddress.ref.offset + offset },
+          type: TYPE_BOOL,
+          storeOp: OP.STORE_BIT,
+          access: { area, mode: 'write', visibility: area === 'Q' ? 'SCAN_END_COMMIT' : 'IMMEDIATE' },
+          symbolId: resolvedAddress.canonical,
+        };
+      }
+    }
+
+    const binding = path.length === 1 ? this.bindings.get(name) : undefined;
+    if (binding) {
       if (binding.kind === 'instance') {
         this.error('E7004', `不能给功能块实例「${binding.name}」赋值；请用调用语句绑定引脚。`, pos);
         return null;
@@ -366,7 +534,7 @@ export class StLowerer {
         symbolId: resolved.canonical,
       };
     }
-    this.error('E7004', `赋值目标「${path.join('.')}」无法写入。期望局部变量、MW/QW 字地址或 M/Q 位地址。`, pos);
+    this.error('E7004', `赋值目标「${path.join('.')}」无法写入。期望局部变量、数组元素、UDT 字段、MW/QW 字地址或 M/Q 位地址。`, pos);
     return null;
   }
 
@@ -579,6 +747,8 @@ export class StLowerer {
       }
       case 'path':
         return this.lowerPath(expr.path, expr.range.start);
+      case 'ref':
+        return this.lowerPath(expr.path, expr.range.start, expr.accesses);
       case 'unary': {
         const inner = this.lowerExpr(expr.operand, expected);
         if (expr.op === 'NOT') {
@@ -668,7 +838,111 @@ export class StLowerer {
 
   /* ---------------- 路径 / 目标读写 ---------------- */
 
-  private lowerPath(path: NamePath, pos: StPos): { operand: Operand; type: TypeRef } {
+  private lowerPath(path: NamePath, pos: StPos, accesses: StAccess[] = []): { operand: Operand; type: TypeRef } {
+    const rootBinding = this.bindings.get(upperName(path[0]));
+    if (rootBinding && rootBinding.kind !== 'instance' && (accesses.length > 0 || path.length > 1)) {
+      const resolved = this.resolveLocalDesignator(rootBinding, path, accesses);
+      if (!resolved) {
+        this.error('E6029', `「${path.join('.')}」不是合法的数组元素 / UDT 字段访问；请检查下标与字段名。`, pos);
+        return { operand: constOf(TYPE_BOOL, false), type: TYPE_BOOL };
+      }
+      this.noteLocal(rootBinding);
+      if (resolved.dynamicIndex) {
+        const runtime = accesses.find((access) => access.kind === 'index' && this.constantOf(access.index) === null);
+        const indexOperand =
+          runtime && runtime.kind === 'index'
+            ? this.lowerExpr(runtime.index).operand
+            : constOf({ kind: 'elementary', id: 'DINT' }, 0);
+        const addr = this.newTemp();
+        this.push({
+          op: OP.INDEX_ADDR,
+          dst: addr,
+          a: indexOperand,
+          type: resolved.type.typeRef,
+          loc: this.loc(pos),
+          params: {
+            space: 'local',
+            base: rootBinding.fieldOffset ?? 0,
+            lower: resolved.dynamicIndex.lower,
+            upper: resolved.dynamicIndex.upper,
+            stride: resolved.dynamicIndex.stride,
+            offset: resolved.dynamicIndex.offsetAfter,
+            variable: rootBinding.name,
+          },
+          comment: `ST 数组下标 ${this.accessText(path, accesses)}`,
+        });
+        const dst = this.newTemp();
+        const index = this.push({
+          op: OP.LOAD_IDX,
+          dst,
+          a: addr,
+          type: resolved.type.typeRef,
+          loc: this.loc(pos),
+          params: { space: 'local' },
+          access: { area: rootBinding.kind === 'temp' ? 'L' : 'FB', mode: 'read', visibility: 'IMMEDIATE' },
+          comment: `ST 读 ${this.accessText(path, accesses)}`,
+        });
+        this.xrefAcc(this.localSymbolId(rootBinding)).reads.push(this.ref(pos, index, 'ST 读数组元素 / UDT 字段'));
+        return { operand: dst, type: resolved.type.typeRef };
+      }
+      const source: Operand = rootBinding.kind === 'temp'
+        ? { k: 'frame', index: (rootBinding.tempSlot ?? 0) + resolved.offset }
+        : { k: 'local', index: (rootBinding.fieldOffset ?? 0) + resolved.offset };
+      const dst = this.newTemp();
+      const index = this.push({
+        op: OP.LOAD_LOCAL,
+        dst,
+        a: source,
+        type: resolved.type.typeRef,
+        loc: this.loc(pos),
+        access: { area: rootBinding.kind === 'temp' ? 'L' : 'FB', mode: 'read', visibility: 'IMMEDIATE' },
+        comment: `ST 读 ${resolved.path}`,
+      });
+      this.xrefAcc(this.localSymbolId(rootBinding)).reads.push(this.ref(pos, index, 'ST 读数组元素 / UDT 字段'));
+      return { operand: dst, type: resolved.type.typeRef };
+    }
+    // 全局数组常量下标
+    if (!rootBinding && accesses.length === 1 && accesses[0].kind === 'index' && path.length === 1) {
+      const resolvedAddress = resolveAddress(path[0]);
+      const variable = resolvedAddress ? this.env.project.variables.find((item) => item.address === resolvedAddress.canonical) : undefined;
+      const constant = this.constantOf(accesses[0].index);
+      if (resolvedAddress && variable?.array && constant !== null) {
+        const isWord = resolvedAddress.ref.width === 'WORD';
+        const stride = isWord && (variable.type === 'DINT' || variable.type === 'REAL') ? 2 : 1;
+        const offset = (constant - variable.array.lower) * stride;
+        const dst = this.newTemp();
+        if (isWord) {
+          const area = resolvedAddress.ref.area as 'IW' | 'QW' | 'MW';
+          const index = this.push({
+            op: OP.MOV,
+            dst,
+            a: { k: 'word', area, word: resolvedAddress.ref.offset + offset },
+            type: typeOfStType(variable.type),
+            loc: this.loc(pos),
+            access: { area, mode: 'read', visibility: area === 'IW' ? 'SCAN_HEAD_LATCH' : area === 'QW' ? 'PREV_SCAN_COMMIT' : 'IMMEDIATE' },
+            comment: `ST 读数组 ${resolvedAddress.canonical}[${constant}]`,
+          });
+          this.xrefAcc(resolvedAddress.canonical).reads.push(this.ref(pos, index, 'ST 读全局数组元素'));
+          return { operand: dst, type: typeOfStType(variable.type) };
+        }
+        const area = resolvedAddress.ref.area as 'I' | 'Q' | 'M';
+        const index = this.push({
+          op: OP.LOAD_BIT,
+          dst,
+          a: { k: 'bit', area, bit: resolvedAddress.ref.offset + offset },
+          type: TYPE_BOOL,
+          loc: this.loc(pos),
+          access: { area, mode: 'read', visibility: area === 'I' ? 'SCAN_HEAD_LATCH' : area === 'Q' ? 'PREV_SCAN_COMMIT' : 'IMMEDIATE' },
+          comment: `ST 读数组 ${resolvedAddress.canonical}[${constant}]`,
+        });
+        this.xrefAcc(resolvedAddress.canonical).reads.push(this.ref(pos, index, 'ST 读全局数组元素'));
+        return { operand: dst, type: TYPE_BOOL };
+      }
+    }
+    return this.lowerPlainPath(path, pos);
+  }
+
+  private lowerPlainPath(path: NamePath, pos: StPos): { operand: Operand; type: TypeRef } {
     const first = upperName(path[0]);
     const binding = this.bindings.get(first);
     if (binding) {
@@ -1000,11 +1274,15 @@ export class StLowerer {
       const pin = pins.find((item) => upperName(item.name) === upperName(arg.name!));
       if (!pin) continue;
       if (pin.direction === 'OUT') {
-        if (arg.value.kind !== 'path') {
+        if (arg.value.kind !== 'path' && arg.value.kind !== 'ref') {
           this.error('E7004', `输出引脚「${pin.name}」必须绑定变量 / 地址。`, arg.range.start);
           continue;
         }
-        const target = this.resolveTarget(arg.value.path, arg.range.start);
+        const target = this.resolveTarget(
+          arg.value.path,
+          arg.range.start,
+          arg.value.kind === 'ref' ? arg.value.accesses : [],
+        );
         if (target) bindings.set(upperName(arg.name), target.operand);
       } else {
         bindings.set(upperName(arg.name), this.lowerExpr(arg.value, typeOfStType(pin.type)).operand);
@@ -1044,9 +1322,11 @@ export class StLowerer {
   }
 
   private resolveTargetForXref(expr: StExpr): { symbolId?: string } | null {
-    if (expr.kind !== 'path') return null;
+    if (expr.kind !== 'path' && expr.kind !== 'ref') return null;
     const binding = this.bindings.get(upperName(expr.path[0]));
-    if (binding && expr.path.length === 1) return { symbolId: this.localSymbolId(binding) };
+    if (binding && expr.path.length === 1 && (expr.kind === 'path' || expr.accesses.length === 0)) {
+      return { symbolId: this.localSymbolId(binding) };
+    }
     const resolved = resolveAddress(expr.path.join('.'));
     return resolved ? { symbolId: resolved.canonical } : null;
   }

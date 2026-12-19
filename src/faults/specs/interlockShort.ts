@@ -9,6 +9,7 @@
  */
 import type { FaultSpec, InterlockShortParams } from '../../types/faults';
 import type { LadderProject, Rung } from '../../types/project';
+import { allPouRungs } from '../../project/pous';
 import { firstInputContact, drivingRungs, findRungOf, isWriteElement } from '../projectQuery';
 
 interface InterlockPair {
@@ -30,7 +31,7 @@ export function interlockPairs(project: LadderProject): InterlockPair[] {
   const pairs: InterlockPair[] = [];
   const seen = new Set<string>();
 
-  project.rungs.forEach((rung) => {
+  allPouRungs(project).forEach((rung) => {
     const ownAddress = ownCoilAddress(rung);
     if (!ownAddress) return;
     rung.elements.forEach((element) => {

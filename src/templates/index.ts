@@ -13,5 +13,6 @@ export { pidThermal } from './pidThermal';
 export { instructionLab } from './instructionLab';
 export { trafficLight } from './trafficLight';
 export { brokenInterlockExample } from './brokenInterlockExample';
+export { recipeStorage } from './recipeStorage';
 export { buildProject } from './factory';
 export type { ElementSpec, ProjectSpec, RungSpec, VariableSpec } from './factory';

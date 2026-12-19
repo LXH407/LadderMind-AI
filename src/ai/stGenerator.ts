@@ -7,6 +7,7 @@
  */
 import type { LadderElement, LadderProject, Pou, Rung } from '../types';
 import { formatAddress, parseAddress } from '../utils/address';
+import { parseDesignator } from '../compiler/dataTypes';
 
 const WRITE_KINDS: ReadonlyArray<LadderElement['kind']> = [
   'COIL',
@@ -27,18 +28,38 @@ const WRITE_KINDS: ReadonlyArray<LadderElement['kind']> = [
 /** 当前转换的 POU 局部变量名（大写 → 原始写法），让生成结果保留 camelCase */
 let activeLocals = new Map<string, string>();
 
-/** ST 中的地址写法（IEC）；局部变量优先保留原始名称 */
+/** ST 中的地址写法（IEC）；局部变量 / 数组元素 / UDT 字段优先保留原始名称与下标 */
 function stAddress(address: string): string {
-  const local = activeLocals.get(address.trim().toUpperCase());
-  if (local) return local;
-  return formatAddress(address, 'iec');
+  const text = address.trim();
+  const designator = parseDesignator(text);
+  if (designator) {
+    const root = activeLocals.get(designator.root.toUpperCase());
+    if (root || designator.accesses.length > 0) {
+      let out = root ?? formatAddress(designator.root, 'iec');
+      for (const access of designator.accesses) {
+        out += access.kind === 'member' ? `.${access.name}` : `[${access.raw}]`;
+      }
+      return out;
+    }
+  }
+  return formatAddress(text, 'iec');
 }
 
 function stOperand(raw: string): string {
   const text = raw.trim();
   if (!text) return text;
-  const local = activeLocals.get(text.toUpperCase());
-  return local ?? text.toUpperCase();
+  const designator = parseDesignator(text);
+  if (designator) {
+    const local = activeLocals.get(designator.root.toUpperCase());
+    if (local || designator.accesses.length > 0) {
+      let out = local ?? designator.root.toUpperCase();
+      for (const access of designator.accesses) {
+        out += access.kind === 'member' ? `.${access.name}` : `[${access.raw}]`;
+      }
+      return out;
+    }
+  }
+  return text.toUpperCase();
 }
 
 function isWrite(element: LadderElement): boolean {

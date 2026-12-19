@@ -4,7 +4,7 @@
  * 数据来自 `compileProject().memoryMap`：区容量 / 高水位、位区与字区、
  * T / C 实例槽、临时栈与总字节数；占用条只用现有设计令牌的实色，不使用渐变。
  */
-import type { CompileStats, MemoryMap, MemSection, MemoryVisibility } from '../../ir/types';
+import type { CompileStats, MemSymbol, MemoryMap, MemSection, MemoryVisibility } from '../../ir/types';
 
 const VISIBILITY_LABEL: Record<MemoryVisibility, string> = {
   SCAN_HEAD_LATCH: '扫描头锁存',
@@ -23,6 +23,8 @@ const WIDTH_LABEL: Record<MemSection['width'], string> = {
 interface MemoryMapViewProps {
   memoryMap: MemoryMap;
   stats: CompileStats;
+  /** 符号表（数组 / UDT 折叠展示：元素数量 + 字节数） */
+  symbols?: MemSymbol[];
 }
 
 function ratio(used: number, count: number): number {
@@ -31,7 +33,7 @@ function ratio(used: number, count: number): number {
 }
 
 /** 内存映射：区容量与占用条 + 位区 / 字区 / 实例区 / 临时栈汇总 */
-export function MemoryMapView({ memoryMap, stats }: MemoryMapViewProps) {
+export function MemoryMapView({ memoryMap, stats, symbols = [] }: MemoryMapViewProps) {
   const bitSections = memoryMap.sections.filter((section) => section.width === 'BIT');
   const wordSections = memoryMap.sections.filter((section) => section.width === 'WORD');
   const bitUsed = bitSections.reduce((sum, section) => sum + section.used, 0);
@@ -42,6 +44,7 @@ export function MemoryMapView({ memoryMap, stats }: MemoryMapViewProps) {
   const counterSection = memoryMap.sections.find((section) => section.area === 'C');
   const fbSection = memoryMap.sections.find((section) => section.area === 'FB');
   const fbInstances = memoryMap.instances.filter((instance) => instance.area === 'FB');
+  const dataSymbols = symbols.filter((symbol) => symbol.elements !== undefined || symbol.members !== undefined);
 
   const cards: Array<{ key: string; label: string; value: string; hint: string }> = [
     {
@@ -144,6 +147,47 @@ export function MemoryMapView({ memoryMap, stats }: MemoryMapViewProps) {
           </tbody>
         </table>
       </div>
+
+      {dataSymbols.length > 0 ? (
+        <div className="lm-eng__table-scroll" data-panel="data-symbols">
+          <table className="lm-eng__table lm-eng__table--mem">
+            <thead>
+              <tr>
+                <th scope="col">数组 / UDT 符号</th>
+                <th scope="col">区</th>
+                <th scope="col">基址（字段）</th>
+                <th scope="col">字节偏移</th>
+                <th scope="col">元素 / 字段</th>
+                <th scope="col">元素字节</th>
+                <th scope="col">总字节</th>
+                <th scope="col">说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              {dataSymbols.map((symbol) => (
+                <tr className="lm-eng__row" key={symbol.symbolId} data-symbol={symbol.symbolId}>
+                  <td className="lm-eng__mono">
+                    {symbol.path ?? symbol.symbolId}
+                    {symbol.arrayRange ? `[${symbol.arrayRange.lower}..${symbol.arrayRange.upper}]` : ''}
+                  </td>
+                  <td>
+                    <span className={`lm-eng__area lm-eng__area--${symbol.area.toLowerCase()}`}>{symbol.area}</span>
+                  </td>
+                  <td className="lm-eng__mono">{symbol.offset}</td>
+                  <td className="lm-eng__mono">{symbol.byteOffset ?? symbol.offset * 16} B</td>
+                  <td className="lm-eng__mono">{symbol.elements !== undefined ? `${symbol.elements} 个元素` : `${symbol.members?.length ?? 0} 个字段`}</td>
+                  <td className="lm-eng__mono">{symbol.elementBytes ?? '—'}</td>
+                  <td className="lm-eng__mono">{Math.round(symbol.bits / 8)} B</td>
+                  <td className="lm-eng__comment">
+                    {symbol.members?.map((member) => `${member.name}@${member.offset}(${member.typeName})`).join('、') ??
+                      (symbol.arrayRange ? `ARRAY[${symbol.arrayRange.lower}..${symbol.arrayRange.upper}] · 步长 ${symbol.stride ?? 1}` : '—')}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
 
       {fbInstances.length > 0 ? (
         <div className="lm-eng__table-scroll" data-panel="fb-instances">

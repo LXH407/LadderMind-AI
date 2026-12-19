@@ -1,5 +1,9 @@
+import { Fragment, useState } from 'react';
 import type { VariableRowData } from '../../types';
-import { useAddressConvention } from '../../hooks/useAddressDisplay';
+import { useAddressConvention, useFormatAddress } from '../../hooks/useAddressDisplay';
+import { simStore } from '../../store/simStore';
+import { useStoreSelector } from '../../store/hooks';
+import { formatValue } from '../../utils/format';
 import VariableRow from './VariableRow';
 
 interface VariableTableProps {
@@ -11,6 +15,55 @@ interface VariableTableProps {
 /** 表头吸顶，宽度不足时在表格容器内部横向滚动（页面不出现横向溢出） */
 export function VariableTable({ rows, highlightAddress = null }: VariableTableProps) {
   const convention = useAddressConvention();
+  const format = useFormatAddress();
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const words = useStoreSelector(simStore, (state) => state.words);
+  const io = useStoreSelector(simStore, (state) => state.io);
+
+  const toggle = (id: string) => {
+    setExpanded((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  /** 元素值：字区按字步长读 words，位区读 IO 映像 */
+  const elementValue = (row: VariableRowData, index: number): boolean | number => {
+    const variable = row.variable;
+    const range = variable.array;
+    if (!range) return 0;
+    const base = Number(variable.address.replace(/\D/g, ''));
+    const stride = variable.area === 'IW' || variable.area === 'QW' || variable.area === 'MW'
+      ? variable.type === 'DINT' || variable.type === 'REAL'
+        ? 2
+        : 1
+      : 1;
+    const offset = base + (index - range.lower) * stride;
+    if (variable.area === 'IW' || variable.area === 'QW' || variable.area === 'MW') {
+      return words[variable.area]?.[offset] ?? 0;
+    }
+    const bits =
+      variable.area === 'X' ? io.inputs : variable.area === 'Y' ? io.outputs : io.internal;
+    return Boolean(bits[offset]);
+  };
+
+  const elementAddress = (row: VariableRowData, index: number): string => {
+    const variable = row.variable;
+    const base = Number(variable.address.replace(/\D/g, ''));
+    const stride = variable.area === 'IW' || variable.area === 'QW' || variable.area === 'MW'
+      ? variable.type === 'DINT' || variable.type === 'REAL'
+        ? 2
+        : 1
+      : 1;
+    const offset = base + (index - variable.array!.lower) * stride;
+    if (variable.area === 'IW' || variable.area === 'QW' || variable.area === 'MW') {
+      return format(`${variable.area}${offset}`);
+    }
+    return format(`${variable.area}${offset}`);
+  };
+
   return (
     <div className="lm-var-table__scroll">
       <table className="lm-var-table">
@@ -42,13 +95,42 @@ export function VariableTable({ rows, highlightAddress = null }: VariableTablePr
               </td>
             </tr>
           ) : (
-            rows.map((row) => (
-              <VariableRow
-                key={row.variable.id}
-                row={row}
-                highlight={Boolean(highlightAddress && highlightAddress === row.variable.address)}
-              />
-            ))
+            rows.map((row) => {
+              const range = row.variable.array;
+              const isOpen = expanded.has(row.variable.id);
+              return (
+                <Fragment key={row.variable.id}>
+                  <VariableRow
+                    row={row}
+                    highlight={Boolean(highlightAddress && highlightAddress === row.variable.address)}
+                    expandable={Boolean(range)}
+                    expanded={isOpen}
+                    onToggle={() => toggle(row.variable.id)}
+                  />
+                  {range && isOpen
+                    ? Array.from({ length: range.upper - range.lower + 1 }, (_, offset) => {
+                        const index = range.lower + offset;
+                        const value = elementValue(row, index);
+                        return (
+                          <tr key={`${row.variable.id}-${index}`} className="lm-var-row lm-var-row--element">
+                            <td>
+                              <span className="lm-var-row__element-addr">{elementAddress(row, index)}</span>
+                            </td>
+                            <td className="lm-var-row__name">元素 [{index}]</td>
+                            <td className="lm-var-row__type">{row.variable.type}</td>
+                            <td>
+                              <span className={`lm-value${Number(value) !== 0 ? ' is-true' : ''}`}>
+                                {formatValue(value, row.variable.type)}
+                              </span>
+                            </td>
+                            <td colSpan={3} />
+                          </tr>
+                        );
+                      })
+                    : null}
+                </Fragment>
+              );
+            })
           )}
         </tbody>
       </table>

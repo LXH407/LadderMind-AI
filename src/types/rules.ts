@@ -30,6 +30,9 @@ export interface RuleIssue {
   title: string;
   description: string;
   rungId?: string;
+  /** 所属 POU（多 POU 扫描时由规则注册表补齐） */
+  pouId?: string;
+  pouName?: string;
   /** 梯级序号（1-based，展示用） */
   rungIndex?: number;
   elementId?: string;

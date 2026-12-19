@@ -20,6 +20,7 @@ import type {
   Variable,
 } from '../types';
 import { buildAddressIndex, buildRungByElementId, buildVariableByAddress } from './helpers';
+import { allPouRungs, getPous } from '../project/pous';
 
 const rules = new Map<string, RuleDefinition>();
 
@@ -54,14 +55,19 @@ export function createRuleContext(
   simValues?: Record<string, boolean | number>,
 ): RuleContext {
   const effectiveVariables = variables ?? project.variables;
-  const effectiveProject =
-    effectiveVariables === project.variables ? project : { ...project, variables: effectiveVariables };
+  // 规则 / 诊断扫描全部 POU 的梯形图体（不再只看 MAIN）；MAIN 的镜像 rungs 不重复计入。
+  const scanRungs = allPouRungs(project);
+  const scanProject: LadderProject = {
+    ...project,
+    variables: effectiveVariables,
+    rungs: scanRungs.length > 0 ? scanRungs : project.rungs,
+  };
   return {
-    project: effectiveProject,
+    project: scanProject,
     simValues,
     variables: effectiveVariables,
-    addressIndex: buildAddressIndex(effectiveProject),
-    rungByElementId: buildRungByElementId(effectiveProject),
+    addressIndex: buildAddressIndex(scanProject),
+    rungByElementId: buildRungByElementId(scanProject),
     variableByAddress: buildVariableByAddress(effectiveVariables),
     now: new Date().toISOString(),
   };
@@ -80,6 +86,10 @@ function sortIssues(issues: RuleIssue[]): RuleIssue[] {
 /** 在给定上下文上执行全部已注册规则（单条规则异常不影响其它规则） */
 export function runRulesInContext(context: RuleContext): RuleIssue[] {
   const issues: RuleIssue[] = [];
+  const rungPou = new Map<string, { id: string; name: string }>();
+  for (const pou of getPous(context.project)) {
+    for (const rung of pou.rungs) rungPou.set(rung.id, { id: pou.id, name: pou.name });
+  }
   for (const rule of rules.values()) {
     try {
       const produced = rule.check(context);
@@ -92,8 +102,11 @@ export function runRulesInContext(context: RuleContext): RuleIssue[] {
             console.warn(`[rules] 规则 ${rule.id} 的修复器执行失败：${issue.id}`, error);
           }
         }
+        const pou = issue.rungId ? rungPou.get(issue.rungId) : undefined;
         issues.push({
           ...issue,
+          pouId: issue.pouId ?? pou?.id,
+          pouName: issue.pouName ?? pou?.name,
           fix,
           detectedAt: issue.detectedAt ?? context.now,
         });

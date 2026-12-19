@@ -29,6 +29,8 @@ export const OP = {
   STORE_LOCAL: 0x0141,
   SET_LOCAL: 0x0142,
   RST_LOCAL: 0x0143,
+  /** 数组下标地址计算：dst ← base + (index - lower) × stride + offset（带边界检查与钳制） */
+  INDEX_ADDR: 0x0144,
 
   // 组 0x02：定时器
   TON: 0x0201,
@@ -90,6 +92,12 @@ export const OP = {
 
   // 组 0x09：功能块
   PID: 0x0901,
+
+  // 组 0x0A：数组 / UDT 间接访问
+  /** dst ← fields/words[addr]（addr 由 INDEX_ADDR 计算） */
+  LOAD_IDX: 0x0A02,
+  /** fields/words[addr] ← a（addr 由 INDEX_ADDR 计算） */
+  STORE_IDX: 0x0A03,
 } as const satisfies Record<string, Opcode>;
 
 export type OpName = keyof typeof OP;
@@ -126,6 +134,7 @@ export const OP_META: Record<number, OpMeta> = {
   [OP.STORE_LOCAL]: { mnemonic: 'STORE_LOCAL', group: 'BIT', operands: 'dst,src', touchesMemory: true },
   [OP.SET_LOCAL]: { mnemonic: 'SET_LOCAL', group: 'BIT', operands: 'dst,a', touchesMemory: true },
   [OP.RST_LOCAL]: { mnemonic: 'RST_LOCAL', group: 'BIT', operands: 'dst,a', touchesMemory: true },
+  [OP.INDEX_ADDR]: { mnemonic: 'INDEX_ADDR', group: 'BIT', operands: 'dst,index', touchesMemory: false },
   [OP.TON]: { mnemonic: 'TON', group: 'TIMER', operands: 'inst,a,b', touchesMemory: true },
   [OP.TOF]: { mnemonic: 'TOF', group: 'TIMER', operands: 'inst,a,b', touchesMemory: true },
   [OP.TP]: { mnemonic: 'TP', group: 'TIMER', operands: 'inst,a,b', touchesMemory: true },
@@ -157,6 +166,8 @@ export const OP_META: Record<number, OpMeta> = {
   [OP.ROR]: { mnemonic: 'ROR', group: 'BITWISE', operands: 'dst,a,b,en', touchesMemory: true },
   [OP.MOV]: { mnemonic: 'MOV', group: 'MOVE', operands: 'dst,a,en', touchesMemory: true },
   [OP.PID]: { mnemonic: 'PID', group: 'MISC', operands: 'inst,pv,sp,mv', touchesMemory: true },
+  [OP.LOAD_IDX]: { mnemonic: 'LOAD_IDX', group: 'MOVE', operands: 'dst,addr', touchesMemory: true },
+  [OP.STORE_IDX]: { mnemonic: 'STORE_IDX', group: 'MOVE', operands: 'addr,a', touchesMemory: true },
   [OP.JMP]: { mnemonic: 'JMP', group: 'CONTROL', operands: 'label', touchesMemory: false },
   [OP.JMPC]: { mnemonic: 'JMPC', group: 'CONTROL', operands: 'label,a', touchesMemory: false },
   [OP.CALL]: { mnemonic: 'CALL', group: 'CONTROL', operands: 'inst,fb,enable', touchesMemory: true },

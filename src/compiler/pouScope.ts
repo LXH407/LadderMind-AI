@@ -14,6 +14,13 @@ import type { LadderProject, LocalVarSection, LocalVariable, Pou } from '../type
 import { getPous } from '../project/pous';
 import { builtinFbType, isBuiltinFbType, isElementaryType } from '../fblib';
 import type { CompileError } from '../ir/types';
+import {
+  buildDataTypeTable,
+  localVariableType,
+  type DataArrayInfo,
+  type DataTypeInfo,
+  type DataTypeTable,
+} from './dataTypes';
 
 /** 每个实例字段占用的字节数（与 T/C 实例粒度对齐） */
 export const FB_FIELD_BYTES = 16;
@@ -35,6 +42,14 @@ export interface LocalBinding {
   fieldCount?: number;
   /** temp：帧内下标（已加在 VAR_TEMP 基址上，由 lowering 填入） */
   tempSlot?: number;
+  /** 数组 / UDT 的类型信息（标量为 undefined） */
+  dataType?: DataTypeInfo;
+  /** 数组变量的数组信息（含元素类型与步长） */
+  array?: DataArrayInfo;
+  /** UDT 变量的类型名（大写） */
+  udt?: string;
+  /** 该变量占用的字段数（标量 = 1，数组 = count × stride，UDT = 字段总数） */
+  span?: number;
 }
 
 export interface PouScope {
@@ -69,16 +84,24 @@ export interface ProjectLayout {
   instances: FbInstanceAlloc[];
   fieldCount: number;
   errors: CompileError[];
+  /** 项目级 UDT 表（类型名大写 → 布局） */
+  types: Map<string, DataTypeInfo>;
 }
 
 /**
  * 计算一个 POU 的局部变量布局（相对偏移）。
  * FUNCTION_BLOCK 模板与 PROGRAM 块共用这一套规则。
+ *
+ * 数组 / UDT：
+ * - 标量占 1 个 16B 字段；数组元素连续排布（步长 = 元素字段数）；
+ * - UDT 字段按声明顺序展开，每个字段 16B 对齐；
+ * - VAR_TEMP 只允许基本类型标量（每次调用清零），数组 / UDT 报 E6027。
  */
 function layoutPou(
   _project: LadderProject,
   pou: Pou,
   userFbs: Map<string, Pou>,
+  types: Map<string, DataTypeInfo>,
   errors: CompileError[],
   stack: string[],
 ): { bindings: Map<string, LocalBinding>; order: LocalBinding[]; fieldCount: number; tempCount: number } {
@@ -118,11 +141,11 @@ function layoutPou(
 
     const type = variable.type.trim().toUpperCase();
     if (variable.section === 'VAR_TEMP') {
-      if (!isElementaryType(type)) {
+      if (!isElementaryType(type) || variable.array) {
         errors.push({
-          code: 'E6013',
+          code: 'E6027',
           severity: 'error',
-          message: `${pou.name} 的 VAR_TEMP 变量「${variable.name}」类型为「${variable.type}」。临时变量只支持基本类型（BOOL / INT / DINT / REAL / TIME / WORD）；请改类型或移到 VAR 区。`,
+          message: `${pou.name} 的 VAR_TEMP 变量「${variable.name}」声明为${variable.array ? '数组 / UDT' : `类型「${variable.type}」`}。临时变量只支持基本类型标量（BOOL / INT / DINT / REAL / TIME / WORD）；请改类型或移到 VAR 区。`,
           pouId: pou.id,
         });
       }
@@ -133,10 +156,21 @@ function layoutPou(
         type,
         kind: 'temp',
         tempSlot: tempCount,
+        span: 1,
       };
       tempCount += 1;
       bindings.set(upper, binding);
       order.push(binding);
+      continue;
+    }
+
+    if (variable.array && (isBuiltinFbType(type) || userFbs.has(type))) {
+      errors.push({
+        code: 'E6028',
+        severity: 'error',
+        message: `${pou.name} 的变量「${variable.name}」把功能块类型「${variable.type}」声明为数组。v1 不支持 FB 实例数组；请逐个声明实例。`,
+        pouId: pou.id,
+      });
       continue;
     }
 
@@ -151,6 +185,7 @@ function layoutPou(
         fieldOffset: cursor,
         fbType: type,
         fieldCount: def.fieldCount,
+        span: def.fieldCount,
       };
       cursor += def.fieldCount;
       bindings.set(upper, binding);
@@ -169,7 +204,7 @@ function layoutPou(
         });
         continue;
       }
-      const nested = layoutPou(_project, userFb, userFbs, errors, [...stack, type]);
+      const nested = layoutPou(_project, userFb, userFbs, types, errors, [...stack, type]);
       const binding: LocalBinding = {
         name: variable.name,
         upper,
@@ -179,6 +214,7 @@ function layoutPou(
         fieldOffset: cursor,
         fbType: type,
         fieldCount: nested.fieldCount,
+        span: nested.fieldCount,
       };
       cursor += nested.fieldCount;
       bindings.set(upper, binding);
@@ -186,16 +222,27 @@ function layoutPou(
       continue;
     }
 
-    if (!isElementaryType(type)) {
+    // 数组 / UDT / 基本类型标量
+    const udt = types.get(type);
+    if (!isElementaryType(type) && !udt) {
       errors.push({
         code: 'E6005',
         severity: 'error',
-        message: `${pou.name} 的局部变量「${variable.name}」类型「${variable.type}」未定义。期望 BOOL / INT / DINT / REAL / TIME / WORD 或已定义的 FUNCTION_BLOCK 名称；请修正类型。`,
+        message: `${pou.name} 的局部变量「${variable.name}」类型「${variable.type}」未定义。期望 BOOL / INT / DINT / REAL / TIME / WORD、已定义的 TYPE（UDT）或 FUNCTION_BLOCK 名称；请修正类型。`,
         pouId: pou.id,
       });
       continue;
     }
-
+    if (variable.array && variable.array.lower > variable.array.upper) {
+      errors.push({
+        code: 'E6023',
+        severity: 'error',
+        message: `${pou.name} 的数组「${variable.name}」上下界 ${variable.array.lower}..${variable.array.upper} 非法。期望下界 ≤ 上界；请修正。`,
+        pouId: pou.id,
+      });
+      continue;
+    }
+    const info = localVariableType(_project, variable, types);
     const binding: LocalBinding = {
       name: variable.name,
       upper,
@@ -203,8 +250,12 @@ function layoutPou(
       type,
       kind: 'scalar',
       fieldOffset: cursor,
+      dataType: info.element,
+      array: info.array,
+      udt: udt ? type : undefined,
+      span: info.fieldCount,
     };
-    cursor += 1;
+    cursor += info.fieldCount;
     bindings.set(upper, binding);
     order.push(binding);
   }
@@ -235,6 +286,8 @@ export interface FbTypeTemplate {
 export function buildProjectLayout(project: LadderProject): ProjectLayout {
   const pous = getPous(project);
   const errors: CompileError[] = [];
+  const typeTable: DataTypeTable = buildDataTypeTable(project);
+  const types = typeTable.types;
   const userFbs = new Map<string, Pou>();
   for (const pou of pous) {
     if (pou.kind !== 'FUNCTION_BLOCK') continue;
@@ -254,7 +307,7 @@ export function buildProjectLayout(project: LadderProject): ProjectLayout {
   // FB 类型模板（先算模板，再分配实例）
   const templates = new Map<string, FbTypeTemplate>();
   for (const [name, pou] of userFbs) {
-    const laid = layoutPou(project, pou, userFbs, errors, [name]);
+    const laid = layoutPou(project, pou, userFbs, types, errors, [name]);
     templates.set(name, { name, pou, ...laid });
   }
 
@@ -307,7 +360,7 @@ export function buildProjectLayout(project: LadderProject): ProjectLayout {
       continue;
     }
     if (pou.kind !== 'PROGRAM') continue;
-    const laid = layoutPou(project, pou, userFbs, errors, []);
+    const laid = layoutPou(project, pou, userFbs, types, errors, []);
     const scope: PouScope = {
       pou,
       bindings: laid.bindings,
@@ -321,7 +374,7 @@ export function buildProjectLayout(project: LadderProject): ProjectLayout {
     cursor += laid.fieldCount;
   }
 
-  return { scopes, instances, fieldCount: cursor, errors };
+  return { scopes, instances, fieldCount: cursor, errors, types };
 }
 
 /** 取实例的字段显示名（MAIN.MyTimer.ET 之类，指令表与内存映射用） */

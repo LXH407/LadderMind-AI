@@ -12,6 +12,7 @@ import { scanOnce } from '../engine/scanCycle';
 import { createPlantState } from '../engine/plantModels';
 import { listFaultSpecs } from './registry';
 import { applyShadowPatches } from './shadow';
+import { allPouRungs } from '../project/pous';
 
 export interface ProjectGate {
   ok: boolean;
@@ -178,14 +179,14 @@ export function buildPatches(spec: FaultSpec, params: FaultParams, project: Ladd
     const elementIds = Array.from(new Set([params.bypassElementId, ...((params as { bypassElementIds?: string[] }).bypassElementIds ?? [])]));
     const patches: ShadowPatch[] = [];
     elementIds.forEach((elementId) => {
-      const rung = project.rungs.find((item) => item.elements.some((element) => element.id === elementId));
+      const rung = allPouRungs(project).find((item) => item.elements.some((element) => element.id === elementId));
       if (!rung) return;
       patches.push({ elementId, rungId: rung.id, field: 'bypass', to: true });
     });
     return patches;
   }
   if (spec.id === 'coil-tamper' && 'coilElementId' in params) {
-    const rung = project.rungs.find((item) =>
+    const rung = allPouRungs(project).find((item) =>
       item.elements.some((element) => element.id === params.coilElementId),
     );
     if (!rung) return [];
@@ -210,7 +211,7 @@ export function assertSolvable(candidate: FaultCandidate): boolean {
 let cache: { key: string; pool: FaultCandidate[] } | null = null;
 
 function poolKey(project: LadderProject): string {
-  return `${project.id}:${project.updatedAt}:${project.rungs.length}:${project.variables.length}`;
+  return `${project.id}:${project.updatedAt}:${allPouRungs(project).length}:${project.variables.length}:${project.types?.length ?? 0}`;
 }
 
 /** 构建可解候选池（按项目缓存；按钮禁用态与抽题共用） */

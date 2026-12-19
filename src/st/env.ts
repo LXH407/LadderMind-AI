@@ -11,6 +11,7 @@ import { builtinFbType, isBuiltinFbType } from '../fblib';
 import { getPous } from '../project/pous';
 import type { LocalBinding, PouScope } from '../compiler/pouScope';
 import { isElementaryType } from '../fblib';
+import type { DataArrayInfo, DataTypeInfo } from '../compiler/dataTypes';
 
 /** WHILE 运行期迭代上限（超限触发一次 R1001 诊断并退出，不让浏览器挂死） */
 export const MAX_LOOP_ITERATIONS = 10_000;
@@ -30,6 +31,12 @@ export interface StBinding {
   tempSlot?: number;
   /** 实例的 FB 类型 */
   fbType?: string;
+  /** 数组 / UDT 类型信息 */
+  dataType?: DataTypeInfo;
+  array?: DataArrayInfo;
+  udt?: string;
+  /** 变量占用的字段数 */
+  span?: number;
 }
 
 export function upperName(name: string): string {
@@ -79,11 +86,27 @@ function fromLocalBinding(binding: LocalBinding): StBinding {
     fieldOffset: binding.fieldOffset,
     tempSlot: binding.tempSlot,
     fbType: binding.fbType,
+    dataType: binding.dataType,
+    array: binding.array,
+    udt: binding.udt,
+    span: binding.span,
   };
 }
 
 /** 局部声明类型 → IR 类型（与 lowerLd.typeOfLocal 口径一致） */
 export function typeOfStBinding(binding: StBinding): TypeRef {
+  if (binding.dataType) {
+    if (binding.array) {
+      return {
+        kind: 'array',
+        arrayId: `${binding.name}[${binding.array.lower}..${binding.array.upper}]`,
+        lower: binding.array.lower,
+        upper: binding.array.upper,
+        element: binding.dataType.typeRef,
+      };
+    }
+    return binding.dataType.typeRef;
+  }
   return typeOfStType(binding.type, binding.kind === 'instance' ? binding.fbType ?? binding.type : undefined);
 }
 

@@ -58,6 +58,8 @@ export interface VariableSpec {
   address: string;
   name: string;
   type?: VariableType;
+  /** 一维数组上下界（可选） */
+  array?: { lower: number; upper: number };
   initial?: boolean | number;
   presetMs?: number;
   origin?: VariableOrigin;
@@ -132,6 +134,7 @@ export function buildProject(spec: ProjectSpec): LadderProject {
       area,
       name: variableSpec.name,
       type,
+      array: variableSpec.array,
       value: initialValue,
       presetMs: variableSpec.presetMs,
       origin: variableSpec.origin ?? 'template',

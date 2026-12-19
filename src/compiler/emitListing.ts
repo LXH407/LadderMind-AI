@@ -393,10 +393,18 @@ export function fingerprintOfModule(
   pous: IRPou[],
   globals: VarDecl[],
   memoryMap: MemoryMap,
+  types: Array<{ name: string; fields: Array<{ name: string; type: string; array?: { lower: number; upper: number } }> }> = [],
 ): string {
   const payload = {
     irVersion: IR_VERSION,
     compilerVersion: COMPILER_VERSION,
+    // 类型定义参与指纹：字段名 / 字段类型 / 数组上下界任一变化都必须改变指纹
+    types: types
+      .map((def) => [
+        def.name.toUpperCase(),
+        def.fields.map((field) => [field.name.toUpperCase(), field.type.toUpperCase(), field.array ? [field.array.lower, field.array.upper] : null]),
+      ])
+      .sort((left, right) => String(left[0]).localeCompare(String(right[0]))),
     pous: pous.map((pou) => normalizePou(pou)),
     globals: globals.map((decl) => [
       decl.id,

@@ -35,6 +35,7 @@ import { getPous, pouBodyKind } from '../project/pous';
 import type { AllocationResult } from './allocate';
 import type { TypecheckResult } from './typecheck';
 import type { LocalBinding, PouScope } from './pouScope';
+import { elementaryInfo, parseDesignator, resolveDesignator } from './dataTypes';
 import { lowerStPou } from '../st/lower';
 
 export interface LowerOptions {
@@ -201,9 +202,29 @@ interface ResolvedLocal {
 
 /** 元素地址 → 局部变量（大小写不敏感；找不到返回 null） */
 function resolveLocal(scope: PouScope, raw: string): LocalBinding | null {
-  const key = raw.trim().toUpperCase();
-  if (!key) return null;
-  return scope.bindings.get(key) ?? null;
+  const designator = parseDesignator(raw);
+  if (!designator) return null;
+  const binding = scope.bindings.get(designator.root.toUpperCase()) ?? null;
+  if (!binding) return null;
+  if (designator.accesses.length === 0) return binding;
+  if (binding.kind === 'instance') return null;
+  // 数组元素 / UDT 字段：常量下标直接折算成字段偏移（LD 元件只支持常量下标）
+  const resolved = resolveDesignator(
+    binding.name,
+    binding.dataType ?? elementaryInfo(binding.type),
+    binding.array,
+    designator,
+  );
+  if (resolved.error || resolved.array || resolved.type.kind === 'udt' || resolved.dynamicIndex) return null;
+  return {
+    ...binding,
+    type: resolved.type.name,
+    fieldOffset: (binding.fieldOffset ?? 0) + resolved.offset,
+    dataType: resolved.type,
+    array: undefined,
+    udt: undefined,
+    span: 1,
+  };
 }
 
 /**

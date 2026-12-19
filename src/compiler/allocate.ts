@@ -28,6 +28,7 @@ import { ELEMENTARY_BITS, TYPE_BOOL } from '../ir/types';
 import { BUILTIN_FB_TYPES, builtinFbType, isBuiltinFbType } from '../fblib';
 import type { TypecheckResult } from './typecheck';
 import { buildProjectLayout, FB_FIELD_BYTES, type PouScope } from './pouScope';
+import { buildDataTypeTable, type DataFieldInfo } from './dataTypes';
 
 /** 定时器/计数器实例大小（字节，16 字节对齐） */
 export const INSTANCE_BYTES = 16;
@@ -108,6 +109,7 @@ function typeOfVariable(variable: Variable | undefined, instanceFb?: string): Ty
   if (variable?.type === 'INT') return { kind: 'elementary', id: 'INT' };
   if (variable?.type === 'DINT') return { kind: 'elementary', id: 'DINT' };
   if (variable?.type === 'REAL') return { kind: 'elementary', id: 'REAL' };
+  if (variable?.type === 'TIME') return { kind: 'elementary', id: 'TIME' };
   if (variable?.type === 'TIMER') return { kind: 'fb', fbTypeId: 'TON' };
   if (variable?.type === 'COUNTER') return { kind: 'fb', fbTypeId: 'CTU' };
   if (variable?.type === 'PID') return { kind: 'fb', fbTypeId: 'PID' };
@@ -140,6 +142,8 @@ interface PendingSymbol {
   counterPreset?: number;
   /** PID 整定参数 */
   pidConfig?: PidInstanceConfig;
+  /** 全局数组：元素个数 / 步长 / 单元素字节 */
+  array?: { lower: number; upper: number; count: number; stride: number; elementBytes: number; elementType: string };
 }
 
 /**
@@ -157,6 +161,7 @@ export function allocate(
   const layout = buildProjectLayout(project);
 
   // 1. 变量表声明（含未被梯级引用的地址：变量监视需要）
+  const typeTable = buildDataTypeTable(project).types;
   for (const variable of project.variables) {
     const resolved = resolveAddress(variable.address);
     if (!resolved) continue;
@@ -165,6 +170,67 @@ export function allocate(
     // C0.Q / C0.CV 是实例成员，共享 C0 的符号与实例槽
     const canonical = resolved.canonical;
     if (pending.has(canonical)) continue;
+    let array: PendingSymbol['array'];
+    if (variable.array) {
+      const lower = Math.trunc(variable.array.lower);
+      const upper = Math.trunc(variable.array.upper);
+      if (lower > upper) {
+        errors.push({
+          code: 'E6023',
+          severity: 'error',
+          message: `全局数组「${variable.address}」的上下界 ${lower}..${upper} 非法。期望下界 ≤ 上界；请修正变量表。`,
+          address: canonical,
+        });
+        continue;
+      }
+      if (typeTable.has(variable.type.toUpperCase())) {
+        errors.push({
+          code: 'E6025',
+          severity: 'error',
+          message: `全局变量「${variable.address}」使用了 UDT 类型「${variable.type}」。全局 UDT 变量不支持；请在 POU 局部变量表声明（作为 FB 字段 / 实例区数据），或改为基本类型数组。`,
+          address: canonical,
+        });
+        continue;
+      }
+      const bitArea = resolved.ref.area === 'I' || resolved.ref.area === 'Q' || resolved.ref.area === 'M';
+      const wordArea = resolved.ref.area === 'IW' || resolved.ref.area === 'QW' || resolved.ref.area === 'MW';
+      if (!bitArea && !wordArea) {
+        errors.push({
+          code: 'E6024',
+          severity: 'error',
+          message: `全局数组「${variable.address}」只能声明在 I/Q/M 位区（BOOL）或 IW/QW/MW 字区（INT/DINT/REAL/TIME/WORD）；实际落在 ${resolved.ref.area} 区。`,
+          address: canonical,
+        });
+        continue;
+      }
+      if (bitArea && variable.type !== 'BOOL') {
+        errors.push({
+          code: 'E6024',
+          severity: 'error',
+          message: `位区数组「${variable.address}」的元素类型必须是 BOOL，实际为 ${variable.type}。请改到字区或把元素类型改为 BOOL。`,
+          address: canonical,
+        });
+        continue;
+      }
+      if (wordArea && (variable.type === 'BOOL' || variable.type === 'TIMER' || variable.type === 'COUNTER' || variable.type === 'PID')) {
+        errors.push({
+          code: 'E6024',
+          severity: 'error',
+          message: `字区数组「${variable.address}」的元素类型必须是 INT / DINT / REAL / TIME / WORD，实际为 ${variable.type}。请修正类型。`,
+          address: canonical,
+        });
+        continue;
+      }
+      const stride = wordArea ? (variable.type === 'DINT' || variable.type === 'REAL' ? 2 : 1) : 1;
+      array = {
+        lower,
+        upper,
+        count: upper - lower + 1,
+        stride,
+        elementBytes: wordArea ? stride * 2 : 1,
+        elementType: variable.type,
+      };
+    }
     pending.set(canonical, {
       canonical,
       area: isInstance
@@ -182,6 +248,7 @@ export function allocate(
             ? 'PID'
             : 'CTU'
         : undefined,
+      array,
     });
   }
 
@@ -348,8 +415,18 @@ export function allocate(
       });
       continue;
     }
-    // used 记录区高水位（最大序号 + 1），比"符号个数"更能反映实际占用
-    section.used = Math.max(section.used, entry.offset + 1);
+    // used 记录区高水位（最大序号 + 占用），比"符号个数"更能反映实际占用
+    const span = entry.array ? entry.array.count * entry.array.stride : 1;
+    if (entry.offset + span > section.count) {
+      errors.push({
+        code: 'E4001',
+        severity: 'error',
+        message: `${AREA_NAME[entry.area]} 容量不足：数组「${entry.canonical}」需要序号 ${entry.offset} ~ ${entry.offset + span - 1}（${entry.array?.count ?? 1} 个元素），超出容量 ${section.count}。请缩小数组或扩展容量。`,
+        address: entry.canonical,
+      });
+      continue;
+    }
+    section.used = Math.max(section.used, entry.offset + span);
 
     if (entry.area === 'T' || entry.area === 'C' || entry.area === 'PID') {
       const fbTypeId = entry.fbTypeId ?? (entry.area === 'T' ? 'TON' : entry.area === 'PID' ? 'PID' : 'CTU');
@@ -397,11 +474,25 @@ export function allocate(
       displayName: formatAddress(entry.canonical, convention),
       area: entry.area,
       offset: entry.offset,
-      bits: ELEMENTARY_BITS[type.kind === 'elementary' ? type.id : 'BOOL'],
-      type,
+      bits: entry.array
+        ? entry.array.count * (isWordArea(entry.area) ? entry.array.stride * 16 : 1)
+        : ELEMENTARY_BITS[type.kind === 'elementary' ? type.id : 'BOOL'],
+      type: entry.array
+        ? {
+            kind: 'array',
+            arrayId: `${entry.canonical}[${entry.array.lower}..${entry.array.upper}]`,
+            lower: entry.array.lower,
+            upper: entry.array.upper,
+            element: type,
+          }
+        : type,
       retain: false,
       declared: entry.declared,
       name: entry.variable?.name,
+      elements: entry.array?.count,
+      elementBytes: entry.array?.elementBytes,
+      stride: entry.array?.stride,
+      arrayRange: entry.array ? { lower: entry.array.lower, upper: entry.array.upper } : undefined,
     };
     symbols.push(symbol);
     symbolsByCanonical.set(entry.canonical, symbol);
@@ -466,6 +557,60 @@ export function allocate(
     symbolsByCanonical.set(inst.path, symbol);
   }
   fbSection.used = Math.max(1, instances.filter((instance) => instance.area === 'FB').length);
+
+  // 局部数组 / UDT 符号（折叠到变量级：元素数量 + 字节数，不逐元素生成符号）
+  const memberPreview = (fields: DataFieldInfo[] | undefined, baseOffset: number): MemSymbol['members'] =>
+    (fields ?? []).map((field) => ({
+      name: field.name,
+      offset: baseOffset + field.offset,
+      bits: field.array ? field.array.fieldCount * FB_FIELD_BYTES * 8 : field.type.fieldCount * FB_FIELD_BYTES * 8,
+      typeName: field.array ? `ARRAY OF ${field.type.name}` : field.type.name,
+      elements: field.array?.count,
+    }));
+  for (const scope of layout.scopes.values()) {
+    for (const binding of scope.order) {
+      if (binding.kind === 'temp') continue;
+      if (!binding.array && binding.dataType?.kind !== 'udt') continue;
+      const symbolId = `${scope.pou.name}.${binding.name}`;
+      if (symbolsByCanonical.has(symbolId)) continue;
+      const absField = scope.instanceBase + (binding.fieldOffset ?? 0);
+      const span = binding.span ?? binding.array?.fieldCount ?? binding.dataType?.fieldCount ?? 1;
+      const type: TypeRef = binding.array
+        ? {
+            kind: 'array',
+            arrayId: `${symbolId}[${binding.array.lower}..${binding.array.upper}]`,
+            lower: binding.array.lower,
+            upper: binding.array.upper,
+            element: binding.array.element.typeRef,
+          }
+        : (binding.dataType?.typeRef ?? { kind: 'elementary', id: 'BOOL' });
+      const symbol: MemSymbol = {
+        symbolId,
+        displayName: symbolId,
+        area: 'FB',
+        offset: absField,
+        bits: span * FB_FIELD_BYTES * 8,
+        type,
+        retain: false,
+        declared: true,
+        name: binding.name,
+        path: symbolId,
+        ownerPou: scope.pou.name,
+        byteOffset: absField * FB_FIELD_BYTES,
+        elements: binding.array?.count,
+        elementBytes: binding.array ? binding.array.element.fieldCount * FB_FIELD_BYTES : undefined,
+        stride: binding.array?.stride,
+        arrayRange: binding.array ? { lower: binding.array.lower, upper: binding.array.upper } : undefined,
+        members: binding.dataType?.kind === 'udt'
+          ? memberPreview(binding.dataType.order, absField)
+          : binding.array?.element.kind === 'udt'
+            ? memberPreview(binding.array.element.order, absField)
+            : undefined,
+      };
+      symbols.push(symbol);
+      symbolsByCanonical.set(symbolId, symbol);
+    }
+  }
 
   const fbPinTable: Record<string, Array<{ name: string; direction: 'IN' | 'OUT'; type: string }>> = {};
   for (const def of Object.values(BUILTIN_FB_TYPES)) {

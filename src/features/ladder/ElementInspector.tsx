@@ -36,6 +36,8 @@ import { formatValue } from '../../utils/format';
 import { formatDuration } from '../../utils/time';
 import { BUILTIN_FB_NAMES, builtinFbType, defaultPinBindings } from '../../fblib';
 import { findPouByRungId, getPous } from '../../project/pous';
+import { buildProjectLayout } from '../../compiler/pouScope';
+import { elementaryInfo, parseDesignator, resolveDesignator } from '../../compiler/dataTypes';
 
 const KINDS: ElementKind[] = [
   'NO',
@@ -135,6 +137,47 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
   const pou = findPouByRungId(project, rung.id) ?? pous[0];
   const localVariables: LocalVariable[] = pou.variables;
   const localNameSet = new Set(localVariables.map((variable) => variable.name.toUpperCase()));
+  const localScope = buildProjectLayout(project).scopes.get(pou.id);
+
+  /** 校验局部数组元素 / UDT 字段（buf[3]、recipe.temp），支持中文提示 */
+  const localDesignatorCheck = (
+    raw: string,
+    expect: 'bool' | 'numeric',
+  ): { ok: boolean; normalized: string; display: string; error?: string; parsed?: WordOperandParsed } | null => {
+    const designator = parseDesignator(raw);
+    if (!designator || designator.accesses.length === 0) return null;
+    const variable = localVariables.find((item) => item.name.toUpperCase() === designator.root.toUpperCase());
+    if (!variable) return null;
+    const binding = localScope?.bindings.get(designator.root.toUpperCase());
+    if (!binding || binding.kind === 'instance') {
+      return { ok: false, normalized: raw.trim(), display: raw.trim(), error: `「${designator.root}」是功能块实例，不能按数组 / UDT 访问。请读实例引脚。` };
+    }
+    const resolved = resolveDesignator(
+      binding.name,
+      binding.dataType ?? elementaryInfo(binding.type),
+      binding.array,
+      designator,
+    );
+    if (resolved.error) {
+      return { ok: false, normalized: raw.trim(), display: raw.trim(), error: `${resolved.error.code} ${resolved.error.message}` };
+    }
+    if (resolved.array) {
+      return { ok: false, normalized: raw.trim(), display: raw.trim(), error: `「${raw}」指向整个数组，缺少下标。请写成「${raw}[${resolved.array.lower}]」。` };
+    }
+    if (resolved.type.kind === 'udt') {
+      return { ok: false, normalized: raw.trim(), display: raw.trim(), error: `「${raw}」指向 UDT「${resolved.type.name}」整体。请继续写到具体字段，例如「${raw}.${resolved.type.order?.[0]?.name ?? '字段'}」。` };
+    }
+    if (resolved.dynamicIndex) {
+      return { ok: false, normalized: raw.trim(), display: raw.trim(), error: `E6028 元件地址只支持常量下标（如 ${raw.replace(/\[[^\]]*\]/, '[0]')}）；变量下标请在 ST 体中使用。` };
+    }
+    if (expect === 'bool' && resolved.type.name !== 'BOOL') {
+      return { ok: false, normalized: raw.trim(), display: raw.trim(), error: `「${raw}」类型为 ${resolved.type.name}。触点 / 线圈期望 BOOL。` };
+    }
+    if (expect === 'numeric' && resolved.type.name === 'BOOL') {
+      return { ok: false, normalized: raw.trim(), display: raw.trim(), error: `「${raw}」类型为 BOOL。运算 / 比较期望 INT / DINT / REAL / TIME / WORD。` };
+    }
+    return { ok: true, normalized: raw.trim(), display: raw.trim(), error: undefined };
+  };
   const isCall = element.kind === 'CALL';
   const callSpec: CallSpec = element.call ?? { instance: '', fbType: 'TON', inputs: {}, outputs: {} };
   const callPins = pinsOfType(callSpec.fbType, pous);
@@ -190,13 +233,19 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
   const isMath = element.kind === 'MATH';
   const isPid = element.kind === 'PID';
   const rawCheck = validateElementAddress(element.kind, address, convention);
-  const addressSymbol = Boolean(address.trim()) && localNameSet.has(address.trim().toUpperCase());
-  const declaredSymbol = addressSymbol
-    ? localVariables.find((variable) => variable.name.toUpperCase() === address.trim().toUpperCase())
+  const addressDesignator = parseDesignator(address);
+  const addressSymbol = Boolean(
+    addressDesignator && localNameSet.has(addressDesignator.root.toUpperCase()),
+  );
+  const designatorCheck = localDesignatorCheck(address, 'bool');
+  const declaredSymbol = addressSymbol && addressDesignator && addressDesignator.accesses.length === 0
+    ? localVariables.find((variable) => variable.name.toUpperCase() === addressDesignator.root.toUpperCase())
     : undefined;
-  const check = addressSymbol
-    ? { ok: true, normalized: declaredSymbol?.name ?? address.trim(), display: declaredSymbol?.name ?? address.trim(), error: undefined }
-    : rawCheck;
+  const check = designatorCheck
+    ? designatorCheck
+    : addressSymbol
+      ? { ok: true, normalized: declaredSymbol?.name ?? address.trim(), display: declaredSymbol?.name ?? address.trim(), error: undefined }
+      : rawCheck;
   const variable = project.variables.find((item) => item.address === element.address.toUpperCase());
   const elementIndex = rung.elements.findIndex((item) => item.id === element.id);
   const isContact = element.kind === 'NO' || element.kind === 'NC' || element.kind === 'CMP';
@@ -249,9 +298,9 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
           ok: false,
           error: `预设值需要 0 ~ ${LIMITS.maxCounterPreset} 的整数，当前「${counterPreset}」超出范围`,
         }
-    : validateWordOperand(counterPreset, { allowConst: true, allowCounterCv: false });
+    : localDesignatorCheck(counterPreset, 'numeric') ?? validateWordOperand(counterPreset, { allowConst: true, allowCounterCv: false });
   const resetCheck = counterReset.trim()
-    ? validateElementAddress('NO', counterReset, convention)
+    ? localDesignatorCheck(counterReset, 'bool') ?? validateElementAddress('NO', counterReset, convention)
     : ({ ok: true, normalized: '', display: '' } as const);
   const counterRuntime = counters.find((item) => item.address === element.address);
 
@@ -288,8 +337,8 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
   };
 
   /* ---------------- 比较触点 ---------------- */
-  const compareLeftCheck = validateWordOperand(compareLeft, { allowConst: true });
-  const compareRightCheck = validateWordOperand(compareRight, { allowConst: true });
+  const compareLeftCheck = localDesignatorCheck(compareLeft, 'numeric') ?? validateWordOperand(compareLeft, { allowConst: true });
+  const compareRightCheck = localDesignatorCheck(compareRight, 'numeric') ?? validateWordOperand(compareRight, { allowConst: true });
 
   const commitCompare = (patch: Partial<{ op: CompareOperator; left: string; right: string }>) => {
     const next = {
@@ -302,13 +351,13 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
   };
 
   /* ---------------- 运算块 ---------------- */
-  const mathDstCheck = validateWordOperand(mathDst, {
+  const mathDstCheck = localDesignatorCheck(mathDst, 'numeric') ?? validateWordOperand(mathDst, {
     allowConst: false,
     writable: true,
     allowCounterCv: false,
   });
-  const mathACheck = validateWordOperand(mathA, { allowConst: true });
-  const mathBCheck = validateWordOperand(mathB, { allowConst: true });
+  const mathACheck = localDesignatorCheck(mathA, 'numeric') ?? validateWordOperand(mathA, { allowConst: true });
+  const mathBCheck = localDesignatorCheck(mathB, 'numeric') ?? validateWordOperand(mathB, { allowConst: true });
 
   const commitMath = (patch: Partial<{ op: MathOperator; dst: string; a: string; b: string }>) => {
     const next = {
@@ -359,12 +408,12 @@ export function ElementInspector({ rung, element, locked, onClose }: ElementInsp
   };
 
   const pidOperandChecks = {
-    pv: validateWordOperand(pidField('pv'), { allowConst: true }),
-    sp: validateWordOperand(pidField('sp'), { allowConst: true }),
-    mv: validateWordOperand(pidField('mv'), { allowConst: false, writable: true, allowCounterCv: false }),
-    manual: validateWordOperand(pidField('manual') || '0', { allowConst: true }),
+    pv: localDesignatorCheck(pidField('pv'), 'numeric') ?? validateWordOperand(pidField('pv'), { allowConst: true }),
+    sp: localDesignatorCheck(pidField('sp'), 'numeric') ?? validateWordOperand(pidField('sp'), { allowConst: true }),
+    mv: localDesignatorCheck(pidField('mv'), 'numeric') ?? validateWordOperand(pidField('mv'), { allowConst: false, writable: true, allowCounterCv: false }),
+    manual: localDesignatorCheck(pidField('manual') || '0', 'numeric') ?? validateWordOperand(pidField('manual') || '0', { allowConst: true }),
     auto: pidField('autoInput').trim()
-      ? validateElementAddress('NO', pidField('autoInput'), convention)
+      ? localDesignatorCheck(pidField('autoInput'), 'bool') ?? validateElementAddress('NO', pidField('autoInput'), convention)
       : ({ ok: true, normalized: '', display: '' } as const),
   };
 

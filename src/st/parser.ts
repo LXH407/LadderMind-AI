@@ -9,9 +9,11 @@
  */
 import type {
   NamePath,
+  StAccess,
   StArg,
   StBinaryOp,
   StCaseLabel,
+  StDesignator,
   StExpr,
   StProgram,
   StRange,
@@ -188,18 +190,17 @@ class Parser {
       return { kind: 'empty', range: this.rangeFrom(token) };
     }
 
-    const path = this.parsePath('语句必须以赋值或调用开头，例如「Q0.0 := X0;」或「MyTimer(IN := X0, PT := T#2s);」。');
+    const target = this.parseDesignator('语句必须以赋值或调用开头，例如「Q0.0 := X0;」或「MyTimer(IN := X0, PT := T#2s);」。');
     if (this.match(':=')) {
       const value = this.parseExpression();
-      if (this.at('[')) this.unsupported('数组下标（[...]）');
       if (this.at('^')) this.unsupported('指针解引用（^）');
       this.expectOp(';', '赋值语句缺少 \';\'。请在赋值表达式末尾补分号，例如「Q0.0 := X0;」。');
-      return { kind: 'assign', target: path, value, range: this.rangeFrom(token) };
+      return { kind: 'assign', target, value, range: this.rangeFrom(token) };
     }
-    if (this.at('(')) {
+    if (this.at('(') && target.accesses.length === 0) {
       const args = this.parseCallArgs();
       this.expectOp(';', '调用语句缺少 \';\'。请在右括号后补分号，例如「MyTimer(IN := X0);」。');
-      return { kind: 'call', callee: path, args, range: this.rangeFrom(token) };
+      return { kind: 'call', callee: target.path, args, range: this.rangeFrom(token) };
     }
     this.fail(
       '语句缺少赋值符号或调用括号。期望「目标 := 表达式;」或「实例/函数(参数);」；请检查该行。',
@@ -346,15 +347,45 @@ class Parser {
     const path: NamePath = [token.text];
     this.advance();
     while (this.at('.')) {
+      const memberToken = this.peek();
+      if (memberToken.t !== 'ident' && memberToken.t !== 'int') break;
       this.advance();
       const member = this.current();
-      if (member.t !== 'ident' && member.t !== 'int') {
-        this.fail('名称路径中「.」后缺少成员名（例如 timer.Q / FB.Func）。', member);
-      }
       path.push(member.text);
       this.advance();
     }
     return path;
+  }
+
+  /** 路径 + 下标 / 字段访问（buf[3]、recipe.temp、recipes[i].temp） */
+  private parseDesignator(message: string): StDesignator {
+    const start = this.current();
+    const path = this.parsePath(message);
+    const accesses: StAccess[] = [];
+    for (;;) {
+      if (this.at('[')) {
+        const bracket = this.advance();
+        const index = this.parseExpression();
+        if (this.at(',')) {
+          this.fail('仅支持一维数组（ARRAY[lo..hi]），不支持多维下标 [i, j]。请拆成一维数组或把第二维展开成字段。', this.current());
+        }
+        this.expectOp(']', '数组下标缺少 \']\'。期望「buf[3]」形式；请补右方括号。');
+        accesses.push({ kind: 'index', index, range: this.rangeFrom(bracket) });
+        continue;
+      }
+      if (this.at('.')) {
+        const dot = this.advance();
+        const member = this.current();
+        if (member.t !== 'ident' && member.t !== 'int') {
+          this.fail('字段访问「.」后缺少字段名（例如 recipe.temp）。', member);
+        }
+        accesses.push({ kind: 'member', name: member.text, range: this.rangeFrom(dot) });
+        this.advance();
+        continue;
+      }
+      break;
+    }
+    return { path, accesses, range: this.rangeFrom(start) };
   }
 
   private parseCallArgs(): StArg[] {
@@ -541,14 +572,15 @@ class Parser {
       }
       if (UNSUPPORTED_KEYWORDS[token.upper]) this.unsupported(UNSUPPORTED_KEYWORDS[token.upper], token);
       const start = token;
-      const path = this.parsePath('表达式中的标识符不合法。');
-      if (this.at('[')) this.unsupported('数组下标（[...]）', this.current());
-      if (this.at('^')) this.unsupported('指针解引用（^）', this.current());
-      if (this.at('(')) {
+      const designator = this.parseDesignator('表达式中的标识符不合法。');
+      if (designator.accesses.length === 0 && this.at('(')) {
         const args = this.parseCallArgs();
-        return { kind: 'call', callee: path, args, range: this.rangeFrom(start) };
+        return { kind: 'call', callee: designator.path, args, range: this.rangeFrom(start) };
       }
-      return { kind: 'path', path, range: this.rangeFrom(start) };
+      if (designator.accesses.length > 0) {
+        return { kind: 'ref', path: designator.path, accesses: designator.accesses, range: designator.range };
+      }
+      return { kind: 'path', path: designator.path, range: this.rangeFrom(start) };
     }
     this.fail(
       `表达式不完整：遇到「${token.text || '文件末尾'}」。期望变量、地址、常数、TRUE/FALSE、T#时间或函数调用。`,

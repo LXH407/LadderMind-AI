@@ -99,6 +99,14 @@ export function buildProjectFile(project: LadderProject): ProjectFileDocument {
     rungs,
     variables: variables.map((variable) => ({ ...variable, origin: 'local', forced: false })),
     meta: { ...project.meta, addressConvention: 'iec' },
+    ...(project.types && project.types.length > 0
+      ? {
+          types: project.types.map((def) => ({
+            ...def,
+            fields: def.fields.map((field) => ({ ...field })),
+          })),
+        }
+      : {}),
     ...(pous.length > 0 ? { pous } : {}),
   };
   return {

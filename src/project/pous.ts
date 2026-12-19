@@ -170,6 +170,16 @@ export function findCallSites(project: LadderProject, targetPou: Pou): PouCallSi
   return sites;
 }
 
+/** 所有 POU 的梯形图梯级（规则 / 故障盲盒扫描范围，按 POU 顺序 + 梯级序号） */
+export function allPouRungs(project: LadderProject): Rung[] {
+  return getPous(project).flatMap((pou) => pou.rungs);
+}
+
+/** 所有 ST 体的 POU（诊断 / 规则扫描用） */
+export function stBodyPous(project: LadderProject): Pou[] {
+  return getPous(project).filter((pou) => pou.bodyKind === 'st');
+}
+
 /** 重命名 FB 后同步所有引用：CALL 元件的 fbType 与局部变量声明的 type */
 export function renameFbReferences(project: LadderProject, oldName: string, newName: string): LadderProject {
   const from = oldName.trim().toUpperCase();

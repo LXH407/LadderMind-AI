@@ -171,6 +171,35 @@ export interface CallSpec {
   outputs: Record<string, string>;
 }
 
+/** 一维数组上下界（含端点；`lower <= index <= upper`） */
+export interface ArrayRange {
+  lower: number;
+  upper: number;
+}
+
+/**
+ * 用户定义类型（UDT）字段。
+ * `type` 可以是基本类型，也可以是另一个 UDT 的名称；`array` 非空表示该字段是数组。
+ */
+export interface UdtFieldDef {
+  id: string;
+  name: string;
+  type: string;
+  array?: ArrayRange;
+  comment?: string;
+}
+
+/**
+ * 项目级 `TYPE` 定义。
+ * 规则：名称唯一；字段类型必须已定义；禁止自引用与互相递归（编译期 E6021）。
+ */
+export interface UdtDef {
+  id: string;
+  name: string;
+  fields: UdtFieldDef[];
+  comment?: string;
+}
+
 /** POU 种类：PROGRAM 周期执行；FUNCTION_BLOCK 有实例数据；FUNCTION 无状态（ST 体内联求值） */
 export type PouKind = 'PROGRAM' | 'FUNCTION_BLOCK' | 'FUNCTION';
 
@@ -191,7 +220,10 @@ export interface LocalVariable {
   id: string;
   name: string;
   section: LocalVarSection;
+  /** 基本类型名、UDT 名称或内建 / 用户 FB 类型名 */
   type: ElementaryTypeName | string;
+  /** 一维数组上下界；`type` 为元素类型（可以是 UDT） */
+  array?: ArrayRange;
   initial?: boolean | number;
   comment?: string;
 }
@@ -256,4 +288,6 @@ export interface LadderProject {
   meta: ProjectMeta;
   /** 多 POU 列表，`pous[0]` 为 MAIN（v3 起必填；缺失时由迁移补齐） */
   pous?: Pou[];
+  /** 项目级 TYPE（UDT）定义列表（可缺省；旧项目视为空） */
+  types?: UdtDef[];
 }

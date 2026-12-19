@@ -16,7 +16,7 @@ import type { CompileError, Severity, TypeRef } from '../ir/types';
 import { TYPE_BOOL, TYPE_TIME } from '../ir/types';
 import { isBuiltinFbType } from '../fblib';import { getPous } from '../project/pous';
 import type { ReferencedAddress, WordReference } from '../compiler/typecheck';
-import type { NamePath, StExpr, StPos, StProgram, StStmt } from './ast';
+import type { NamePath, StAccess, StDesignator, StExpr, StPos, StProgram, StStmt } from './ast';
 import { parseSt } from './parser';
 import {
   MAX_LOOP_ITERATIONS,
@@ -39,6 +39,14 @@ import {
   type StPin,
 } from './env';
 import type { PouScope } from '../compiler/pouScope';
+import {
+  buildDataTypeTable,
+  elementaryInfo,
+  resolveDesignator,
+  type Designator,
+  type DesignatorAccess,
+  type ResolvedDesignator,
+} from '../compiler/dataTypes';
 
 export interface StAnalysisResult {
   errors: CompileError[];
@@ -71,6 +79,14 @@ interface PathInfo {
   member?: 'Q' | 'CV';
   /** 函数 POU */
   functionPou?: Pou;
+  /** 数组 / UDT 设计ator 解析结果（lowering 复用） */
+  designator?: ResolvedDesignator;
+  /** 设计ator 的原始访问链（含运行期下标表达式） */
+  accesses?: StAccess[];
+  /** 全局数组常量下标：相对基址的元素偏移（位 / 字） */
+  elementIndex?: number;
+  /** 全局数组元素步长（位 / 字） */
+  elementStride?: number;
 }
 
 interface ExprInfo {
@@ -99,6 +115,7 @@ class StAnalyzer {
   private returnAssigned = false;
   private returnValue = false;
   private whileWarned = false;
+  private types: ReturnType<typeof buildDataTypeTable>['types'];
 
   constructor(project: LadderProject, pou: Pou, scope: PouScope | null, variableByAddress: Map<string, { type?: string }>) {
     this.project = project;
@@ -108,6 +125,7 @@ class StAnalyzer {
     this.functions = functionTable(project);
     this.userFbs = userFbTable(project);
     this.variableByAddress = variableByAddress;
+    this.types = buildDataTypeTable(project).types;
   }
 
   private issue(code: string, severity: Severity, message: string, pos: StPos): void {
@@ -139,6 +157,12 @@ class StAnalyzer {
           this.error(
             'E7013',
             `函数「${this.pou.name}」声明了功能块实例「${variable.name} : ${variable.type}」。FUNCTION 必须无状态；请把定时器 / 计数器 / FB 实例移到 FUNCTION_BLOCK。`,
+            program.range.start,
+          );
+        } else if (variable.array || this.types.has(type)) {
+          this.error(
+            'E7013',
+            `函数「${this.pou.name}」声明了数组 / UDT 变量「${variable.name} : ${variable.type}」。FUNCTION 没有实例区；请把数组 / UDT 移到 PROGRAM 或 FUNCTION_BLOCK 的变量表。`,
             program.range.start,
           );
         }
@@ -295,11 +319,11 @@ class StAnalyzer {
     this.loopDepth -= 1;
   }
 
-  private checkAssign(target: NamePath, value: StExpr, pos: StPos): void {
-    const info = this.resolvePath(target, pos);
+  private checkAssign(target: StDesignator, value: StExpr, pos: StPos): void {
+    const info = this.resolvePath(target.path, pos, target.accesses);
     if (!info) return;
     if (info.kind === 'instance' || info.kind === 'instance-pin') {
-      this.error('E7004', `赋值目标「${target.join('.')}」是功能块实例或引脚。ST 子集只允许在调用语句里绑定引脚（如 MyTimer(IN := X);），不能直接赋值。`, pos);
+      this.error('E7004', `赋值目标「${this.pathText(target)}」是功能块实例或引脚。ST 子集只允许在调用语句里绑定引脚（如 MyTimer(IN := X);），不能直接赋值。`, pos);
       return;
     }
     if (info.kind === 'function') {
@@ -310,17 +334,25 @@ class StAnalyzer {
         this.checkAssignable(info.type, result.type, value.range.start, '函数返回值');
         return;
       }
-      this.error('E7004', `不能给函数「${target.join('.')}」赋值。函数返回值请在函数体内部赋值（${target.join('.')} := ...;）。`, pos);
+      this.error('E7004', `不能给函数「${this.pathText(target)}」赋值。函数返回值请在函数体内部赋值（${this.pathText(target)} := ...;）。`, pos);
       return;
     }
     if (!info.writable) {
-      this.error(info.readOnlyCode ?? 'E7004', info.readOnlyMessage ?? `赋值目标「${target.join('.')}」不可写。`, pos);
+      this.error(info.readOnlyCode ?? 'E7004', info.readOnlyMessage ?? `赋值目标「${this.pathText(target)}」不可写。`, pos);
       this.infer(value);
       return;
     }
     const result = this.infer(value);
-    this.checkAssignable(info.type, result.type, value.range.start, `赋值目标「${target.join('.')}」`, result.explicitConv);
-    this.noteTargetAccess(info, target, pos);
+    this.checkAssignable(info.type, result.type, value.range.start, `赋值目标「${this.pathText(target)}」`, result.explicitConv);
+    this.noteTargetAccess(info, target.path, pos);
+  }
+
+  private pathText(path: { path: NamePath; accesses: StAccess[] }): string {
+    let text = path.path.join('.');
+    for (const access of path.accesses) {
+      text += access.kind === 'member' ? `.${access.name}` : `[${access.index.kind === 'literal' ? String(access.index.value) : '…'}]`;
+    }
+    return text;
   }
 
   /** 赋值兼容性：数值提升给 W7001；收窄 / BOOL / TIME 混用给 E7005；显式 CONV 放行 */
@@ -427,6 +459,15 @@ class StAnalyzer {
         }
         if (info.kind === 'instance-pin') {
           // resolvePath 已登记全局地址引用（若有）
+        }
+        return { type: info.type, explicitConv: false };
+      }
+      case 'ref': {
+        const info = this.resolvePath(expr.path, expr.range.start, expr.accesses);
+        if (!info) return { type: TYPE_BOOL, explicitConv: false };
+        if (info.kind === 'function' || info.kind === 'instance') {
+          this.error('E7004', `「${this.pathText(expr)}」不能作为值读取。请改用变量、数组元素或 UDT 字段。`, expr.range.start);
+          return { type: TYPE_BOOL, explicitConv: false };
         }
         return { type: info.type, explicitConv: false };
       }
@@ -743,6 +784,7 @@ class StAnalyzer {
   /* ---------------- 路径解析 ---------------- */
 
   private resolvePathFromExpr(expr: StExpr, pos: StPos): PathInfo | null {
+    if (expr.kind === 'ref') return this.resolvePath(expr.path, pos, expr.accesses);
     if (expr.kind !== 'path') {
       this.error('E7004', '输出引脚只能绑定到变量 / 地址（可写左值），不能是表达式。请改用局部变量或 Q/M 地址。', pos);
       this.infer(expr);
@@ -751,7 +793,149 @@ class StAnalyzer {
     return this.resolvePath(expr.path, pos);
   }
 
-  private resolvePath(path: NamePath, pos: StPos): PathInfo | null {
+  private resolvePath(path: NamePath, pos: StPos, accesses: StAccess[] = []): PathInfo | null {
+    const root = upperName(path[0]);
+    const binding = this.bindings.get(root);
+    if (binding && binding.kind !== 'instance' && (accesses.length > 0 || path.length > 1)) {
+      return this.resolveLocalDesignator(binding, path, accesses, pos);
+    }
+    if (!binding && accesses.length > 0) {
+      return this.resolveGlobalDesignator(path, accesses, pos);
+    }
+    return this.resolvePlainPath(path, pos);
+  }
+
+  /** 下标表达式 → 设计ator 访问链（常量折叠；运行期下标用占位标记） */
+  private designatorAccesses(accesses: StAccess[]): DesignatorAccess[] {
+    return accesses.map((access) => {
+      if (access.kind === 'member') return { kind: 'member', name: access.name };
+      const constant = this.constantOf(access.index);
+      return { kind: 'index', raw: constant === null ? '__runtime__' : String(constant) };
+    });
+  }
+
+  private constantOf(expr: StExpr): number | null {
+    if (expr.kind === 'literal' && typeof expr.value === 'number') return expr.literal === 'BOOL' ? null : expr.value;
+    if (expr.kind === 'unary') {
+      const inner = this.constantOf(expr.operand);
+      if (inner === null) return null;
+      return expr.op === '-' ? -inner : inner;
+    }
+    if (expr.kind === 'binary') {
+      const left = this.constantOf(expr.left);
+      const right = this.constantOf(expr.right);
+      if (left === null || right === null) return null;
+      if (expr.op === '+') return left + right;
+      if (expr.op === '-') return left - right;
+      if (expr.op === '*') return left * right;
+      if (expr.op === '/') return right === 0 ? null : Math.trunc(left / right);
+      if (expr.op === 'MOD') return right === 0 ? null : left % right;
+    }
+    return null;
+  }
+
+  /** 局部变量 + 下标 / 字段（buf[3]、recipe.temp、recipes[i].temp） */
+  private resolveLocalDesignator(binding: StBinding, path: NamePath, accesses: StAccess[], pos: StPos): PathInfo | null {
+    if (binding.kind === 'instance') {
+      this.error('E7004', `「${path.join('.')}」是功能块实例，不能按数组 / UDT 访问；请读实例引脚。`, pos);
+      return null;
+    }
+    const combined: DesignatorAccess[] = [
+      ...path.slice(1).map((name) => ({ kind: 'member' as const, name })),
+      ...this.designatorAccesses(accesses),
+    ];
+    if (combined.length === 0) {
+      return {
+        kind: binding.kind === 'temp' ? 'temp' : 'local',
+        type: typeOfStBinding(binding),
+        writable: isWritableLocal(binding),
+        binding,
+      };
+    }
+    const rootType = binding.dataType ?? elementaryInfo(binding.type);
+    const designator: Designator = {
+      root: binding.name,
+      accesses: combined,
+      raw: path.join('.') + accesses.map((access) => (access.kind === 'member' ? `.${access.name}` : '[…]')).join(''),
+    };
+    // 校验运行期下标表达式本身可求值（整数）
+    for (const access of accesses) {
+      if (access.kind !== 'index') continue;
+      const info = this.infer(access.index);
+      if (info.constValue === undefined && !(isNumeric(info.type) && typeIdOf(info.type) !== 'REAL')) {
+        this.error('E6028', `数组下标必须是整数表达式，实际是 ${typeIdOf(info.type)}。请改用 INT / DINT 变量或整数常量。`, access.index.range.start);
+      }
+    }
+    const resolved = resolveDesignator(binding.name, rootType, binding.array, designator);
+    if (resolved.error) {
+      this.error(resolved.error.code, `「${designator.raw}」：${resolved.error.message}`, pos);
+      return null;
+    }
+    if (resolved.array) {
+      this.error('E6028', `「${designator.raw}」指向整个数组，缺少下标。请写成 ${binding.name}[${resolved.array.lower}] 形式。`, pos);
+      return null;
+    }
+    if (resolved.type.kind === 'udt') {
+      this.error('E6029', `「${designator.raw}」指向 UDT「${resolved.type.name}」整体。请继续写到具体字段（如 ${designator.raw}.字段名）。`, pos);
+      return null;
+    }
+    return {
+      kind: binding.kind === 'temp' ? 'temp' : 'local',
+      type: resolved.type.typeRef,
+      writable: isWritableLocal(binding),
+      binding,
+      designator: resolved,
+      accesses,
+    };
+  }
+
+  /** 全局数组（MW0[2] / X0[1]）常量下标访问；运行期下标暂不支持 */
+  private resolveGlobalDesignator(path: NamePath, accesses: StAccess[], pos: StPos): PathInfo | null {
+    if (path.length !== 1 || accesses.length !== 1 || accesses[0].kind !== 'index') {
+      this.error('E6028', `「${path.join('.')}」不是合法的数组变量访问。全局数组只支持「变量名[常量]」形式。`, pos);
+      return null;
+    }
+    const resolvedAddress = resolveAddress(path[0]);
+    if (!resolvedAddress) {
+      this.error('E6018', `「${path[0]}」未声明。请在变量表声明数组变量，或改用局部数组。`, pos);
+      return null;
+    }
+    const variable = this.variableByAddress.get(resolvedAddress.canonical);
+    const variableFull = this.project.variables.find((item) => item.address === resolvedAddress.canonical) ?? variable;
+    const range = (variableFull as { array?: { lower: number; upper: number } } | undefined)?.array;
+    if (!range) {
+      this.error('E6028', `「${path[0]}」不是数组变量，不能使用下标。请在变量表勾选数组并填写上下界。`, pos);
+      return null;
+    }
+    const constant = this.constantOf(accesses[0].index);
+    if (constant === null) {
+      this.error('E6028', `全局数组「${path[0]}」暂只支持常量下标。请改用局部数组在 ST 中做变量下标访问。`, accesses[0].index.range.start);
+      return null;
+    }
+    if (constant < range.lower || constant > range.upper) {
+      this.error('E6026', `全局数组「${path[0]}」的常量下标 ${constant} 越界。声明范围 ${range.lower}..${range.upper}；请修正。`, pos);
+      return null;
+    }
+    this.noteReferenced(resolvedAddress.canonical);
+    const isWord = resolvedAddress.ref.width === 'WORD';
+    const typeName = variableFull?.type ?? 'DINT';
+    const stride = isWord
+      ? typeName === 'DINT' || typeName === 'REAL'
+        ? 2
+        : 1
+      : 1;
+    return {
+      kind: isWord ? 'global-word' : 'global-bit',
+      type: typeOfStType(typeName),
+      writable: isWord ? resolvedAddress.ref.area !== 'IW' : resolvedAddress.ref.area !== 'I',
+      canonical: resolvedAddress.canonical,
+      area: resolvedAddress.ref.area,
+      elementIndex: (constant - range.lower) * stride,
+      elementStride: stride,
+    };
+  }
+
+  private resolvePlainPath(path: NamePath, pos: StPos): PathInfo | null {
     const first = upperName(path[0]);
     const binding = this.bindings.get(first);
     if (binding) {

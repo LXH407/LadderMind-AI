@@ -12,7 +12,7 @@ export type VariableArea = 'X' | 'Y' | 'M' | 'T' | 'C' | 'PID' | 'IW' | 'QW' | '
 export type WordArea = 'IW' | 'QW' | 'MW';
 
 /** 变量数据类型 */
-export type VariableType = 'BOOL' | 'TIMER' | 'COUNTER' | 'PID' | 'WORD' | 'INT' | 'DINT' | 'REAL';
+export type VariableType = 'BOOL' | 'TIMER' | 'COUNTER' | 'PID' | 'WORD' | 'INT' | 'DINT' | 'REAL' | 'TIME';
 
 /** 变量「当前值」的来源，对应变量表「来源」列 */
 export type VariableOrigin =
@@ -29,12 +29,19 @@ export type RemoteValueState = 'readonly' | 'writable' | 'operated' | 'blocked';
 /** 变量定义 */
 export interface Variable {
   id: string;
-  /** 地址，例如 X0 / Y1 / M10 / T0 */
+  /** 地址（数组为基地址），例如 X0 / Y1 / M10 / T0 / MW0 */
   address: string;
   /** 中文名称 */
   name: string;
   type: VariableType;
   area: VariableArea;
+  /**
+   * 一维数组上下界（可选）。
+   * - 位区（X / Y / M）只允许 BOOL 数组，元素按位连续；
+   * - 字区（IW / QW / MW）允许 INT / DINT / REAL / TIME / WORD，按字步长连续。
+   * 全局变量不支持 UDT（UDT 只能作为 POU 局部变量 / FB 字段）。
+   */
+  array?: { lower: number; upper: number };
   /** 阶段 1 的初值（示例场景自带） */
   value: boolean | number;
   /** TON 预设时间（ms），仅 TIMER 使用 */

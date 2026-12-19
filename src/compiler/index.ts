@@ -92,6 +92,7 @@ function failed(errors: CompileError[], counts: Counts): CompileResult {
     fingerprint: fingerprintOfErrors(errors),
     ir: null,
     stats,
+    symbols: [],
   };
 }
 
@@ -146,7 +147,7 @@ export function compileProject(project: LadderProject, options: CompileOptions =
   // ⑧ 发射
   const memoryMap = appendTempStack(allocation.memoryMap, frameSlots);
   const globals: VarDecl[] = buildGlobals(normalized);
-  const fingerprint = fingerprintOfModule(lowered.pous, globals, memoryMap);
+  const fingerprint = fingerprintOfModule(lowered.pous, globals, memoryMap, normalized.types ?? []);
   const instances = new Map<number, InstanceSlot>();
   for (const instance of memoryMap.instances) instances.set(instance.slot, instance);
   const ctx: EmitContext = { convention, instances };
@@ -184,6 +185,7 @@ export function compileProject(project: LadderProject, options: CompileOptions =
       fbInstances: fbInstances.length,
       fbFields,
     },
+    symbols: [...allocation.symbols.values()],
   };
 }
 

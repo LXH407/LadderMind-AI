@@ -39,8 +39,10 @@ export const ELEMENTARY_BITS: Record<ElementaryTypeId, number> = {
 
 export type TypeRef =
   | { kind: 'elementary'; id: ElementaryTypeId }
-  | { kind: 'array'; arrayId: string }
+  | { kind: 'array'; arrayId: string; lower?: number; upper?: number; element?: TypeRef }
   | { kind: 'struct'; structId: string }
+  /** 项目级 UDT（`udtId` 为类型名称，大写比较） */
+  | { kind: 'udt'; udtId: string }
   | { kind: 'enum'; enumId: string }
   | { kind: 'fb'; fbTypeId: string }
   | { kind: 'void' };
@@ -190,7 +192,7 @@ export interface Instr {
    */
   extra?: Operand[];
   /** 块属性（PID 的 Kp/Ki/Kd/采样时间/输出限幅），运行期只读、参与指纹 */
-  params?: Record<string, number | boolean>;
+  params?: Record<string, number | boolean | string>;
 }
 
 export interface IrLabel {
@@ -285,6 +287,18 @@ export interface MemSymbol {
   path?: string;
   /** FB 实例才有：所属 POU 名称 */
   ownerPou?: string;
+  /** 数组符号：元素个数（含上下界推导） */
+  elements?: number;
+  /** 数组符号：单个元素字节数 */
+  elementBytes?: number;
+  /** 数组符号：元素步长（位区为位，字区为字，实例区为字段） */
+  stride?: number;
+  /** UDT 符号：字段列表（折叠展示用，不逐元素展开） */
+  members?: Array<{ name: string; offset: number; bits: number; typeName: string; elements?: number }>;
+  /** 数组符号的声明上下界 */
+  arrayRange?: { lower: number; upper: number };
+  /** 字节偏移（实例区 = 字段下标 × 16；字区 = 字序号 × 2；位区为空） */
+  byteOffset?: number;
 }
 
 export interface InstanceField {
@@ -455,6 +469,8 @@ export interface CompileResult {
   /** 有 error 时为 null（不产出可执行 IR，避免"看起来能用"） */
   ir: IRModule | null;
   stats: CompileStats;
+  /** 符号表（数组 / UDT 折叠展示用：元素数量 + 字节数） */
+  symbols: MemSymbol[];
 }
 
 export interface CompileOptions {

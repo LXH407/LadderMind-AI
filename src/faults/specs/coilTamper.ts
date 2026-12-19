@@ -11,6 +11,8 @@
 import type { CoilTamperParams, FaultSpec } from '../../types/faults';
 import type { LadderProject } from '../../types/project';
 import { referencedAddresses, writtenAddresses } from '../projectQuery';
+import { allPouRungs } from '../../project/pous';
+import { applyShadowPatches } from '../shadow';
 
 interface TamperTarget {
   coilElementId: string;
@@ -20,7 +22,7 @@ interface TamperTarget {
 
 function eligibleCoils(project: LadderProject): TamperTarget[] {
   const coils: TamperTarget[] = [];
-  project.rungs.forEach((rung) => {
+  allPouRungs(project).forEach((rung) => {
     rung.elements.forEach((element) => {
       if (element.kind !== 'COIL') return;
       const address = element.address.trim().toUpperCase();
@@ -79,7 +81,7 @@ export const coilTamperSpec: FaultSpec<CoilTamperParams> = {
   },
   answerKey(params, project) {
     let rungId = '';
-    project.rungs.forEach((rung) => {
+    allPouRungs(project).forEach((rung) => {
       if (rung.elements.some((element) => element.id === params.coilElementId)) rungId = rung.id;
     });
     return {
@@ -97,14 +99,9 @@ export const coilTamperSpec: FaultSpec<CoilTamperParams> = {
     return `把该梯级的线圈地址从 ${params.toAddress} 改回 ${params.fromAddress}，再运行确认输出与指示灯一致。`;
   },
   ruleProject(params, project) {
-    return {
-      ...project,
-      rungs: project.rungs.map((rung) => ({
-        ...rung,
-        elements: rung.elements.map((element) =>
-          element.id === params.coilElementId ? { ...element, address: params.toAddress } : element,
-        ),
-      })),
-    };
+    const rung = allPouRungs(project).find((item) => item.elements.some((element) => element.id === params.coilElementId));
+    return applyShadowPatches(project, [
+      { elementId: params.coilElementId, rungId: rung?.id ?? '', field: 'address', from: params.fromAddress, to: params.toAddress },
+    ]);
   },
 };

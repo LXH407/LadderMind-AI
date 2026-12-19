@@ -10,9 +10,13 @@ import { formatValue } from '../../utils/format';
 interface VariableRowProps {
   row: VariableRowData;
   highlight?: boolean;
+  /** 数组行：可展开元素 */
+  expandable?: boolean;
+  expanded?: boolean;
+  onToggle?: () => void;
 }
 
-export function VariableRow({ row, highlight = false }: VariableRowProps) {
+export function VariableRow({ row, highlight = false, expandable = false, expanded = false, onToggle }: VariableRowProps) {
   const { variable, value, origin, forced, monitored, remoteState, forceable } = row;
   const format = useFormatAddress();
   const displayAddress = format(variable.address);
@@ -47,9 +51,25 @@ export function VariableRow({ row, highlight = false }: VariableRowProps) {
       data-address={variable.address}
     >
       <td>
+        {expandable ? (
+          <button
+            type="button"
+            className="lm-var-row__expand"
+            aria-expanded={expanded}
+            title={expanded ? '收起数组元素' : `展开 ${variable.array ? variable.array.upper - variable.array.lower + 1 : 0} 个数组元素`}
+            onClick={onToggle}
+          >
+            {expanded ? '▾' : '▸'}
+          </button>
+        ) : null}
         <span className={`lm-addr lm-addr--${variable.area.toLowerCase()}`} data-address={variable.address}>
           {displayAddress}
         </span>
+        {variable.array ? (
+          <span className="lm-var-row__array">
+            [{variable.array.lower}..{variable.array.upper}]
+          </span>
+        ) : null}
       </td>
       <td className="lm-var-row__name" title={variable.comment ?? variable.name}>
         {variable.name}

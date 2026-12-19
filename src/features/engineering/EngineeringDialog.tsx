@@ -154,7 +154,7 @@ function EngineeringPanel({ project, isMobile }: { project: LadderProject; isMob
           ) : tab === 'xref' ? (
             <CrossRefTable entries={result.crossRef} onJumpToRung={jumpToRung} onFocusVariable={focusVariable} />
           ) : tab === 'memory' ? (
-            <MemoryMapView memoryMap={result.memoryMap} stats={result.stats} />
+            <MemoryMapView memoryMap={result.memoryMap} stats={result.stats} symbols={result.symbols} />
           ) : artifact ? (
             <VersionPanel project={project} artifact={artifact} />
           ) : null}
