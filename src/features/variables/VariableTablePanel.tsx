@@ -6,14 +6,25 @@ import Panel from '../../components/layout/Panel';
 import type { VariableArea } from '../../types';
 import { useAddressConvention } from '../../hooks/useAddressDisplay';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
-import { blindBoxStore, noteArea, noteObserve } from '../../store/blindBoxStore';
 import { engineeringStore } from '../../store/engineeringStore';
 import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
 import { selectVariableRows } from '../../store/selectors';
 import { simStore } from '../../store/simStore';
+import { uiStore } from '../../store/uiStore';
 import { formatAddress, normalizeAddress } from '../../utils/address';
 import VariableTable from './VariableTable';
+
+/**
+ * 盲盒观测埋点按需加载：变量表是首屏窗口，不应该为了两个埋点函数
+ * 把故障注入 / 复盘模块（约 86KB 源）拉进首屏包。
+ */
+function noteBlindBox(kind: 'observe' | 'area', value: string): void {
+  void import('../../store/blindBoxStore').then((mod) => {
+    if (kind === 'observe') mod.noteObserve(value);
+    else mod.noteArea(value as VariableArea);
+  });
+}
 
 type AreaFilter = VariableArea | 'all' | 'WORD';
 
@@ -33,9 +44,7 @@ export function VariableTablePanel() {
   const sim = useStoreSelector(simStore, (state) => state);
   const isMobile = useMediaQuery('(max-width: 899px)');
   const convention = useAddressConvention();
-  const blindBoxActive = useStoreSelector(blindBoxStore, (state) =>
-    Boolean(state.session && (state.session.status === 'active' || state.session.status === 'suspended')),
-  );
+  const blindBoxActive = useStoreSelector(uiStore, (state) => state.blindBoxActive);
   const [query, setQuery] = useState('');
   const [area, setArea] = useState<AreaFilter>('all');
   const [onlyForced, setOnlyForced] = useState(false);
@@ -113,7 +122,7 @@ export function VariableTablePanel() {
               // 盲盒期间：学生按地址搜索也算一次观测（不改变任何展示）
               if (blindBoxActive) {
                 const check = normalizeAddress(value);
-                if (check.ok) noteObserve(check.normalized);
+                if (check.ok) noteBlindBox('observe', check.normalized);
               }
             }}
             placeholder={convention === 'iec' ? '搜索地址或名称，例如 I0.0 / 正转' : '搜索地址或名称，例如 X0 / 正转'}
@@ -128,7 +137,7 @@ export function VariableTablePanel() {
                 aria-pressed={area === item.key}
                 onClick={() => {
                   setArea(item.key);
-                  if (blindBoxActive && item.key !== 'all' && item.key !== 'WORD') noteArea(item.key);
+                  if (blindBoxActive && item.key !== 'all' && item.key !== 'WORD') noteBlindBox('area', item.key);
                 }}
               >
                 {item.label}

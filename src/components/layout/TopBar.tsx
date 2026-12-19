@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { lazy, Suspense, useRef } from 'react';
 import type { AdapterId, AdapterState, SimRunStatus } from '../../types';
 import type { FallbackRecord } from '../../store/adapterStore';
 import type { BadgeTone } from '../common/Badge';
@@ -26,8 +26,11 @@ import { openLibrary } from '../../library/catalog';
 import { getTemplate } from '../../templates';
 import { getPou } from '../../project/pous';
 import TemplateMenu from '../../features/project/TemplateMenu';
-import { RemoteRuntime } from '../remote/RemoteRuntime';
+import { useDeferredMount } from '../../hooks/useDeferredMount';
 import { formatClock } from '../../utils/time';
+
+// 手机远程运行时（会话引擎 + 配对浮层）低频且重：首屏之后按需挂载
+const RemoteRuntime = lazy(() => import('../remote/RemoteRuntime'));
 
 const SIM_TONE: Record<SimRunStatus, BadgeTone> = {
   idle: 'neutral',
@@ -82,6 +85,7 @@ export function TopBar({ variant }: TopBarProps) {
   const adapterMode = useStoreSelector(adapterStore, (state) => state.mode);
   const adapterState = useStoreSelector(adapterStore, (state) => state.state);
   const adapterFallback = useStoreSelector(adapterStore, (state) => state.lastFallback);
+  const remoteRuntimeReady = useDeferredMount();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const template = project.meta.templateId ? getTemplate(project.meta.templateId) : undefined;
@@ -119,6 +123,13 @@ export function TopBar({ variant }: TopBarProps) {
       onChange={(event) => handleFileChange(event.target.files)}
     />
   );
+
+  // 远程运行时在首屏之后挂载：配对面板 / 急停条稍晚出现，但不占首屏预算
+  const remoteRuntime = remoteRuntimeReady ? (
+    <Suspense fallback={null}>
+      <RemoteRuntime />
+    </Suspense>
+  ) : null;
 
   const openPairPanel = () => remoteStore.dispatch({ type: 'remote/setPairPanel', open: true });
 
@@ -214,7 +225,7 @@ export function TopBar({ variant }: TopBarProps) {
             {adapterFallback ? <span className="lm-status__fallback">已回退</span> : null}
           </span>
         </div>
-        <RemoteRuntime />
+        {remoteRuntime}
       </header>
     );
   }
@@ -333,7 +344,7 @@ export function TopBar({ variant }: TopBarProps) {
           {theme === 'light' ? '浅色' : '深色'}
         </Button>
       </div>
-      <RemoteRuntime />
+      {remoteRuntime}
     </header>
   );
 }

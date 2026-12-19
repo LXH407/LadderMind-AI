@@ -529,3 +529,117 @@
     gap: var(--space-1) var(--space-3);
   }
 }
+
+/* ============================================================
+ * 懒加载骨架（首屏体积预算：按需模块加载期间不留白屏）
+ * 与 features 的 CSS 分离：骨架属于通用组件，随首屏 CSS 一起下发。
+ * ============================================================ */
+
+.lm-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  min-height: 96px;
+  color: var(--color-text-muted, #6b7280);
+  font-size: 12px;
+}
+
+.lm-skeleton__label {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.lm-skeleton__bars {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lm-skeleton__bar {
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    var(--color-surface-2, #eef1f5) 0%,
+    var(--color-surface-3, #f7f9fb) 50%,
+    var(--color-surface-2, #eef1f5) 100%
+  );
+  background-size: 200% 100%;
+  animation: lm-skeleton-shimmer 1.1s ease-in-out infinite;
+}
+
+.lm-skeleton-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.18);
+}
+
+.lm-skeleton-overlay__card {
+  width: min(560px, calc(100vw - 32px));
+  padding: 20px;
+  border-radius: 14px;
+  background: var(--color-surface, #fff);
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.18);
+}
+
+.lm-skeleton-overlay__label {
+  display: block;
+  margin-bottom: 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text, #111827);
+}
+
+@keyframes lm-skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lm-skeleton__bar {
+    animation: none;
+  }
+}
+
+/* ============================================================
+ * 设置入口（齿轮按钮）：随首屏 CSS 下发，settings.css 按需加载
+ * ============================================================ */
+.lm-settings-launcher {
+  position: fixed;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 55;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--color-border);
+  border-right: none;
+  border-radius: 12px 0 0 12px;
+  background: var(--color-bg);
+  color: var(--color-text-muted);
+  box-shadow: var(--shadow-md);
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease,
+    transform 0.15s ease;
+}
+
+.lm-settings-launcher:hover {
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+  transform: translate(-2px, -50%);
+}
+

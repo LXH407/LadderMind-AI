@@ -18,6 +18,16 @@ export type AdapterId = 'mock' | 'webserial' | 'modbus-gateway';
  */
 export type PLCConnectionState = 'disconnected' | 'connecting' | 'connected' | 'fallback' | 'error';
 
+/**
+ * 网关故障分类（设置页「连接测试」用）：
+ * - unreachable：连不上（进程未启动 / 端口错 / CORS 被拒）→ 网关无响应
+ * - timeout：连上了但超时
+ * - http：网关回了非 2xx
+ * - protocol：回了 2xx 但不是约定的 JSON / 自报不健康 → 协议错误
+ * - config：本地表单校验未通过
+ */
+export type GatewayErrorKind = 'unreachable' | 'timeout' | 'http' | 'protocol' | 'config';
+
 /** 适配器能力声明：UI 据此决定按钮可用性与提示 */
 export interface AdapterCapabilities {
   readInputs: boolean;
@@ -44,6 +54,8 @@ export interface AdapterState {
   lastError?: string;
   /** 最近一次成功 I/O 交换时间（诊断用） */
   lastIoAt?: string;
+  /** 最近一次失败分类（见 GatewayErrorKind），供设置页区分「无响应 / 协议错误」 */
+  errorKind?: GatewayErrorKind;
 }
 
 /** 连接配置（真实网关 / 串口用，模拟适配器忽略） */

@@ -48,6 +48,8 @@ export interface UIState {
   addressConvention: AddressConvention;
   /** 执行引擎：默认 vm，可切回旧解释引擎（实验开关，设置页折叠区） */
   engineMode: EngineMode;
+  /** 故障盲盒是否在进行中（由 blindBoxStore 同步过来，避免变量表反向依赖盲盒模块） */
+  blindBoxActive: boolean;
   toasts: ToastItem[];
   templateMenuOpen: boolean;
 }
@@ -60,6 +62,7 @@ export type UIAction =
   | { type: 'ui/setPlcMode'; plcMode: PlcMode }
   | { type: 'ui/setAddressConvention'; convention: AddressConvention }
   | { type: 'ui/setEngineMode'; mode: EngineMode }
+  | { type: 'ui/setBlindBoxActive'; active: boolean }
   | { type: 'ui/pushToast'; toast: ToastItem }
   | { type: 'ui/dismissToast'; id: string }
   | { type: 'ui/setTemplateMenu'; open: boolean };
@@ -82,6 +85,7 @@ export const initialUIState: UIState = {
   plcMode: 'mock',
   addressConvention: loadAddressConvention(),
   engineMode: initialEngineMode,
+  blindBoxActive: false,
   toasts: [],
   templateMenuOpen: false,
 };
@@ -119,6 +123,8 @@ export function uiReducer(state: UIState, action: UIAction): UIState {
         : { ...state, addressConvention: action.convention };
     case 'ui/setEngineMode':
       return action.mode === state.engineMode ? state : { ...state, engineMode: action.mode };
+    case 'ui/setBlindBoxActive':
+      return action.active === state.blindBoxActive ? state : { ...state, blindBoxActive: action.active };
     case 'ui/pushToast': {
       const toasts = [...state.toasts, action.toast].slice(-LIMITS.maxToasts);
       return { ...state, toasts };

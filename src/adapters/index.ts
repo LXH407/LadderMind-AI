@@ -96,10 +96,12 @@ export {
 export type { GatewayConfig, GatewayConfigErrors, GatewayField } from './gatewayConfig';
 export {
   ModbusGatewayAdapter,
+  classifyGatewayError,
   describeGatewayError,
   probeGateway,
   resolveWsUrl,
 } from './modbusGatewayAdapter';
+export type { GatewayProbeResult } from './modbusGatewayAdapter';
 export {
   WEB_SERIAL_HINT,
   WEB_SERIAL_UNSUPPORTED,

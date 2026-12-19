@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { startRemoteEngine, stopRemoteEngine } from '../../remote/session';
+import '../../features/remote/remote.css';
 import PairDialog from './PairDialog';
 import { EstopBanner, PermissionPrompt, RealPlcConfirm } from './RemotePrompts';
 

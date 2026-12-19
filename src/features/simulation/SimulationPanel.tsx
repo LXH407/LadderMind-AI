@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { lazy, Suspense, useEffect, useMemo } from 'react';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import Panel from '../../components/layout/Panel';
@@ -12,14 +12,21 @@ import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
 import { selectInputs, selectOutputs } from '../../store/selectors';
 import { simStore } from '../../store/simStore';
-import { hydrateBlindBox, noteStep } from '../../store/blindBoxStore';
-import BlindBoxBar from '../blindbox/BlindBoxBar';
-import BlindBoxDrawer from '../blindbox/BlindBoxDrawer';
-import BlindBoxEntry from '../blindbox/BlindBoxEntry';
-import DebriefModal from '../blindbox/DebriefModal';
 import { formatDuration } from '../../utils/time';
 import { toPercent } from '../../utils/format';
 import PlantAnimation from './PlantAnimation';
+
+// 故障盲盒（教学排障训练）低频：入口 / 状态条 / 抽屉 / 复盘都按需加载，
+// 首屏只保留仿真控制条本身。
+const BlindBoxEntry = lazy(() => import('../blindbox/BlindBoxEntry'));
+const BlindBoxBar = lazy(() => import('../blindbox/BlindBoxBar'));
+const BlindBoxDrawer = lazy(() => import('../blindbox/BlindBoxDrawer'));
+const DebriefModal = lazy(() => import('../blindbox/DebriefModal'));
+
+/** 盲盒埋点按需加载：避免把故障注入 / 复盘模块打进首屏 */
+async function blindBoxModule(): Promise<typeof import('../../store/blindBoxStore')> {
+  return import('../../store/blindBoxStore');
+}
 
 const PHASE_HINT = '四阶段：读输入 → 逐梯级求值 → 扫描末刷新输出映像 → 扫描计数 +1';
 
@@ -37,7 +44,7 @@ export function SimulationPanel() {
 
   // 刷新恢复：只尝试一次（指纹不符会自动归档本次训练）
   useEffect(() => {
-    hydrateBlindBox();
+    void blindBoxModule().then((mod) => mod.hydrateBlindBox());
   }, []);
 
   return (
@@ -87,7 +94,7 @@ export function SimulationPanel() {
           >
             暂停
           </Button>
-          <Button size="sm" icon={<IconStep size={14} />} onClick={() => { controlSim('step'); noteStep(); }} disabled={sim.status === 'estopped'}>
+          <Button size="sm" icon={<IconStep size={14} />} onClick={() => { controlSim('step'); void blindBoxModule().then((mod) => mod.noteStep()); }} disabled={sim.status === 'estopped'}>
             单步
           </Button>
           <Button size="sm" icon={<IconReset size={14} />} onClick={() => controlSim('reset')}>
@@ -102,10 +109,14 @@ export function SimulationPanel() {
           >
             急停
           </Button>
-          <BlindBoxEntry isMobile={isMobile} />
+          <Suspense fallback={null}>
+            <BlindBoxEntry isMobile={isMobile} />
+          </Suspense>
         </div>
 
-        <BlindBoxBar isMobile={isMobile} />
+        <Suspense fallback={null}>
+          <BlindBoxBar isMobile={isMobile} />
+        </Suspense>
 
         <div className="lm-sim__speed">
           <span className="lm-sim__label">速度</span>
@@ -279,8 +290,14 @@ export function SimulationPanel() {
           )}
         </div>
 
-        {!isMobile ? <BlindBoxDrawer /> : null}
-        <DebriefModal />
+        {!isMobile ? (
+          <Suspense fallback={null}>
+            <BlindBoxDrawer />
+          </Suspense>
+        ) : null}
+        <Suspense fallback={null}>
+          <DebriefModal />
+        </Suspense>
       </div>
     </Panel>
   );

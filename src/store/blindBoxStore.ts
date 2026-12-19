@@ -32,6 +32,7 @@ import { nowIso } from '../utils/time';
 import { readJson, writeJson } from '../utils/storage';
 import { appendLog } from './logStore';
 import { toast } from './actions';
+import { uiStore } from './uiStore';
 import { projectStore } from './projectStore';
 import { simStore } from './simStore';
 import { createStore } from './createStore';
@@ -113,6 +114,20 @@ function schedulePersist(): void {
 }
 
 blindBoxStore.subscribe(schedulePersist);
+
+/**
+ * 把「盲盒进行中」同步到 uiStore。
+ * 变量表只需要这一个布尔值，不应该为了一个 class 名把整个盲盒 / 故障注入模块拉进首屏包。
+ */
+function syncActiveFlag(): void {
+  const session = blindBoxStore.getState().session;
+  const active = Boolean(session && isRunning(session));
+  if (uiStore.getState().blindBoxActive !== active) {
+    uiStore.dispatch({ type: 'ui/setBlindBoxActive', active });
+  }
+}
+
+blindBoxStore.subscribe(syncActiveFlag);
 
 function isRunning(session: BlindBoxSession): boolean {
   return session.status === 'active' || session.status === 'suspended';

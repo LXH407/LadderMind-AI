@@ -19,6 +19,7 @@ import ContextBar from './ContextBar';
 import PromptBar, { type QuickPrompt } from './PromptBar';
 import ProviderSettings from './ProviderSettings';
 import '../tutor/tutor.css';
+import './copilot.css';
 
 /**
  * 体积预算：Diff 预览、AI Provider 与「教 AI」都按需加载，避免打进主包。

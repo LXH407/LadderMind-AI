@@ -1025,46 +1025,6 @@
   min-height: 36px;
 }
 
-/* 顶栏连接状态芯片（仅手机端顶栏，命中区 ≥44×44） */
-.lm-topbar__remote-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0 var(--space-1);
-  border: none;
-  background: transparent;
-  cursor: pointer;
-}
-
-/* 桌面端顶栏的连接状态入口（点击打开配对面板） */
-.lm-remote-status {
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-
-.lm-remote-status:hover .lm-status__label {
-  color: var(--color-text);
-}
-
-@media (min-width: 900px) and (max-width: 1120px) {
-  /* 900–1120px：压缩顶栏，避免「浅色」按钮被裁出视口 */
-  .lm-topbar__saved {
-    display: none;
-  }
-
-  .lm-topbar__pair {
-    display: none;
-  }
-}
-
 @media (max-width: 899px) {
   .lm-remote__footer-right {
     display: none;

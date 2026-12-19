@@ -1,33 +1,4 @@
 /* ============ 设置入口（浮动按钮） ============ */
-.lm-settings-launcher {
-  position: fixed;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 55;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  border: 1px solid var(--color-border);
-  border-right: none;
-  border-radius: 12px 0 0 12px;
-  background: var(--color-bg);
-  color: var(--color-text-muted);
-  box-shadow: var(--shadow-md);
-  transition:
-    color 0.15s ease,
-    border-color 0.15s ease,
-    transform 0.15s ease;
-}
-
-.lm-settings-launcher:hover {
-  color: var(--color-primary);
-  border-color: var(--color-primary);
-  transform: translate(-2px, -50%);
-}
-
 /* ============ 弹层 ============ */
 .lm-settings-modal {
   position: fixed;

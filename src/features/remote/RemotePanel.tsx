@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import './remote.css';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import Panel from '../../components/layout/Panel';

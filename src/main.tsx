@@ -10,9 +10,9 @@ import './styles/components.css';
 import './styles/layout.css';
 import './features/ladder/ladder.css';
 import './features/simulation/simulation.css';
-import './features/copilot/copilot.css';
 import './features/variables/variables.css';
-import './features/remote/remote.css';
+// copilot.css / remote.css 由各自的按需 chunk 引入：不进首屏 CSS 预算
+// （顶栏常驻用到的少量样式已挪到 styles/layout.css）
 
 bootstrapStore();
 

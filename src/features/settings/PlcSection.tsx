@@ -52,6 +52,15 @@ const MODE_HINT: Record<AdapterId, string> = {
   webserial: '实验性：仅验证串口可达，不解析 PLC 协议，输入恒为 0。',
 };
 
+/** 连接测试失败分类的中文标签：用来区分「网关无响应」与「协议错误」 */
+const TEST_KIND_LABELS: Record<string, string> = {
+  unreachable: '网关无响应',
+  timeout: '请求超时',
+  http: 'HTTP 错误',
+  protocol: '协议错误',
+  config: '配置不合法',
+};
+
 /* ---------------------------- 表单草稿 ---------------------------- */
 
 interface GatewayDraft {
@@ -149,6 +158,26 @@ function GatewayForm({ disabled }: { disabled: boolean }) {
     setDraft((prev) => ({ ...prev, ...next }));
   };
 
+  /** 端口单独成框（从 gatewayUrl 派生，避免出现「地址一份、端口另一份」的两套真相） */
+  const currentPort = useMemo(() => {
+    try {
+      return new URL(draft.gatewayUrl).port;
+    } catch {
+      return '';
+    }
+  }, [draft.gatewayUrl]);
+
+  const patchPort = (raw: string) => {
+    const value = raw.replace(/[^\d]/g, '').slice(0, 5);
+    try {
+      const url = new URL(draft.gatewayUrl);
+      url.port = value;
+      patch({ gatewayUrl: url.toString().replace(/\/+$/, '') });
+    } catch {
+      patch({ gatewayUrl: value ? `http://127.0.0.1:${value}` : draft.gatewayUrl });
+    }
+  };
+
   const handleSave = () => {
     if (invalid) return;
     updateGatewayConfig(normalizeGatewayConfig(config));
@@ -176,6 +205,22 @@ function GatewayForm({ disabled }: { disabled: boolean }) {
             aria-invalid={Boolean(errors.gatewayUrl)}
           />
           <FieldError message={errors.gatewayUrl} />
+        </label>
+
+        <label className="lm-field">
+          <span className="lm-field__label">端口</span>
+          <input
+            className="lm-field__input"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={65535}
+            value={currentPort}
+            disabled={disabled}
+            placeholder="8080"
+            onChange={(event) => patchPort(event.target.value)}
+            aria-label="网关端口"
+          />
         </label>
 
         <label className="lm-field">
@@ -500,7 +545,7 @@ export function PlcSection() {
 
       {lastError && state.status === 'error' ? (
         <div className="lm-settings__alert lm-settings__alert--danger" role="alert">
-          <strong>最近错误</strong>
+          <strong>最近错误{state.errorKind ? `（${TEST_KIND_LABELS[state.errorKind] ?? state.errorKind}）` : ''}</strong>
           <span>{lastError}</span>
         </div>
       ) : null}
@@ -520,7 +565,7 @@ export function PlcSection() {
         <Button size="sm" variant="primary" onClick={() => void testActiveConnection()} disabled={busy}>
           {busy ? '测试中…' : '连接测试'}
         </Button>
-        <Button size="sm" onClick={retryAdapter} disabled={busy || mode === 'mock'}>
+        <Button size="sm" onClick={retryAdapter} disabled={busy || (mode === 'mock' && !lastFallback)}>
           重新连接
         </Button>
         <Button size="sm" onClick={() => requestAdapterMode('mock')} disabled={busy || mode === 'mock'}>
@@ -532,8 +577,10 @@ export function PlcSection() {
         <p
           className={`lm-settings__hint lm-settings__test-result ${testResult.ok ? 'lm-settings__hint--ok' : 'lm-settings__hint--error'}`}
           role="status"
+          data-test-kind={testResult.kind ?? (testResult.ok ? 'ok' : 'unknown')}
         >
-          连接测试 {new Date(testResult.at).toLocaleTimeString('zh-CN')}：{testResult.message}
+          连接测试 {new Date(testResult.at).toLocaleTimeString('zh-CN')}
+          {testResult.ok ? '' : ` · 错误类型：${TEST_KIND_LABELS[testResult.kind ?? ''] ?? '未知错误'}`}：{testResult.message}
         </p>
       ) : null}
 
@@ -543,6 +590,12 @@ export function PlcSection() {
           当前保存 <code>{gateway.gatewayUrl}</code>（{gateway.protocol.toUpperCase()}，站号 {gateway.unitId}）。
           配置可随时编辑，保存后在下一次连接 / 切换模式时生效。
         </p>
+        <div className="lm-settings__row">
+          <Button size="sm" onClick={() => void testActiveConnection('modbus-gateway')} disabled={busy}>
+            测试网关
+          </Button>
+          <span className="lm-settings__hint">只做健康检查：区分「网关无响应」与「协议错误」，不影响当前仿真</span>
+        </div>
         <GatewayForm disabled={busy} />
       </div>
 

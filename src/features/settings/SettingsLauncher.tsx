@@ -1,11 +1,17 @@
 /**
- * 设置入口（阶段 5 自包含）：右下浮动页签 + 设置弹窗 + 危险确认弹窗。
+ * 设置入口（阶段 5 自包含）：右下浮动页签 + 按需加载的设置浮层。
  * 移动端（<900px）不再用浮动页签（会压住仿真控制条 / 底部 Tab），
  * 改由 `MobileTabBar` 的「设置」项调用同一个弹窗；浮动页签只在桌面端渲染。
+ *
+ * 体积预算：设置表单（网关 / 串口 / 项目 JSON）拆到 `SettingsOverlay` 按需加载，
+ * 首屏只保留这个按钮与图标。
  */
 import { toggleSettings } from '../../store/adapterStore';
-import SettingsDialog, { ConfirmAdapterDialog } from './SettingsDialog';
-import './settings.css';
+
+/**
+ * 齿轮按钮的样式放在 `styles/components.css`（随首屏 CSS 下发），
+ * settings.css 只在浮层打开时按需加载，避免低频样式占首屏。
+ */
 
 export function GearIcon({ size = 22 }: { size?: number }) {
   return (
@@ -31,19 +37,16 @@ export function GearIcon({ size = 22 }: { size?: number }) {
 
 export function SettingsLauncher() {
   return (
-    <>
-      <button
-        type="button"
-        className="lm-settings-launcher"
-        aria-label="打开设置：PLC 适配器与项目导入导出"
-        title="设置：PLC 适配器 / 项目导入导出"
-        onClick={toggleSettings}
-      >
-        <GearIcon />
-      </button>
-      <SettingsDialog />
-      <ConfirmAdapterDialog />
-    </>
+    <button
+      type="button"
+      className="lm-settings-launcher"
+      aria-label="打开设置：PLC 适配器与项目导入导出"
+      title="设置：PLC 适配器 / 项目导入导出"
+      onClick={toggleSettings}
+    >
+      <GearIcon />
+    </button>
   );
 }
+
 export default SettingsLauncher;

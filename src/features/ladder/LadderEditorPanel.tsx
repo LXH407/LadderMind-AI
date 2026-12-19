@@ -21,14 +21,18 @@ import { useStoreSelector } from '../../store/hooks';
 import { projectStore } from '../../store/projectStore';
 import { simStore } from '../../store/simStore';
 import { getPou } from '../../project/pous';
-import ElementInspector from './ElementInspector';
 import ElementPalette from './ElementPalette';
 import RungList from './RungList';
 import PouBar from '../pou/PouBar';
-import LocalVariableTable from '../pou/LocalVariableTable';
-import StEditor from '../st/StEditor';
+import { PanelSkeleton } from '../../components/common/Skeleton';
 
-// FBD / IL 是次要视图：按需加载，不占首屏预算
+// 次要视图与侧栏按需加载，不占首屏预算：
+// - 元件检视器（约 49KB 源）：只有选中元件时才需要；
+// - 局部变量表 / ST 编辑器：切换页签时才需要；
+// - FBD / IL：切换语言视图时才需要。
+const ElementInspector = lazy(() => import('./ElementInspector'));
+const LocalVariableTable = lazy(() => import('../pou/LocalVariableTable'));
+const StEditor = lazy(() => import('../st/StEditor'));
 const FbdView = lazy(() => import('../fbd/FbdView'));
 const IlView = lazy(() => import('../il/IlView'));
 
@@ -257,9 +261,13 @@ export function LadderEditorPanel() {
         </div>
 
         {tab === 'vars' ? (
-          <LocalVariableTable pou={pou} locked={locked} />
+          <Suspense fallback={<PanelSkeleton rows={5} label="正在加载局部变量…" />}>
+            <LocalVariableTable pou={pou} locked={locked} />
+          </Suspense>
         ) : tab === 'st' ? (
-          <StEditor pou={pou} locked={locked} onBodyKindChange={(kind) => setTab(kind === 'st' ? 'st' : 'ladder')} />
+          <Suspense fallback={<PanelSkeleton rows={6} label="正在加载 ST 编辑器…" />}>
+            <StEditor pou={pou} locked={locked} onBodyKindChange={(kind) => setTab(kind === 'st' ? 'st' : 'ladder')} />
+          </Suspense>
         ) : tab === 'il' ? (
           <Suspense fallback={<p className="lm-ladder__hint">正在加载 IL 视图…</p>}>
             <IlView pou={pou} project={project} />
@@ -344,7 +352,9 @@ export function LadderEditorPanel() {
             />
 
             {rung && element ? (
-              <ElementInspector rung={rung} element={element} locked={locked} onClose={() => setSelectedElementId(null)} />
+              <Suspense fallback={<PanelSkeleton rows={4} label="正在加载元件检视器…" className="lm-inspector" />}>
+                <ElementInspector rung={rung} element={element} locked={locked} onClose={() => setSelectedElementId(null)} />
+              </Suspense>
             ) : (
               <p className="lm-ladder__hint">
                 点击任意元件查看地址与说明；用上方元件库插入触点、线圈、TON、功能块调用或互锁标注。

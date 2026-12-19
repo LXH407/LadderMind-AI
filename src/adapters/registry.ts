@@ -14,6 +14,7 @@ import type {
   AdapterFactory,
   AdapterId,
   AdapterState,
+  GatewayErrorKind,
   PLCAdapter,
 } from '../types';
 import { nowIso } from '../utils/time';
@@ -29,6 +30,8 @@ export interface AdapterTestResult {
   ok: boolean;
   message: string;
   at: string;
+  /** 失败分类（网关适配器用）：unreachable / timeout / http / protocol / config */
+  kind?: GatewayErrorKind;
 }
 
 const factories = new Map<AdapterId, AdapterFactory>();

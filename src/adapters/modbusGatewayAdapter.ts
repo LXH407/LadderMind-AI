@@ -14,7 +14,7 @@
  * 因此 `readInputs()` **永不等待网络**：返回缓存，轮询在后台进行，
  * 切换适配器时正在运行的仿真不会被阻塞。
  */
-import type { AdapterConfig, AdapterId, AdapterState, PLCAdapter } from '../types';
+import type { AdapterConfig, AdapterId, AdapterState, GatewayErrorKind, PLCAdapter } from '../types';
 import { nowIso } from '../utils/time';
 import {
   DEFAULT_GATEWAY_CONFIG,
@@ -74,14 +74,31 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
 
 /** 把网络错误翻译成可执行的中文原因 */
 export function describeGatewayError(error: unknown, url: string, timeoutMs: number): string {
+  return classifyGatewayError(error, url, timeoutMs).message;
+}
+
+/** 错误分类：区分「网关无响应」「超时」「HTTP 错误」「协议错误」 */
+export function classifyGatewayError(
+  error: unknown,
+  url: string,
+  timeoutMs: number,
+): { kind: GatewayErrorKind; message: string } {
   const name = error instanceof Error ? error.name : '';
   const message = error instanceof Error ? error.message : '';
-  if (name === 'AbortError') return `网关请求超时（${timeoutMs}ms）：${url}`;
+  if (name === 'AbortError') {
+    return { kind: 'timeout', message: `【网关超时】${timeoutMs}ms 内没有响应：${url}` };
+  }
   // fetch 因 CORS / DNS / 连接拒绝统一抛 TypeError: Failed to fetch
   if (error instanceof TypeError) {
-    return `网关无响应（${url}），请确认网关已启动，并允许本站跨域（CORS: Access-Control-Allow-Origin）`;
+    return {
+      kind: 'unreachable',
+      message: `【网关无响应】${url}（请确认网关已启动、端口正确，并允许本站跨域）`,
+    };
   }
-  return message || `网关请求失败：${url}`;
+  if (message.startsWith('【协议错误】')) return { kind: 'protocol', message };
+  if (message.startsWith('【HTTP 错误】')) return { kind: 'http', message };
+  if (message.startsWith('【')) return { kind: 'http', message };
+  return { kind: 'http', message: message || `【网关请求失败】${url}` };
 }
 
 function authHeaders(config: GatewayConfig): Record<string, string> {
@@ -98,21 +115,75 @@ export function resolveWsUrl(config: GatewayConfig): string {
   return url.toString();
 }
 
-/** 设置页「连接测试」：只做健康检查，不建立轮询 / WS 长连接 */
-export async function probeGateway(config: GatewayConfig): Promise<{ ok: boolean; message: string }> {
+/** 健康检查响应（网关自描述；字段都可选，缺失时只做最小校验） */
+interface HealthResponse {
+  ok?: unknown;
+  service?: unknown;
+  protocol?: unknown;
+  message?: unknown;
+  error?: unknown;
+}
+
+export interface GatewayProbeResult {
+  ok: boolean;
+  message: string;
+  /** 失败分类：让设置页能区分「网关无响应」与「协议错误」 */
+  kind?: GatewayErrorKind;
+}
+
+/**
+ * 设置页「连接测试」：只做健康检查，不建立轮询 / WS 长连接。
+ *
+ * 三层判定（顺序即故障定位顺序）：
+ * 1. 连不上 / 超时 → unreachable / timeout（网关无响应）
+ * 2. 有响应但非 2xx → http（网关在，但服务异常或鉴权失败）
+ * 3. 2xx 但不是约定 JSON / 自报 ok:false → protocol（协议错误：地址对了，但对面不是这套网关接口）
+ */
+export async function probeGateway(config: GatewayConfig): Promise<GatewayProbeResult> {
   const errors = validateGatewayConfig(config);
   const firstError = Object.values(errors)[0];
-  if (firstError) return { ok: false, message: firstError };
+  if (firstError) return { ok: false, message: firstError, kind: 'config' };
   const base = normalizeGatewayBase(config.gatewayUrl);
   const url = `${base}/api/health`;
   try {
     const response = await fetchWithTimeout(url, { headers: authHeaders(config) }, HEALTH_TIMEOUT_MS);
     if (!response.ok) {
-      return { ok: false, message: `网关健康检查返回 HTTP ${response.status}（${url}）` };
+      return {
+        ok: false,
+        kind: 'http',
+        message: `【HTTP 错误】网关健康检查返回 HTTP ${response.status}（${url}）`,
+      };
     }
-    return { ok: true, message: `网关可达：${base}（协议 ${config.protocol.toUpperCase()}，站号 ${config.unitId}）` };
+    const text = await response.text();
+    let payload: HealthResponse | null = null;
+    try {
+      payload = JSON.parse(text) as HealthResponse;
+    } catch {
+      return {
+        ok: false,
+        kind: 'protocol',
+        message: `【协议错误】健康检查返回的不是 JSON（${url}），请确认这是 Modbus→HTTP/WS 网关而不是普通网页`,
+      };
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, kind: 'protocol', message: `【协议错误】健康检查 JSON 结构不符合约定（${url}）` };
+    }
+    if (payload.ok === false) {
+      const reason =
+        (typeof payload.error === 'string' && payload.error) ||
+        (typeof payload.message === 'string' && payload.message) ||
+        '网关自报不健康';
+      return { ok: false, kind: 'protocol', message: `【协议错误】网关自报不健康：${reason}` };
+    }
+    const service = typeof payload.service === 'string' ? `服务 ${payload.service}` : '未声明服务名';
+    const protocol = typeof payload.protocol === 'string' ? `协议 ${payload.protocol}` : '未声明协议';
+    return {
+      ok: true,
+      message: `网关可达：${base}（${service} / ${protocol}；传输 ${config.protocol.toUpperCase()}，站号 ${config.unitId}）`,
+    };
   } catch (error) {
-    return { ok: false, message: describeGatewayError(error, url, HEALTH_TIMEOUT_MS) };
+    const classified = classifyGatewayError(error, url, HEALTH_TIMEOUT_MS);
+    return { ok: false, kind: classified.kind, message: classified.message };
   }
 }
 
@@ -141,6 +212,8 @@ export class ModbusGatewayAdapter implements PLCAdapter {
   private socket: WebSocket | null = null;
   private consecutiveFailures = 0;
   private inflight = false;
+  private pollTicks = 0;
+  private outputMismatchStreak = 0;
 
   private emit(next: Partial<AdapterState>): AdapterState {
     this.state = { ...this.state, ...next };
@@ -148,8 +221,14 @@ export class ModbusGatewayAdapter implements PLCAdapter {
     return this.state;
   }
 
-  private fail(reason: string): Error {
-    this.emit({ status: 'error', modeLabel: '真实 PLC 网关（连接失败）', message: reason, lastError: reason });
+  private fail(reason: string, kind: GatewayErrorKind = 'http'): Error {
+    this.emit({
+      status: 'error',
+      modeLabel: '真实 PLC 网关（连接失败）',
+      message: reason,
+      lastError: reason,
+      errorKind: kind,
+    });
     return new Error(reason);
   }
 
@@ -157,21 +236,32 @@ export class ModbusGatewayAdapter implements PLCAdapter {
     this.config = mergeConfig(this.config, config);
     const errors = validateGatewayConfig(this.config);
     const firstError = Object.values(errors)[0];
-    if (firstError) throw this.fail(firstError);
+    if (firstError) throw this.fail(firstError, 'config');
 
     const base = normalizeGatewayBase(this.config.gatewayUrl);
     this.consecutiveFailures = 0;
-    this.emit({ status: 'connecting', modeLabel: '真实 PLC 网关（连接中）', message: `正在探测网关 ${base}…` });
+    this.emit({
+      status: 'connecting',
+      modeLabel: '真实 PLC 网关（连接中）',
+      message: `正在探测网关 ${base}…`,
+      errorKind: undefined,
+    });
+
+    // 两种传输都先做健康检查：先确认「对面是这套网关接口」，再决定建什么通道。
+    // 这样设置页的报错能明确区分「网关无响应」与「协议错误」。
+    const health = await probeGateway(this.config);
+    if (!health.ok) throw this.fail(health.message, health.kind ?? 'http');
 
     if (this.config.protocol === 'ws') {
       try {
         await this.openSocket();
       } catch (error) {
-        throw this.fail(error instanceof Error ? error.message : `WebSocket 连接失败：${resolveWsUrl(this.config)}`);
+        throw this.fail(
+          error instanceof Error ? error.message : `WebSocket 连接失败：${resolveWsUrl(this.config)}`,
+          'protocol',
+        );
       }
     } else {
-      const health = await probeGateway(this.config);
-      if (!health.ok) throw this.fail(health.message);
       this.startPolling();
     }
 
@@ -181,6 +271,7 @@ export class ModbusGatewayAdapter implements PLCAdapter {
       message: `逻辑仍在本地扫描，仅 I/O 走网关（${this.config.protocol.toUpperCase()}）`,
       connectedAt: nowIso(),
       lastError: undefined,
+      errorKind: undefined,
     });
   }
 
@@ -208,15 +299,53 @@ export class ModbusGatewayAdapter implements PLCAdapter {
     const url = `${base}/api/coils?start=${this.config.xBase}&count=${CHANNEL_COUNT}&unitId=${this.config.unitId}`;
     try {
       const response = await fetchWithTimeout(url, { headers: authHeaders(this.config) }, this.config.timeoutMs);
-      if (!response.ok) throw new Error(`读取输入映像失败：HTTP ${response.status}`);
-      const payload = (await response.json()) as CoilsResponse;
+      if (!response.ok) throw new Error(`【HTTP 错误】读取输入映像失败：HTTP ${response.status}`);
+      const payload = (await response.json().catch(() => {
+        throw new Error(`【协议错误】${url} 返回的不是 JSON`);
+      })) as CoilsResponse;
+      if (!payload || typeof payload !== 'object') {
+        throw new Error(`【协议错误】${url} 响应不是对象`);
+      }
+      if (!Array.isArray(payload.values)) {
+        throw new Error(`【协议错误】${url} 缺少 values 数组（应为 boolean[${CHANNEL_COUNT}]）`);
+      }
       this.inputs = normalizeChannels(payload.values);
       this.consecutiveFailures = 0;
       this.state = { ...this.state, lastIoAt: nowIso() };
+      // 回读 Y 区做一致性校验：每 5 个轮询周期一次，避免把网关压成两倍流量
+      this.pollTicks += 1;
+      if (this.config.readOutputs && this.pollTicks % 5 === 0) {
+        void this.readbackOutputs(base);
+      }
     } catch (error) {
-      this.noteFailure(describeGatewayError(error, url, this.config.timeoutMs));
+      this.noteFailure(classifyGatewayError(error, url, this.config.timeoutMs));
     } finally {
       this.inflight = false;
+    }
+  }
+
+  /** 回读 Y 区：网关侧线圈与本地输出映像不一致时，连续 3 次才提示（避免瞬时抖动刷屏） */
+  private async readbackOutputs(base: string): Promise<void> {
+    const url = `${base}/api/coils?start=${this.config.yBase}&count=${CHANNEL_COUNT}&unitId=${this.config.unitId}`;
+    try {
+      const response = await fetchWithTimeout(url, { headers: authHeaders(this.config) }, this.config.timeoutMs);
+      if (!response.ok) return;
+      const payload = (await response.json()) as CoilsResponse;
+      if (!Array.isArray(payload.values)) return;
+      const remote = normalizeChannels(payload.values);
+      const expected = this.lastSentOutputs;
+      const mismatch = Boolean(expected && remote.some((value, index) => value !== expected[index]));
+      this.outputMismatchStreak = mismatch ? this.outputMismatchStreak + 1 : 0;
+      this.state = {
+        ...this.state,
+        lastIoAt: nowIso(),
+        message: mismatch
+          ? `网关回读与本地输出映像不一致（连续 ${this.outputMismatchStreak} 次），请检查 Y 区地址映射`
+          : `逻辑仍在本地扫描，仅 I/O 走网关（${this.config.protocol.toUpperCase()}）`,
+      };
+      this.listeners.forEach((listener) => listener(this.state));
+    } catch {
+      // 回读是诊断项，失败不打断输入轮询（真正的断线由输入轮询的失败计数判定）
     }
   }
 
@@ -286,7 +415,7 @@ export class ModbusGatewayAdapter implements PLCAdapter {
       }
     };
     socket.onerror = () => {
-      this.noteFailure('网关 WebSocket 连接异常');
+      this.noteFailure({ kind: 'unreachable', message: '【网关无响应】WebSocket 连接异常' });
     };
     socket.onclose = () => {
       if (this.state.status === 'connected') {
@@ -294,6 +423,7 @@ export class ModbusGatewayAdapter implements PLCAdapter {
           status: 'error',
           message: '网关 WebSocket 已断开',
           lastError: '网关 WebSocket 已断开',
+          errorKind: 'unreachable',
         });
       }
     };
@@ -301,7 +431,7 @@ export class ModbusGatewayAdapter implements PLCAdapter {
 
   /* ---------------- 失败计数 ---------------- */
 
-  private noteFailure(reason: string): void {
+  private noteFailure(error: { kind: GatewayErrorKind; message: string }): void {
     this.consecutiveFailures += 1;
     if (this.consecutiveFailures >= FAILURE_THRESHOLD) {
       this.stopPolling();
@@ -316,13 +446,14 @@ export class ModbusGatewayAdapter implements PLCAdapter {
       this.emit({
         status: 'error',
         modeLabel: '真实 PLC 网关（连接中断）',
-        message: `连续 ${FAILURE_THRESHOLD} 次 I/O 失败：${reason}`,
-        lastError: reason,
+        message: `连续 ${FAILURE_THRESHOLD} 次 I/O 失败：${error.message}`,
+        lastError: error.message,
+        errorKind: error.kind,
       });
       return;
     }
     // 未达阈值只记录最近错误，不打断扫描
-    this.state = { ...this.state, lastError: reason };
+    this.state = { ...this.state, lastError: error.message, errorKind: error.kind };
   }
 
   async disconnect(): Promise<void> {
@@ -385,11 +516,11 @@ export class ModbusGatewayAdapter implements PLCAdapter {
         },
         this.config.timeoutMs,
       );
-      if (!response.ok) throw new Error(`下发输出映像失败：HTTP ${response.status}`);
+      if (!response.ok) throw new Error(`【HTTP 错误】下发输出映像失败：HTTP ${response.status}`);
       this.consecutiveFailures = 0;
       this.state = { ...this.state, lastIoAt: nowIso() };
     } catch (error) {
-      this.noteFailure(describeGatewayError(error, url, this.config.timeoutMs));
+      this.noteFailure(classifyGatewayError(error, url, this.config.timeoutMs));
     }
   }
 

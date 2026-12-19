@@ -23,6 +23,7 @@ import {
   setMockPorts,
   subscribeActiveAdapter,
   toAdapterConfig,
+  getLastFallback,
   type AdapterTestResult,
   type FallbackRecord,
   type GatewayConfig,
@@ -233,6 +234,12 @@ async function autoFallback(from: AdapterId, reason: string): Promise<void> {
   try {
     await forceFallbackToMock(from, reason);
     adapterStore.dispatch({ type: 'adapter/setMode', mode: 'mock' });
+    // 运行期回退同样要留下结构化回退记录：顶栏「已回退」徽标与「重新连接」按钮都依赖它
+    const record = getLastFallback();
+    adapterStore.dispatch({
+      type: 'adapter/setFallback',
+      fallback: record ? { ...record, at: nowIso() } : { from, reason, at: nowIso() },
+    });
     adapterStore.dispatch({ type: 'adapter/noteError', message: reason });
     pushToast(
       'warning',
@@ -352,10 +359,10 @@ export function retryAdapter(): void {
 }
 
 /** 连接测试：只探测，不替换当前适配器，不影响正在运行的仿真 */
-export async function testActiveConnection(): Promise<void> {
+export async function testActiveConnection(preferred?: AdapterId): Promise<void> {
   const { mode, gateway, lastFallback } = adapterStore.getState();
-  // 回退到模拟 PLC 后，测试目标仍是「刚才失败的那个真实适配器」，便于排查
-  const target: AdapterId = mode === 'mock' && lastFallback ? lastFallback.from : mode;
+  // 显式指定优先（设置页「测试网关」）；否则回退到「刚才失败的那个真实适配器」
+  const target: AdapterId = preferred ?? (mode === 'mock' && lastFallback ? lastFallback.from : mode);
   adapterStore.dispatch({ type: 'adapter/setBusy', busy: true });
   try {
     if (target === 'modbus-gateway') {

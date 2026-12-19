@@ -15,6 +15,26 @@ export default defineConfig({
     outDir: 'dist',
     sourcemap: false,
     target: 'es2020',
+    // entry 原始体积约 617KB（gzip 187KB）属于预期：react/react-dom 与编译器留在首屏，
+    // 真正的体积门禁是 `npm run qa` 的 QA-B3（首屏 JS gzip < 200KB），不是 rollup 的原始字节告警。
+    chunkSizeWarningLimit: 700,
+    rollupOptions: {
+      output: {
+        // 第三方依赖单独成 chunk，方便长缓存与体积审计：
+        // - mqtt / qrcode 只被动态 import 引用，因此仍是「按需」chunk，不进首屏；
+        // - react / react-dom 刻意留在 entry：它们是首屏渲染的硬依赖，
+        //   拆出去只是把同样的字节换个文件名，并不减少首屏必须下载的字节。
+        manualChunks(id: string) {
+          if (id.includes('node_modules/mqtt') || id.includes('node_modules/ws') || id.includes('node_modules/@types/ws')) {
+            return 'vendor-mqtt';
+          }
+          if (id.includes('node_modules/qrcode') || id.includes('node_modules/dijkstrajs')) {
+            return 'vendor-qrcode';
+          }
+          return undefined;
+        },
+      },
+    },
   },
   server: {
     port: 5173,
