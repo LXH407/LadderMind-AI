@@ -117,9 +117,9 @@
 | 任务配置 | 无；扫描顺序 = 数组顺序 | **L1**（v1 单周期任务） | §7.1 |
 | 库与版本 | 无 | **L1 可做实但只做本地库**（复制即分叉，无包管理） | §7.2 |
 | 全局变量表 | `variables[]` 是扁平表，没有作用域概念 | **L1**（GVL + 直接地址） | §7.3 |
-| 交叉引用 | 无（规则每次自行遍历建索引） | **L1**：IR 级 use/def 表 | §7.4 |
+| 交叉引用 | 无（规则每次自行遍历建索引） | **L1 已落地**：编译产物 `crossRef`（IR 级 use/def）+ 工程视图「交叉引用」面板 | §7.4 |
 | 协作 | 只有手机远程**观察/操作**，无并发编辑 | **不做并发编辑**，只做单写者 + 远程只读/操作 | §7.6 |
-| 版本管理 | 只有 `updatedAt` 与撤销栈 | **L2**：本地版本快照 + IR diff；无 Git 集成 | §7.5 |
+| 版本管理 | 只有 `updatedAt` 与撤销栈 | **L2 已落地（UI 侧）**：本地版本快照（最多 10 个）+ 梯级 / 变量级 diff；IR 级语义 diff 未做，无 Git 集成 | §7.5 |
 
 #### 1.2.6 安全与认证缺失
 
@@ -990,6 +990,21 @@ scripts/determinism-check.mjs
 | PID `0x09` | `PID_CALC` | 未实现（P2 范围外） |
 
 未实现的操作码在 VM 中**保持抛错 + 回退旧引擎**，不会静默返回 0。
+
+#### 5.1.2 产物的 UI 落地与版本比较（2026-12-19）
+
+编译产物不再只服务 VM：`compileProject()` 的 `listing` / `crossRef` / `memoryMap` / `stats` / `fingerprint` 已接到「工程视图」（只读面板）：
+
+| UI | 读取字段 | 说明 |
+| --- | --- | --- |
+| 指令表 | `listing.lines[]` | 地址 / 操作码 / 操作数 / 注释（追加 `renderAccess(access)` 区可见性）/ 来源梯级；支持搜索操作码·地址、区筛选、点击行跳到梯级并高亮、CSV 导出 |
+| 交叉引用 | `crossRef[]` | `reads / writes / annotations` 每条带 `rungId + rungOrder + instrIndex + elementId`；点地址定位变量表、点梯级定位编辑器 |
+| 内存映射 | `memoryMap.sections[]` / `tempSlots` / `totalBytes` | 区容量、已用、位区 / 字区、T/C 实例槽、临时槽与总字节；UI 只读，不参与分配 |
+| 编译摘要 | `stats` / `fingerprint` / 缓存 `compileMs` | 指令条数、梯级数、是否成功、指纹前 8 位 |
+
+**刷新策略**：`getCompileArtifact(project)` 与扫描共用「按项目引用」的编译缓存；面板只在打开时挂载，打开立即读缓存（启动 / 项目变更已按 300ms 防抖预热），编辑后 300ms 防抖重取。面板不订阅扫描 tick，自动验收 `QA-E7` 验证打开面板时扫描计数仍连续。
+
+**版本比较**（`src/features/engineering/versionDiff.ts`）：快照保存 `rungs / variables / fingerprint` 到独立 localStorage key；比较先按 id、再按梯级序号 / 变量地址配对，输出梯级增删改、变量增删改、指令条数变化与指纹一致性；行级差异复用 `components/diff/lineDiff.ts`。这是 **UI 级（结构 + 行）diff**，不是 §7.5 规划的 IR 语义 diff——语义等价但重排仍会报告为改动，恢复入口必须二次确认。
 
 ### 5.2 位逻辑与边沿（组 `0x01`）
 

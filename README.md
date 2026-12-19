@@ -26,6 +26,7 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 | 阶段 6 | 故障盲盒 + AI 排障教练 | **已完成**：seed 可复现的故障注入、规则式教练三轮追问、根因判定与复盘导出（设计见 [docs/feature-fault-blind-box.md](docs/feature-fault-blind-box.md)） |
 | 阶段 7 | 反向苏格拉底导师（AI 扮演学不懂的同学，让学习者讲给 AI 听） | **已完成**：Copilot「教 AI」模式内的角色对话、知识点盲区卡与盲区档案（设计见 [docs/feature-reverse-socratic-tutor.md](docs/feature-reverse-socratic-tutor.md)） |
 | 执行层（本轮） | IR 编译前端 + VM 执行层：双执行路径、影子对拍、引擎实验开关 | **已完成**：默认走编译产物 + VM，旧解释引擎保留为 `useVm:false` 回退与对拍基线；五模板 / 单步 / 复位 / 急停 / 盲盒 / 远程路径实测通过；v1 计数器 / 比较 / 运算 / 字区已落地（见 [docs/vm-shadow-report.md](docs/vm-shadow-report.md)） |
+| 工程视图（本轮） | 编译产物 UI 化：指令表、交叉引用、内存映射；程序版本快照与比较 | **已完成**：入口在顶栏「工程」（手机端底部「工程」），三个只读面板直接读 `compileProject()` 产物；版本快照本地最多 10 个，比较含梯级元件级 before/after 与变量差异，恢复需确认（见第八节） |
 | 阶段 8 | 扫描磁带（示波器式扫描回放：按扫描号回看 I/Q/M/T 波形与梯级导通） | 规划中（本期不实现，不在演示中承诺） |
 
 > 说明：标注「规划中」的功能**没有**在本仓库实现，README 与提交材料中不作可用性承诺。
@@ -41,7 +42,7 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 | 右下窗口 · AI Copilot | 对话式解释、诊断、改写梯形图，结果以卡片 + Diff 呈现 | 6 个快捷指令、4 类卡片、Diff 预览与应用、撤销、Provider 设置（可填自备 Key） |
 | 底部通栏 · 变量表 | 地址 / 名称 / 类型 / 当前值 / 来源 / 强制状态 / 远程操作状态，搜索与区筛选 | 已完成：实时值、闪烁高亮、强制/释放、来源与远程操作状态 |
 
-900–1365px 为紧凑布局（右侧分区切换），<900px 进入移动端五 Tab 布局（梯形图 / 仿真 / Copilot / 变量表 / 远程控制 + 设置）。
+900–1365px 为紧凑布局（右侧分区切换），<900px 进入移动端五 Tab 布局（梯形图 / 仿真 / Copilot / 变量表 / 远程控制 + 设置），底部另有「工程」入口打开编译产物面板。
 
 ### 2. 手机远程端
 
@@ -178,6 +179,22 @@ Copilot 的「教 AI」模式：AI 扮演一个学不懂的同学，让学习者
 
 完整差异清单与每条判定见 [docs/vm-shadow-report.md](docs/vm-shadow-report.md)。**能力边界**：v1 已实现位逻辑、TON、计数器（CTU / CTD / CTUD）、比较、整数 / 实数算术、MOV、字区与控制流；PID、运动控制、通讯与数组 / 结构体仍未实现（见 `docs/compiler-and-instruction-set.md` 的「已实现 / 未实现」表）。
 
+### 10. 工程视图与程序版本比较（本轮）
+
+顶栏左侧「工程」（手机端底部「工程」入口）打开一个**只读**工程面板，四个页签：
+
+| 页签 | 内容 | 数据源 |
+| --- | --- | --- |
+| 指令表 | 指令地址 / 操作码 / 操作数 / 注释（含区可见性）/ 来源梯级；搜索操作码·地址、按区筛选、点击行跳到对应梯级并高亮、导出 CSV | `compileProject().listing.lines` |
+| 交叉引用 | 地址 → 区 / 读 / 写 / 标注 / 引用梯级；只读·只写·未使用过滤；点地址定位变量表，点梯级定位编辑器 | `compileProject().crossRef` |
+| 内存映射 | 各区容量与已用、位区 / 字区、T / C 实例槽、临时槽、总字节数，占用条用设计令牌实色（无渐变） | `compileProject().memoryMap` + `stats` |
+| 版本比较 | 保存最多 10 个本地快照（时间 + 备注 + 指纹），两个版本或「当前 vs 版本」比较，差异摘要 + 梯级元件级 before/after + 变量差异，导出 JSON，恢复需二次确认 | `src/store/versionStore.ts` + `src/features/engineering/versionDiff.ts` |
+
+- **编译摘要**：面板头部显示编译耗时、指令条数、是否成功、指纹前 8 位，与 `__laddermindCompile()` 只读诊断一致。
+- **刷新策略**：面板只在打开时挂载；打开立即读引擎缓存（启动与项目变更已按 300ms 防抖预热），项目继续编辑后 300ms 防抖刷新；不订阅扫描 tick，不随扫描重算。
+- **只读边界**：三个面板不写项目；版本快照单独存 `localStorage: laddermind:versions:v1`，不写进项目文件结构；「恢复此版本」只替换梯级 / 变量并复位仿真，必须先确认。
+- **实测**：1366×768 打开到渲染完成——默认模板 9–21ms（缓存命中）、64 梯级编辑后立即打开的冷编译 7–20ms（预算 ≤300ms）；运行中打开面板 11–17ms，扫描计数连续递增；移动端 390×844 无横向溢出、面板内可点击元素均 ≥44×44。
+
 ## 三、技术栈与零后端架构
 
 | 项 | 选型 |
@@ -214,11 +231,11 @@ LadderMind-AI/
 │  ├─ components/            # 通用组件（common）、布局（layout）、Diff 预览（diff）、远程配对与二维码（remote）
 │  ├─ constants/             # 地址、上限、主题令牌常量
 │  ├─ engine/                # 扫描周期引擎：scanCycle / evaluate / timers / memory / plantModels
-│  ├─ features/              # 功能面板：ladder / simulation / copilot / variables / remote / project
+│  ├─ features/              # 功能面板：ladder / simulation / copilot / variables / remote / project / settings / engineering
 │  ├─ hooks/                 # useMediaQuery / useSimLoop
 │  ├─ remote/                # 远程协议、传输注册表（MQTT / BroadcastChannel / 本地演示）、配对会话
 │  ├─ rules/                 # 7 条确定性规则 + 注册表 + 修复器 + 自检用例
-│  ├─ store/                 # createStore / 状态切片（project·sim·ui·ai·remote·log）/ persistence / selectors / actions
+│  ├─ store/                 # createStore / 状态切片（project·sim·ui·ai·remote·log·engineering）/ persistence / selectors / actions / 版本快照
 │  ├─ styles/                # tokens / reset / base / components / layout
 │  ├─ templates/             # 4 个内置示例项目
 │  ├─ types/                 # 全量类型契约
@@ -341,6 +358,11 @@ server {
 | [blindbox-debrief.png](docs/screenshots/blindbox-debrief.png) | 排障复盘报告：四维评分 + 时间线 + 导出 |
 | [tutor-dialog.png](docs/screenshots/tutor-dialog.png) | 反向导师对话：AI 扮演学不懂的同学追问 |
 | [tutor-blindspot-card.png](docs/screenshots/tutor-blindspot-card.png) | 导师生成的盲区卡片与档案 |
+| [engineering-listing.png](docs/screenshots/engineering-listing.png) | 工程视图 · 指令表：地址 / 操作码 / 操作数 / 区可见性注释 / 来源梯级，搜索与区筛选 |
+| [engineering-xref.png](docs/screenshots/engineering-xref.png) | 工程视图 · 交叉引用：Q0.0 的读 / 写 / 标注与引用梯级，只读·只写·未使用过滤 |
+| [engineering-memory.png](docs/screenshots/engineering-memory.png) | 工程视图 · 内存映射：各区容量 / 已用 / 实例槽 / 临时槽 / 总字节，实色占用条 |
+| [engineering-versions.png](docs/screenshots/engineering-versions.png) | 工程视图 · 版本比较：梯级 + 变量差异摘要与元件级 before/after |
+| [engineering-mobile.png](docs/screenshots/engineering-mobile.png) | 手机端工程面板（390×844）：全屏、44px 命中区、无横向溢出 |
 
 ## 九、文档索引
 
