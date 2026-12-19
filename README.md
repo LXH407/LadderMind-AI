@@ -27,7 +27,8 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 | 阶段 7 | 反向苏格拉底导师（AI 扮演学不懂的同学，让学习者讲给 AI 听） | **已完成**：Copilot「教 AI」模式内的角色对话、知识点盲区卡与盲区档案（设计见 [docs/feature-reverse-socratic-tutor.md](docs/feature-reverse-socratic-tutor.md)） |
 | 执行层（本轮） | IR 编译前端 + VM 执行层：双执行路径、影子对拍、引擎实验开关 | **已完成**：默认走编译产物 + VM，旧解释引擎保留为 `useVm:false` 回退与对拍基线；五模板 / 单步 / 复位 / 急停 / 盲盒 / 远程路径实测通过；v1 计数器 / 比较 / 运算 / 字区、v2 定时器族 / 数学转换 / 移位 / PID 已落地（见 [docs/vm-shadow-report.md](docs/vm-shadow-report.md)） |
 | 工程视图（本轮） | 编译产物 UI 化：指令表、交叉引用、内存映射；程序版本快照与比较 | **已完成**：入口在顶栏「工程」（手机端底部「工程」），三个只读面板直接读 `compileProject()` 产物；版本快照本地最多 10 个，比较含梯级元件级 before/after 与变量差异，恢复需确认（见第八节） |
-| 多 POU / 功能块（v3，本轮） | PROGRAM / FUNCTION_BLOCK / FUNCTION 三类 POU、变量作用域、FB 调用元件、`CALL`/`RET`、实例区与 `VAR_TEMP` 帧 | **已完成（第一阶段）**：默认 `PROGRAM MAIN`，旧项目 / 旧 JSON / localStorage 自动迁移且行为不变；内建 FB（定时器族 / 计数器族 / PID）改为注册到功能块库，与自定义 FB 共用同一套实例化与调用语义；实例区按 `MAIN.motorA.revDelay` 路径分配；FUNCTION 已注册进 POU 模型但**不执行**（ST 体与库管理下一阶段） |
+| 多 POU / 功能块（v3，本轮） | PROGRAM / FUNCTION_BLOCK / FUNCTION 三类 POU、变量作用域、FB 调用元件、`CALL`/`RET`、实例区与 `VAR_TEMP` 帧 | **已完成（第一阶段）**：默认 `PROGRAM MAIN`，旧项目 / 旧 JSON / localStorage 自动迁移且行为不变；内建 FB（定时器族 / 计数器族 / PID）改为注册到功能块库，与自定义 FB 共用同一套实例化与调用语义；实例区按 `MAIN.motorA.revDelay` 路径分配；FUNCTION 已注册进 POU 模型（ST 体内联求值见下一行） |
+| ST 语言前端（v3.x，本轮） | 词法 / 语法 / AST / 语义 / 降为 IR：赋值、IF/ELSIF、CASE、FOR、WHILE、RETURN/EXIT、FB 调用、FUNCTION 返回值 | **已完成**：`src/st/` 与 `lowerLd` 平级，POU 增加 `bodyKind: 'ld' \| 'st'`；ST 体编译到现有指令集，VM 不新增执行路径；`FB_Conveyor` ST 模板与 LD 等价版逐扫描对拍 0 差异；编辑器支持 ST 视图、错误行高亮、LD→ST Diff 确认（见第十二节） |
 | 阶段 8 | 扫描磁带（示波器式扫描回放：按扫描号回看 I/Q/M/T 波形与梯级导通） | 规划中（本期不实现，不在演示中承诺） |
 
 > 说明：标注「规划中」的功能**没有**在本仓库实现，README 与提交材料中不作可用性承诺。
@@ -261,7 +262,89 @@ v2 之前一个项目只有一张梯形图（等于一个程序体），本轮�
 | 单次扫描（VM，含 20 个实例调用） | avg **0.349ms** / p95 **0.426ms** | ≤ 8ms |
 | 64 梯级 × 16 元件编译 | avg **11.55ms** / p95 **25.04ms** | ≤ 50ms |
 
-**能力边界（本阶段明确不做）**：ST 体（FB 只支持梯形图体）、功能块库管理（导入 / 导出 / 版本）、`FUNCTION` 的执行与返回值绑定、数组 / UDT / 结构体、`VAR_IN_OUT` 引用传参（当前按值绑定）、规则引擎与故障盲盒只扫描 `PROGRAM MAIN`（FB 体内不做规则检查）。
+**能力边界（本阶段明确不做）**：功能块库管理（导入 / 导出 / 版本）、数组 / UDT / 结构体、`VAR_IN_OUT` 引用传参（当前按值绑定）、规则引擎与故障盲盒只扫描 `PROGRAM MAIN`（FB 体内不做规则检查）。ST 体与 FUNCTION 返回值已在下一节落地。
+
+### 12. ST 语言前端（v3.x，本轮）
+
+目标不是「由梯形图生成一段像 ST 的文本」，而是让 ST 成为**可编写、可编译、可执行**的 POU 体语言：同一份项目里可以同时有梯形图 POU 与 ST POU，两种语言编译到同一套 IR、跑同一个 VM，并可逐扫描对拍。
+
+**数据模型与编译入口**
+
+| 项 | 实现 |
+| --- | --- |
+| POU 体 | `Pou.bodyKind?: 'ld' \| 'st'`（缺省 `ld`，旧数据行为不变）+ `Pou.stCode?: string`；切换体语言**不删除**另一种体，便于切回与 Diff |
+| 新目录 | `src/st/lexer.ts`（词法）、`parser.ts`（语法）、`ast.ts`（AST）、`analyze.ts`（语义 / 类型 / 地址引用）、`lower.ts`（降为 IR），与 `src/compiler/lowerLd.ts` 平级 |
+| 编译分派 | `typecheckProject()` 对 ST POU 走 `analyzeStPou()`；`lowerProject()` 对 ST POU 走 `lowerStPou()`，LD 路径完全不变 |
+| 执行 | 只复用现有 `LOAD / STORE / 算术 / 比较 / JMP / JMPC / CALL / RET / CONV` 等指令；VM 不新增语义（只为 `CALL` 的目标操作数增加 `slot` 寻址，使全局 T/C 实例调用可用） |
+| 确定性 | ST 编译两次指纹相等；ST / LD 等价模板使用同一输入序列逐扫描输出一致 |
+
+**语法子集（明确边界）**
+
+| 类别 | 支持 |
+| --- | --- |
+| 语句 | 赋值 `目标 := 表达式;`；`IF / ELSIF / ELSE / END_IF`；`CASE`（整数选择器，单值 `1:`、列表 `1,2:`、范围 `1..3:`、`ELSE`）；`FOR i := 常量 TO 常量 [BY 常量] DO ... END_FOR`；`WHILE ... DO ... END_WHILE`；`RETURN;` / `RETURN 表达式;`（仅 FUNCTION）；`EXIT;`（循环内）；空语句 `;` |
+| 表达式 | `+ - * / MOD`、比较 `= <> < > <= >=`、`AND OR XOR NOT`、括号与优先级、一元正负号；`TRUE/FALSE`、INT/DINT、REAL、`T#2s` / `TIME#500ms` 时间字面量 |
+| 调用 | FB 实例调用 `MyTimer(IN := X0, PT := T#2s, Q := Y0);`；按类型调用 `TON(MyTimer, IN := X0, ...);`；FUNCTION 调用 `MW0 := Add(2, 3);`、`RETURN` 形式、`FB.Func(...)` 命名空间形式（实例前缀仅作限定，不传实例状态） |
+| 访问 | 局部变量（`VAR_INPUT/OUTPUT/VAR/VAR_TEMP`）、I/Q/M 位地址、`MW/IW/QW` 字地址、全局 `T/C/PID` 实例及其 `.Q/.ET/.CV` |
+| 注释 | `(* ... *)`（可嵌套）与 `//` |
+| 类型 | 沿用 INT / DINT / REAL / WORD / BOOL / TIME；数值提升给 `W7001`，收窄 / BOOL / TIME 混用必须显式 `CONV(...)`，否则 `E7005` |
+
+**不支持项（写出来必须报错，不静默忽略）**：数组与下标 `A[0]`、UDT / `STRUCT` / `TYPE`、SFC（`STEP/TRANSITION`）、指针 / `REF`、`JMP/GOTO/LABEL`、`CONTINUE`、字符串、POU 体内部变量声明块（变量请写在 POU 变量表）。这些构造在词法 / 语法阶段直接给 `E7003` 中文诊断。
+
+**循环与运行安全**：`FOR` 的边界与步长必须是编译期整数常量，迭代次数 > 10000 直接 `E7006`，步长 0 给 `E7007`；`WHILE` 每次迭代自增保护计数，超过 10000 次时复用既有 `DIV` 的除零诊断路径触发一次 `R1001` 并强制退出，不会挂死浏览器。`EXIT` 跳到最近一层 `FOR/WHILE` 的结束标签。
+
+**FUNCTION 返回值**：FUNCTION 必须是 ST 体；调用点在 lowering 时**内联**函数体（参数 / 局部变量映射到调用点临时槽，返回值写入临时寄存器），因此不需要新的 VM 调用帧，也不会留下未执行的可执行模块。递归调用给 `E6001`，LD 体函数被 ST 调用给 `E7010`。
+
+**诊断码（ST 新增）**
+
+| 码 | 级别 | 含义 |
+| --- | --- | --- |
+| `E7001` | error | 词法错误（未知字符 / 时间字面量单位 / 未闭合块注释） |
+| `E7002` | error | 语法错误，带 1 起始行号 / 列号与中文提示（缺 `;`、IF 缺 THEN、缺 END_IF、CASE 缺 OF、FOR 缺 DO 等） |
+| `E7003` | error | 不支持的构造（数组 / UDT / SFC / 指针 / 字符串 / 声明块） |
+| `E7004` | error | 赋值目标不可写 / 把 FB 实例当值 / 调用语法不合法 |
+| `E7005` | error | 赋值 / 运算 / 比较 / CASE 选择器类型不兼容 |
+| `E7006` | error | FOR 超过 10000 次、按类型调用缺实例、函数参数数量不符 |
+| `E7007` | error | FOR 边界不是编译期整数常量，或 BY 步长为 0 |
+| `E7008` | error | RETURN 用于非 FUNCTION，或 EXIT 不在循环内 |
+| `E7009` | error | FUNCTION 没有给返回值赋值 / 缺少返回类型 |
+| `E7010` | error | FUNCTION 体不是 ST，无法内联调用 |
+| `E7013` | error | FUNCTION 内声明 FB 实例（无状态函数不允许） |
+| `W7001` | warning | 隐式数值提升 / TIME 引脚用数值按毫秒 |
+| `W7002` | warning | WHILE 带 10000 次运行期上限保护 |
+| `W7003` / `W7004` | warning | CASE 重复标签 / 常量表达式超出目标整型范围 |
+
+语义错误沿用现有诊断码：`E6018` 未声明变量 / 地址、`E6014` 引脚类型、`E6016` 未定义引脚 / 实例、`E6010` 实例类型不一致、`E3010/E3014` 写只读区、`E6001` 递归。
+
+**UI（最小可用）**
+
+- 梯形图面板新增「ST」页签：等宽文本域 + 行号 + 错误行 / 警告行高亮；保存后编译并显示诊断列表，点击诊断跳到对应行列（`E7002` 等）。
+- LD POU 的 ST 页签显示自动生成的预览；「转为 ST 体」走 **Diff 预览确认**后才写入，取消不覆盖；转换保留原梯级，可随时「切回梯形图」。
+- 手机端 390×844：ST 编辑器宽度自适应、页面横向溢出 0，工具栏 / 诊断条目命中区 ≥44px（`scripts/shots-st.mjs` 实测）。
+
+**等价性演示（`node scripts/st-equivalence.mjs`）**
+
+| 扫描 | X0 启动 | X1 停止 | X2 故障 | X3 复位 | ST 输出 Y0Y1Y2 | LD 输出 Y0Y1Y2 | 一致 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 1 | 0 | 0 | 0 | 101 | 101 | YES |
+| 3–12 | 0 | 1 | 0 | 0 | 101 | 101 | YES |
+| 13 | 0 | 1 | 1 | 0 | 010 | 010 | YES |
+| 21 | 0 | 1 | 1 | 1 | 000 | 000 | YES |
+
+31 个扫描（含初始扫描）输出全部一致，0 差异；ST 模板 29 条指令 / LD 模板 27 条指令，说明「输出一致」不是靠同一份 IR 冒充。ST 模板本身是 `FB_Conveyor`（ST 体：TON 调用 + IF 故障锁存 + 布尔自锁），MAIN 用梯形图调用；LD 版 `FB_Conveyor_LD` 使用相同接口与扫描顺序。
+
+**实测（`node scripts/compiler-check.mjs`）**
+
+| 指标 | 实测 | 预算 |
+| --- | --- | --- |
+| 200 行 ST 编译 | avg **约 8ms** / median **约 6ms** / max 一般 < 20ms | ≤ 20ms |
+| 64 梯级 × 16 元件扫描（VM） | avg **0.37ms** / p95 **0.50ms** / max **0.50ms** | ≤ 8ms |
+| ST 单测 / 断言 | **93/93 通过**（含 35 条 ST 专项） | 0 FAIL |
+| 浏览器 QA | **47 PASS / 0 FAIL / 0 WARN** | 0 FAIL |
+
+**截图**：[ST 编辑器](docs/screenshots/st-editor.png) · [语法错误行高亮 + 中文诊断](docs/screenshots/st-diagnostics.png) · [ST 模板运行](docs/screenshots/st-template-run.png) · [LD→ST Diff 确认](docs/screenshots/ld-to-st-diff.png) · [手机端 ST](docs/screenshots/st-mobile.png) · [ST/LD 等价性对拍输出](docs/screenshots/st-equivalence.png)。
+
+**遗留项**：数组 / UDT / 结构体 / SFC / 指针仍不支持（`E7003` 明确报错）；ST 函数只支持值参数、无 `VAR_IN_OUT` 引用；ST 体暂不参与规则引擎与故障盲盒扫描；LD 里 `CALL` 一个 FUNCTION 仍按 `E6019` 提示改在 ST 中调用（ST 侧已解除）。
 
 ## 三、技术栈与零后端架构
 
@@ -371,12 +454,14 @@ server {
 
 ## 七、示例场景
 
-`src/templates/` 内置 9 个模板，覆盖演示与教学所需的正常/异常对照：
+`src/templates/` 内置 11 个模板，覆盖演示与教学所需的正常/异常对照：
 
 | 模板 | 规模 | 用途 |
 | --- | --- | --- |
 | 电机正反转互锁（默认） | 10 梯级 / 14 变量 | 正反转互锁 + 启动自锁并联支路 + 停止 / 热继电器常闭 + TON 延时指示；3 分钟演示主场景 |
 | 功能块多实例：电机正反转（v3） | 2 个 POU：MAIN 3 梯级 + FB_MotorRev 4 梯级 / 11 全局变量 + 8 局部变量 | 把正反转互锁抽成 `FB_MotorRev`，MAIN 里 `motorA` / `motorB` 两个实例复用；演示同一 FB 多实例状态隔离、FB 内部 TON 实例（`revDelay`）按实例存状态、`VAR_TEMP` 每次清零 |
+| ST 传送带：定时器 + 状态锁存（v3.x） | MAIN 1 梯级 + `FB_Conveyor` ST 体 15 行 / 10 局部变量 | `FB_Conveyor` 用 ST 实现：`stopTimer(IN := stop AND motor, PT := T#2s)` + IF 故障锁存 + 布尔自锁；MAIN 用梯形图调用，可在 ST 页签直接改代码 |
+| LD 传送带：ST 等价对照（v3.x） | MAIN 1 梯级 + `FB_Conveyor_LD` 6 梯级 / 10 局部变量 | 与 ST 模板同一接口、同一扫描顺序的梯形图实现；`node scripts/st-equivalence.mjs` 逐扫描对拍 31 个扫描 0 差异 |
 | 传送带延时停止 | 11 梯级 / 13 变量 | 启动 SET 锁存、停止 TON 延时 5s、物料检测、故障锁存与人工复位 |
 | 交通灯循环 | 13 梯级 / 14 变量 | 红 8s → 绿 6s → 黄 2s 定时器链、相位标志 M、行人请求锁存 |
 | 装箱计数与满箱报警 | 12 梯级 / 11 变量 | I0.0 脉冲 → CTU C0 预设 10 → Q0.0 报警 1.5s → 自复位归零；MW0（ADD）累计总件数；`MW0 >= 20` 比较触点 → Q0.1 |
@@ -461,6 +546,12 @@ server {
 | [xref-cross-pou.png](docs/screenshots/xref-cross-pou.png) | 跨 POU 交叉引用：每条引用标注 POU，可按 POU 过滤 |
 | [listing-pou-filter.png](docs/screenshots/listing-pou-filter.png) | 指令表 POU 列与 POU 过滤 |
 | [mobile-pou-switch.png](docs/screenshots/mobile-pou-switch.png) | 手机端切换 POU（390×844）：44px 控件、无横向溢出 |
+| [st-editor.png](docs/screenshots/st-editor.png) | ST 编辑器：页签切换、行号、等宽文本域、0 error / 0 warning |
+| [st-diagnostics.png](docs/screenshots/st-diagnostics.png) | ST 语法错误：第 4 行红色高亮 + 诊断列表「IF 缺少 THEN」与行列号，点击可跳行 |
+| [st-template-run.png](docs/screenshots/st-template-run.png) | ST 模板运行：启动 2s 后 `Q0.0=1`、故障后 `Q0.1=1`，代码为零修改的 ST 体 |
+| [ld-to-st-diff.png](docs/screenshots/ld-to-st-diff.png) | LD → ST 转换 Diff 预览：+25 / -1 行，确认后才切换体语言 |
+| [st-mobile.png](docs/screenshots/st-mobile.png) | 手机端 ST（390×844）：页面横向溢出 0，工具栏 / 诊断命中区 ≥44px |
+| [st-equivalence.png](docs/screenshots/st-equivalence.png) | ST / LD 等价性对拍输出：31 个扫描全 YES、200 行 ST 编译耗时、93/93 断言通过 |
 
 ## 九、文档索引
 

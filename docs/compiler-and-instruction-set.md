@@ -3,7 +3,7 @@
 > 文档类型：技术方案（非 README、非提交材料）
 > 适用代码基线：`0817dd4` + 当前未提交的「地址 I/Q/M + 容量扩展」改造
 > 关联文档：[design.md](design.md)（阶段 0 架构）、[rules-report.md](rules-report.md)（规则）、[feature-fault-blind-box.md](feature-fault-blind-box.md)（故障注入）
-> **P1 已落地**：`src/ir/**`、`src/compiler/**`、`src/engine/vm.ts`、`scripts/shadow-compare.mjs` 与 `docs/vm-shadow-report.md` 已实现并对拍通过（2026-12-19）。**v1 工业指令层已落地**：计数器 CTU/CTD/CTUD、比较触点、ADD/SUB/MUL/DIV/MOV、字区 MW/IW/QW、三条新规则与「装箱计数与满箱报警」模板。**v2 指令集已落地（2026-12-19）**：TOF/TP/TONR、MOD/NEG/ABS/CONV、SHL/SHR/ROL/ROR、PID 功能块（含 `PID0–PID7` 实例区、条件积分抗饱和、手动/自动无扰切换）、两条新规则与三个新模板；字级位测试/置位因与现有元件模型冲突未做（见 §5.7）。**v3 多 POU / 功能块第一阶段已落地（2026-12-19）**：项目模型升级为 `pous: Pou[]`（`PROGRAM` / `FUNCTION_BLOCK` / `FUNCTION` 三类，默认 `PROGRAM MAIN`，旧数据自动迁移）、变量作用域 `VAR_GLOBAL / VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT / VAR / VAR_TEMP`、内建 FB（TON 族 / 计数器族 / PID）注册为功能块类型、`CALL` 调用元件、`CALL`/`RET` 调用约定、实例区（按 `MAIN.motorA.revDelay` 路径分配）、`VAR_TEMP` 调用帧、调用深度上限 16、跨 POU 交叉引用与指令表 POU 过滤；实现细节见 §2.4.1 / §2.4.3 / §2.6.3 与附录 A.1，`FUNCTION` 体（ST）与库管理留给下一阶段。本文其余阶段（P2 及以后）仍是设计，标注「计划 / 未实现」的内容没有在仓库里假装支持。
+> **P1 已落地**：`src/ir/**`、`src/compiler/**`、`src/engine/vm.ts`、`scripts/shadow-compare.mjs` 与 `docs/vm-shadow-report.md` 已实现并对拍通过（2026-12-19）。**v1 工业指令层已落地**：计数器 CTU/CTD/CTUD、比较触点、ADD/SUB/MUL/DIV/MOV、字区 MW/IW/QW、三条新规则与「装箱计数与满箱报警」模板。**v2 指令集已落地（2026-12-19）**：TOF/TP/TONR、MOD/NEG/ABS/CONV、SHL/SHR/ROL/ROR、PID 功能块（含 `PID0–PID7` 实例区、条件积分抗饱和、手动/自动无扰切换）、两条新规则与三个新模板；字级位测试/置位因与现有元件模型冲突未做（见 §5.7）。**v3 多 POU / 功能块第一阶段已落地（2026-12-19）**：项目模型升级为 `pous: Pou[]`（`PROGRAM` / `FUNCTION_BLOCK` / `FUNCTION` 三类，默认 `PROGRAM MAIN`，旧数据自动迁移）、变量作用域 `VAR_GLOBAL / VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT / VAR / VAR_TEMP`、内建 FB（TON 族 / 计数器族 / PID）注册为功能块类型、`CALL` 调用元件、`CALL`/`RET` 调用约定、实例区（按 `MAIN.motorA.revDelay` 路径分配）、`VAR_TEMP` 调用帧、调用深度上限 16、跨 POU 交叉引用与指令表 POU 过滤；**v3.x ST 前端已落地（2026-12-19）**：`src/st/` 词法 / 语法 / AST / 语义 / 降 IR，POU 增加 `bodyKind: 'ld' \| 'st'`，支持赋值、IF/ELSIF、CASE、FOR、WHILE、RETURN/EXIT、FB 调用、FUNCTION 返回值（调用点内联），ST 体编译到现有指令集与 VM；ST 模板 `FB_Conveyor` 与 LD 等价版逐扫描对拍 0 差异。实现细节见 §2.4.1 / §2.4.3 / §2.6.3、§6.4 与附录 A.1 / A.2；库管理仍留给后续。本文其余阶段（P2 及以后）仍是设计，标注「计划 / 未实现」的内容没有在仓库里假装支持。
 
 ---
 
@@ -39,7 +39,7 @@
 
 | 能力 | 实现位置 | 事实边界 |
 | --- | --- | --- |
-| 项目模型 | `src/types/project.ts` | `LadderProject`：`rungs[] + variables[]`，v3 起增加 `pous: Pou[]`（多 POU，`PROGRAM` / `FUNCTION_BLOCK` / `FUNCTION`），`rungs` 保持为 `pous[0].rungs` 的镜像以兼容旧消费者；`PROJECT_SCHEMA_VERSION = 3` |
+| 项目模型 | `src/types/project.ts` | `LadderProject`：`rungs[] + variables[]`，v3 起增加 `pous: Pou[]`（多 POU，`PROGRAM` / `FUNCTION_BLOCK` / `FUNCTION`）；v3.x 增加可选 `bodyKind: 'ld' \| 'st'` 与 `stCode`（缺省 LD，旧数据行为不变）；`rungs` 保持为 `pous[0].rungs` 的镜像以兼容旧消费者；`PROJECT_SCHEMA_VERSION = 3` |
 | 元件种类 | `ElementKind` | `NO / NC / COIL / SET / RESET / TON / TOF / TP / TONR / CTU / CTD / CTUD / CMP / MATH / INTERLOCK / PID / CALL`（v2 补齐定时器族、数学与 PID，v3 增加 FB 调用元件） |
 | 地址区 | `src/utils/address.ts` | 规范地址 X/Y/M/T/C/PID + 十进制序号；容量 X18 / Y18 / M32 / T16 / C16 / PID8；I/Q 只是显示层别名 |
 | 扫描引擎 | `src/engine/scanCycle.ts` | 四阶段固定：读输入 → 逐梯级求值 → 刷输出映像 → 计数；`SIM_STEP_MS = 100` |
@@ -47,7 +47,7 @@
 | 求值语义 | `src/engine/evaluate.ts` | 串联 AND、并联组 OR、不支持嵌套；TON/TOF/TP/TONR + CTU/CTD/CTUD + 比较 + 数学/转换/移位 + PID + 字区（旧引擎为对拍基线） |
 | 定时器 | `src/engine/timers.ts` | TON / TOF / TP / TONR 四种语义；实例按编译期分配的槽存放，`T0–T15` 复用同一实例槽机制 |
 | 地址容量约束 | `src/constants/limits.ts` | 64 梯级 × 24 元件、12 个并联组、200 变量 |
-| ST 生成 | `src/ai/stGenerator.ts` | 单向**文本生成**，供 AI 代码卡展示；无解析、无类型检查、无目标指令 |
+| ST 前端 | `src/st/**` + `src/ai/stGenerator.ts` | `lexer.ts` / `parser.ts` / `ast.ts` / `analyze.ts` / `lower.ts`：ST 子集 → 类型化 AST → 现有 IR；`stGenerator.ts` 仍用于 AI 代码卡与 LD→ST 预览转换 |
 | 适配器 | `src/adapters/**` | `mock` 可用；`modbus-gateway` 对接用户自备网关的 REST/WS（不做 Modbus 帧编解码、不下载程序）；`webserial` 只验证串口可达（不解析任何协议） |
 | 规则引擎 | `src/rules/**` | 12 条教学规则（重复线圈、缺互锁、未定义地址、重复地址、定时器未复位、类型不匹配、死逻辑、计数器未复位、比较类型、字地址未声明、PID 输出未映射、定时器类型误用） |
 | 故障注入 | `src/faults/**` | 4 类基线故障：传感器抖动、定时器误复位、互锁短接、线圈篡改；seed 可复现 |
@@ -310,8 +310,8 @@ export function resolveAddress(raw: string): AddressRef | null; // 内部调用 
 | 种类 | 有无状态 | 能否被调用 | 返回 | 当前状态 |
 | --- | --- | --- | --- | --- |
 | `PROGRAM` | 有（全局静态） | 只能由任务调用 | 无 | **已实现**：可多个，按项目顺序每扫描执行一次 |
-| `FUNCTION_BLOCK` | 有（每实例独立） | 由 PROGRAM/FB 调用 | 无（输出经 `VAR_OUTPUT`） | **已实现**：体用梯形图描述，支持多实例与嵌套实例 |
-| `FUNCTION` | 无 | 任意 POU 表达式内调用 | 有（`returnType`） | 仅登记（`W6001`），体留给下一阶段（ST） |
+| `FUNCTION_BLOCK` | 有（每实例独立） | 由 PROGRAM/FB 调用 | 无（输出经 `VAR_OUTPUT`） | **已实现**：体可以是梯形图或 ST，支持多实例与嵌套实例 |
+| `FUNCTION` | 无 | 任意 POU 表达式内调用 | 有（`returnType`） | **已实现（ST 体）**：调用点内联求值；LD 体函数仍只登记（`W6001`） |
 
 #### 2.4.2 变量区段与作用域
 
@@ -335,7 +335,7 @@ export function resolveAddress(raw: string): AddressRef | null; // 内部调用 
 - 实例是**静态变量**，其内部字段跨扫描保持（`SimState.fbFields` 快照）。
 - 递归调用禁止：实例嵌套环报 `E6003`，调用图成环报 `E6001`（防御性检查）。
 - 调用深度上限 **16**（`LIMITS.maxCallDepth`）：编译期静态链超限报 `E6002`，运行期超深报 `R2001` 并跳过该次调用。
-- `FUNCTION` 不分配持久实例，只有临时帧（本阶段未编译其体）。
+- `FUNCTION` 不分配持久实例，只有临时帧；ST 函数在调用点内联，参数与局部变量落到调用点临时槽。
 
 ### 2.5 数组与 UDT
 
@@ -1297,16 +1297,22 @@ SFC（只读）─► 步骤/转换 ──► 生成布尔表达式 + 顺序逻�
 - v1 只做**只读渲染 + 拖拽移动**，编辑（连线）放 v2。理由：连线编辑的交互成本高，且与移动端 44px 触摸目标冲突。
 - 三视图切换时，共享同一份 `PouBody`，切换是"视图模式"而不是"转换"，避免往返丢失信息。
 
-### 6.4 ST 视图
+### 6.4 ST 视图（v3.x 已实现）
 
-| 阶段 | 能力 |
+| 项 | 现状 |
 | --- | --- |
-| 现状 | 仅生成（`stGenerator.ts`），用于 AI 代码卡 |
-| v1（计划） | **只读** ST 预览，改由 IR 反生成（保证与执行语义一致） |
-| v2（计划） | ST 子集编辑：赋值、IF/ELSIF/ELSE、CASE、FOR、调用；解析失败精确报错 |
-| 不做 | ST 完整 IEC 语法（字符串、指针、复杂类型声明） |
+| 前端 | `src/st/lexer.ts`（含 `(* *)` 嵌套注释 / `//` / `T#2s` 时间字面量）、`parser.ts`（递归下降，中文语法错误带 1 起始行列）、`ast.ts`、`analyze.ts`（符号 / 类型 / 地址引用登记）、`lower.ts`（降为现有 IR） |
+| POU 体 | `Pou.bodyKind: 'ld' \| 'st'` + `Pou.stCode`；同一 POU 保留两种体，切换不丢代码 |
+| 支持的语句 | 赋值、`IF/ELSIF/ELSE`、`CASE`（单值 / 列表 / `a..b` / `ELSE`）、`FOR`（编译期常量边界，≤10000 次）、`WHILE`（运行期 10000 次上限保护）、`RETURN` / `EXIT`、FB 实例调用（命名引脚 / 按类型调用）、FUNCTION 调用与返回值（含 `FB.Func(...)` 命名空间形式） |
+| 支持的表达式 | `+ - * / MOD`、`= <> < > <= >=`、`AND OR XOR NOT`、括号与优先级、BOOL/INT/DINT/REAL/TIME 字面量 |
+| 类型规则 | INT/DINT/REAL/WORD/BOOL/TIME；数值提升 `W7001`；收窄 / BOOL / TIME 混用必须显式 `CONV(...)`，否则 `E7005` |
+| 控制流 lowering | IF/CASE/FOR/WHILE 全部生成带标签的 `JMP/JMPC`；FOR 迭代次数编译期校验；WHILE 超限复用 `DIV` 除零诊断触发一次 `R1001` 后退出；FUNCTION 在调用点内联，不新增 VM 调用帧 |
+| 诊断 | `E7001–E7013` / `W7001–W7004`（附录 A.2）；语义错误复用 `E6018/E6014/E6016/E6010/E3010/E3014/E6001` |
+| 不支持 | 数组 / UDT / STRUCT / SFC / 指针 / 字符串 / POU 体内变量声明；写出即 `E7003`，不静默忽略 |
+| UI | ST 页签（行号、错误行 / 警告行高亮、诊断列表点击跳行）；LD POU 显示自动生成预览，一键「转为 ST 体」走 Diff 确认；手机端 390×844 无横向溢出、控件 ≥44px |
+| 等价性 | `FB_Conveyor`（ST）与 `FB_Conveyor_LD`（LD）同接口同扫描顺序，`node scripts/st-equivalence.mjs` 对拍 31 个扫描 0 差异；ST 29 条指令 / LD 27 条指令 |
 
-ST 生成的正确性要求：**反生成的 ST 再编译回去，必须得到相同指纹**（往返测试）。这条比"看起来像 ST"重要得多。
+ST 生成的正确性要求仍是：**反生成的 ST 再编译回去，必须保持语义一致**；本阶段的 LD→ST 单向转换只用于预览与人工确认，不承诺复杂梯级的逐指纹往返。
 
 ### 6.5 SFC 取舍
 
@@ -1592,7 +1598,7 @@ interface ScanTrace {
 | `src/engine/scanCycle.ts` | 改造 | 旧路径标 `@deprecated`，待对拍通过后删除 |
 | `src/types/project.ts` | 改造 | 增加 `pous/tasks/globals/types`（v4），保留 `rungs/variables` 作为兼容字段 |
 | `src/project/schema.ts` / `migrations.ts` | 改造 | 文件 v4 + v3→v4 迁移 |
-| `src/ai/stGenerator.ts` | 改造 | 改为基于 IR 反生成，保留旧函数签名 |
+| `src/ai/stGenerator.ts` | 已改造 | 保留 AI 代码卡 / LD→ST 预览生成；ST 编译走 `src/st/**`（不是反向依赖） |
 | `src/rules/**` | 改造 | 消费 `xref` 与编译诊断；教学规则保持不变 |
 | `src/features/ladder/**` | 改造 | 见 §6.7 |
 | `src/features/debug/**` | 新增 | 单步、断点、轨迹回放 |
@@ -1909,11 +1915,33 @@ P1 与 P0 可以部分并行（IR 类型定义、地址换算可以先写），�
 | `E6015` | error | `CALL` 引脚名不存在于 FB 类型 | 列可用引脚 |
 | `E6016` | error | 调用目标未定义，或把 FB 实例直接当触点 / 线圈 | 要求先定义 FB / 改用 CALL |
 | `E6018` | error | FB 体（或 PROGRAM 局部）引用了未声明符号 | 要求补声明 |
-| `E6019` | error | 调用了 `FUNCTION`（本阶段不解编译） | 改用 FUNCTION_BLOCK |
-| `W6001` | warning | `FUNCTION` 只登记不编译 | 说明本阶段边界 |
+| `E6019` | error | **梯形图** `CALL` 元件指向 `FUNCTION`（ST 侧已解除，LD 侧仍不支持） | 改在 ST 体里调用，或改用 FUNCTION_BLOCK |
+| `W6001` | warning | LD 体 `FUNCTION` 只登记不编译（ST 体函数会内联执行） | 在函数 POU 上切换为 ST 体并赋值返回值 |
 | `W6002` | warning | 在 FB 内写 `VAR_INPUT` | 输入由调用方绑定 |
 | `R2001` | fault | 运行期调用深度超过 16 | 跳过该次调用并记录 |
 | `R2002` | fault | `CALL` 目标不在可执行模块里 | 跳过该次调用 |
+
+## 附录 A.2 ST 前端诊断码（v3.x 已实现）
+
+| 码 | 级别 | 触发条件 | 提示要点 |
+| --- | --- | --- | --- |
+| `E7001` | error | 词法错误：未知字符、时间单位无法识别、块注释未闭合 | 给出 1 起始行列与合法写法 |
+| `E7002` | error | 语法错误：缺 `;`、IF 缺 THEN、缺 END_IF、CASE 缺 OF、FOR 缺 DO 等 | 「位置 + 期望 + 实际 + 动作」，带行列号 |
+| `E7003` | error | 不支持的构造：数组 / UDT / STRUCT / SFC / 指针 / 字符串 / 体内声明块 | 明确说明 ST 子集边界，绝不静默忽略 |
+| `E7004` | error | 赋值目标不可写、把 FB 实例当值、调用写法不合法 | 指出合法左值或调用形式 |
+| `E7005` | error | 赋值 / 运算 / 比较 / CASE 选择器类型不兼容 | 指出目标类型与表达式类型，提示 `CONV(...)` |
+| `E7006` | error | FOR 超 10000 次、按类型调用缺实例、函数参数数量不符 | 要求缩小范围 / 补实例 / 补参数 |
+| `E7007` | error | FOR 边界非编译期整数常量，或 BY 步长为 0 | 要求常量边界或改用 WHILE |
+| `E7008` | error | RETURN 用于非 FUNCTION，或 EXIT 不在循环内 | 指出所在语句位置 |
+| `E7009` | error | FUNCTION 没有给返回值赋值 / 缺少返回类型 | 给出 `Fn := ...;` 或 `RETURN ...;` 写法 |
+| `E7010` | error | FUNCTION 体不是 ST，或被 ST 调用时无法内联 | 要求把函数 POU 切换为 ST |
+| `E7013` | error | FUNCTION 内声明 FB 实例 | FUNCTION 必须无状态，移到 FUNCTION_BLOCK |
+| `W7001` | warning | 隐式数值提升；TIME 引脚绑定数值（按毫秒） | 建议显式 `CONV` / `T#` |
+| `W7002` | warning | WHILE 带 10000 次运行期上限保护 | 建议改用有界 FOR |
+| `W7003` | warning | CASE 标签重复 | 后一个分支不可达 |
+| `W7004` | warning | 常量表达式超出 INT / DINT 范围 | 运行期按目标类型钳制 |
+
+ST 语义错误复用：`E6018` 未声明变量 / 地址、`E6014` 引脚类型、`E6016` 未定义引脚 / 实例、`E6010` 实例类型不一致、`E3010/E3014` 写只读区、`E6001` 递归。
 
 ## 附录 B 术语
 
