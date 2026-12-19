@@ -20,7 +20,7 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 | --- | --- | --- |
 | 阶段 1 | 项目骨架、白色主题、桌面四窗口、手机五 Tab、示例模板、变量表、localStorage 持久化 | **已完成** |
 | 阶段 2 | 行式梯形图编辑器、MockPLCAdapter、离散扫描周期引擎、变量联动、被控对象动画、运行控制 | **已完成**：梯形图可编辑（元件库、检查器、上限校验），扫描引擎驱动四区联动 |
-| 阶段 3 | AI Copilot、快捷指令、演示模式、四类结构化卡片、Diff 预览与应用、12 条规则 | **已完成**：演示 / OpenAI 兼容 / 规则引擎三个 Provider，任何写入项目的改动都先走 Diff 预览 |
+| 阶段 3 | AI Copilot、快捷指令、演示模式、四类结构化卡片、Diff 预览与应用、16 条规则 | **已完成**：演示 / OpenAI 兼容 / 规则引擎三个 Provider，任何写入项目的改动都先走 Diff 预览 |
 | 阶段 4 | 配对码 + 二维码、MQTT over WebSocket 同步、手机远程控制、急停与操作审计日志 | **已完成**：MQTT / 同浏览器 BroadcastChannel / 本地演示三种传输，急停双记录审计 |
 | 阶段 5 | 适配器扩展、项目导入导出、设置页、部署与演示脚本 | **已完成**：模拟 PLC 可用；Modbus 网关与 Web Serial 为真实连接实现，连接失败自动回退模拟 PLC，顶栏显示三态与「已回退」原因；Service Worker 离线缓存未做（断网仍可整站演示，见第六节） |
 | 阶段 6 | 故障盲盒 + AI 排障教练 | **已完成**：seed 可复现的故障注入、规则式教练三轮追问、根因判定与复盘导出（设计见 [docs/feature-fault-blind-box.md](docs/feature-fault-blind-box.md)） |
@@ -29,6 +29,7 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 | 工程视图（本轮） | 编译产物 UI 化：指令表、交叉引用、内存映射；程序版本快照与比较 | **已完成**：入口在顶栏「工程」（手机端底部「工程」），三个只读面板直接读 `compileProject()` 产物；版本快照本地最多 10 个，比较含梯级元件级 before/after 与变量差异，恢复需确认（见第八节） |
 | 多 POU / 功能块（v3，本轮） | PROGRAM / FUNCTION_BLOCK / FUNCTION 三类 POU、变量作用域、FB 调用元件、`CALL`/`RET`、实例区与 `VAR_TEMP` 帧 | **已完成（第一阶段）**：默认 `PROGRAM MAIN`，旧项目 / 旧 JSON / localStorage 自动迁移且行为不变；内建 FB（定时器族 / 计数器族 / PID）改为注册到功能块库，与自定义 FB 共用同一套实例化与调用语义；实例区按 `MAIN.motorA.revDelay` 路径分配；FUNCTION 已注册进 POU 模型（ST 体内联求值见下一行） |
 | ST 语言前端（v3.x，本轮） | 词法 / 语法 / AST / 语义 / 降为 IR：赋值、IF/ELSIF、CASE、FOR、WHILE、RETURN/EXIT、FB 调用、FUNCTION 返回值 | **已完成**：`src/st/` 与 `lowerLd` 平级，POU 增加 `bodyKind: 'ld' \| 'st'`；ST 体编译到现有指令集，VM 不新增执行路径；`FB_Conveyor` ST 模板与 LD 等价版逐扫描对拍 0 差异；编辑器支持 ST 视图、错误行高亮、LD→ST Diff 确认（见第十二节） |
+| 数组与 UDT（v3.x，本轮） | 项目级 `TYPE`、一维 `ARRAY[lo..hi] OF 基本类型 / UDT`、实例区字段布局、`INDEX_ADDR` / `LOAD_IDX` / `STORE_IDX`、变量表展开、配方模板 | **已完成**：类型定义参与编译指纹；数组元素按 16B 字段连续、UDT 字段 16B 对齐；常量下标编译期 `E6026`，运行期下标钳制并给 `R3001`；规则引擎 / 故障盲盒扫描扩展到所有 POU；新增配方模板与 6 张截图（见第十三节） |
 | 阶段 8 | 扫描磁带（示波器式扫描回放：按扫描号回看 I/Q/M/T 波形与梯级导通） | 规划中（本期不实现，不在演示中承诺） |
 
 > 说明：标注「规划中」的功能**没有**在本仓库实现，README 与提交材料中不作可用性承诺。
@@ -54,13 +55,13 @@ LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登�
 
 ### 3. AI Copilot
 
-对话式入口，支持四类结构化输出：代码卡（ST 代码）、诊断卡（问题原因与排查顺序）、预测卡（修改后的运行结果）、仿真解释卡（为什么 Y0 不亮）。三个 Provider 可选：**演示模式**（内置脚本，无需 Key）、**OpenAI 兼容**（自备 Key 与 endpoint，Key 只存本地）、**规则引擎**（把 12 条确定性规则的结果转成诊断卡）。所有会写入项目的 AI 结果必须先渲染 Diff、用户点「应用」才落库，应用后可单步撤销；无 Key / 请求失败 / 断网时自动降级为演示模式并显示「演示模式」徽标，不弹错误打断演示。
+对话式入口，支持四类结构化输出：代码卡（ST 代码）、诊断卡（问题原因与排查顺序）、预测卡（修改后的运行结果）、仿真解释卡（为什么 Y0 不亮）。三个 Provider 可选：**演示模式**（内置脚本，无需 Key）、**OpenAI 兼容**（自备 Key 与 endpoint，Key 只存本地）、**规则引擎**（把 16 条确定性规则的结果转成诊断卡）。所有会写入项目的 AI 结果必须先渲染 Diff、用户点「应用」才落库，应用后可单步撤销；无 Key / 请求失败 / 断网时自动降级为演示模式并显示「演示模式」徽标，不弹错误打断演示。
 
 Copilot 面板有三个模式：**问 AI**（对话 + 卡片 + Diff）、**教 AI**（反向苏格拉底导师）、**盲盒教练**（故障盲盒的排障追问，与仿真区浮动抽屉复用同一套教练卡）。
 
 ### 4. 规则引擎
 
-12 条确定性规则，纯函数、可单测、结果可一键修复（修复同样产出 Diff）：
+16 条确定性规则，纯函数、可单测、结果可一键修复（修复同样产出 Diff）：
 
 | 规则 | 检出问题 |
 | --- | --- |
@@ -76,6 +77,12 @@ Copilot 面板有三个模式：**问 AI**（对话 + 卡片 + Diff）、**教 A
 | `word-address-undeclared` | 字地址超出 MW 32 字、IW/QW 8 字容量，或未在变量表声明 |
 | `pid-output-mapping` | PID 输出限幅非法 / MV 写到只读 IW / MV 写入后没有任何比较或输出引用 |
 | `timer-type-mismatch` | TOF / TP / TONR 完成位在驱动梯级之前被读取、TP 脉宽小于扫描步长、TONR 缺少复位 |
+| `array-index-bounds` | 数组常量下标越界（LD 元件 / ST 体，覆盖所有 POU） |
+| `udt-field-check` | UDT 字段不存在，或 UDT 变量声明后从未被写入（未初始化） |
+| `st-address-declared` | ST 体引用的 X/Y/M/T/C/IW/QW/MW 地址未在变量表声明 |
+| `st-unused-variable` | ST POU 的局部变量声明后从未读取 / 写入 |
+
+规则扫描范围为**所有 POU 的梯形图体 + ST 体**（不再只扫 MAIN）。
 
 规则以注册表方式接入（`registerRule`），新增规则不需要改动主流程；单条规则抛异常不影响其它规则。
 
@@ -262,7 +269,7 @@ v2 之前一个项目只有一张梯形图（等于一个程序体），本轮�
 | 单次扫描（VM，含 20 个实例调用） | avg **0.349ms** / p95 **0.426ms** | ≤ 8ms |
 | 64 梯级 × 16 元件编译 | avg **11.55ms** / p95 **25.04ms** | ≤ 50ms |
 
-**能力边界（本阶段明确不做）**：功能块库管理（导入 / 导出 / 版本）、数组 / UDT / 结构体、`VAR_IN_OUT` 引用传参（当前按值绑定）、规则引擎与故障盲盒只扫描 `PROGRAM MAIN`（FB 体内不做规则检查）。ST 体与 FUNCTION 返回值已在下一节落地。
+**能力边界（本阶段明确不做）**：功能块库管理（导入 / 导出 / 版本）、多维数组、全局 UDT 变量、FB 实例数组、`VAR_IN_OUT` 引用传参（当前按值绑定）。数组 / UDT 已在第十三节落地，规则引擎与故障盲盒已扩展到所有 POU。
 
 ### 12. ST 语言前端（v3.x，本轮）
 
@@ -301,7 +308,10 @@ v2 之前一个项目只有一张梯形图（等于一个程序体），本轮�
 | --- | --- | --- |
 | `E7001` | error | 词法错误（未知字符 / 时间字面量单位 / 未闭合块注释） |
 | `E7002` | error | 语法错误，带 1 起始行号 / 列号与中文提示（缺 `;`、IF 缺 THEN、缺 END_IF、CASE 缺 OF、FOR 缺 DO 等） |
-| `E7003` | error | 不支持的构造（数组 / UDT / SFC / 指针 / 字符串 / 声明块） |
+| `E7003` | error | 不支持的构造（多维数组 / SFC / 指针 / 字符串 / 声明块） |
+| `E6026` | error | 数组常量下标越界（ST / LD 共用） |
+| `E6028` | error | 下标用于非数组 / 运行期下标出现在 LD 元件 / FB 实例数组 |
+| `E6029` | error | UDT 字段不存在 / 引用 UDT 整体 |
 | `E7004` | error | 赋值目标不可写 / 把 FB 实例当值 / 调用语法不合法 |
 | `E7005` | error | 赋值 / 运算 / 比较 / CASE 选择器类型不兼容 |
 | `E7006` | error | FOR 超过 10000 次、按类型调用缺实例、函数参数数量不符 |
@@ -344,7 +354,43 @@ v2 之前一个项目只有一张梯形图（等于一个程序体），本轮�
 
 **截图**：[ST 编辑器](docs/screenshots/st-editor.png) · [语法错误行高亮 + 中文诊断](docs/screenshots/st-diagnostics.png) · [ST 模板运行](docs/screenshots/st-template-run.png) · [LD→ST Diff 确认](docs/screenshots/ld-to-st-diff.png) · [手机端 ST](docs/screenshots/st-mobile.png) · [ST/LD 等价性对拍输出](docs/screenshots/st-equivalence.png)。
 
-**遗留项**：数组 / UDT / 结构体 / SFC / 指针仍不支持（`E7003` 明确报错）；ST 函数只支持值参数、无 `VAR_IN_OUT` 引用；ST 体暂不参与规则引擎与故障盲盒扫描；LD 里 `CALL` 一个 FUNCTION 仍按 `E6019` 提示改在 ST 中调用（ST 侧已解除）。
+**遗留项**：ST 函数只支持值参数、无 `VAR_IN_OUT` 引用；数组仅支持一维，全局 UDT / FB 实例数组 / 多维数组仍不支持（`E6025` / `E6028` 明确报错）；LD 里 `CALL` 一个 FUNCTION 仍按 `E6019` 提示改在 ST 中调用（ST 侧已解除）。
+
+### 13. 数组与 UDT（v3.x，本轮）
+
+目标：让「配方 / 参数表」这类真实场景能直接写成 `ARRAY[0..3] OF Recipe`，并在变量表、ST、梯形图、规则、内存映射里都按同一套类型信息工作。
+
+**类型系统**
+
+- 项目级 `project.types: UdtDef[]`：`TYPE Recipe : STRUCT temp : INT; time : TIME; END_STRUCT`；字段可为基础类型、一维数组或另一个 UDT。
+- 编译期校验：重名 / 空名 `E6020`、递归 `E6021`、未定义类型 `E6022`、数组边界 `E6023`、全局 UDT `E6025`、`VAR_TEMP` 数组 / UDT `E6027`。
+- 局部变量声明 `recipes : ARRAY[0..3] OF Recipe`（`type=Recipe, array={0,3}`）；全局变量支持基本类型数组（I/Q/M 位区只允许 BOOL，IW/QW/MW 字区允许 INT/DINT/REAL/TIME/WORD）。
+
+**布局与对齐**
+
+- 实例区沿用 **16 B 字段**粒度：标量 1 字段；数组元素连续，`stride = 元素字段数`；UDT 字段按声明顺序 16 B 对齐，嵌套 UDT 递归展开。
+- `ARRAY[0..3] OF Recipe`（`temp/time` 两字段）占 8 字段 = 128 B；字节偏移 = 字段下标 × 16。
+- 内存映射 / 交叉引用折叠到变量级：元素数量、元素字节、总字节、字段偏移，不逐元素建符号；`MAIN.recipes[2].temp` 这类路径可直接用于诊断与展示。
+
+**下标与边界策略**
+
+- 常量下标编译期折叠；越界直接 `E6026`（中文提示含声明范围）。
+- 运行期下标生成 `INDEX_ADDR` → `LOAD_IDX` / `STORE_IDX`；越界**钳制到最近合法元素**并产生 `R3001` 诊断，继续扫描，不清零输出。
+- LD 元件只支持常量下标（`buf[3]`、`recipe.temp`）；变量下标请在 ST 体中使用；多维、FB 实例数组、全局 UDT 都给出明确诊断，不静默忽略。
+
+**ST / UI / 模板**
+
+- ST 支持 `buf[3] := 10;`、`recipe.temp := 80;`、`IF buf[i] > 5 THEN`、`recipes[sel].temp`（运行期下标 + UDT 字段）。
+- 局部变量页签内嵌 TYPE 编辑器（增删字段 / 数组上下界 / 类型选择）；变量表数组行可展开元素；局部变量表 UDT 可展开字段树并显示实时字段值（`sim.fbFields`）。
+- 新增模板「配方存储与料仓位号（数组 + UDT）」：4 组配方，X0/X1 选择，QW0/QW1 输出温度与时间，附 `buf[3]` 与全局数组 `MW20[0..3]`。
+
+**验证与性能**
+
+- `node scripts/compiler-check.mjs` 新增数组边界、UDT 嵌套、对齐偏移、越界诊断、指纹含类型定义、配方模板 4 组输出断言。
+- 实测：100 元素数组 + 10 个 UDT 变量，编译中位数 **< 50ms**、扫描平均 **< 8ms**（本机实测见提交说明）。
+- 截图：`docs/screenshots/recipe-template.png`、`variables-array-expanded.png`、`udt-declaration.png`、`st-array-access.png`、`array-oob-diagnostic.png`、`mobile-array-expanded.png`。
+
+**仍不支持**：多维数组、全局 UDT 变量、FB 实例数组、数组 / UDT 作为 `VAR_TEMP`、数组整体赋值、UDT 初始化列表。
 
 ## 三、技术栈与零后端架构
 
@@ -385,7 +431,7 @@ LadderMind-AI/
 │  ├─ features/              # 功能面板：ladder / simulation / copilot / variables / remote / project / settings / engineering
 │  ├─ hooks/                 # useMediaQuery / useSimLoop
 │  ├─ remote/                # 远程协议、传输注册表（MQTT / BroadcastChannel / 本地演示）、配对会话
-│  ├─ rules/                 # 12 条确定性规则 + 注册表 + 修复器 + 自检用例
+│  ├─ rules/                 # 16 条确定性规则 + 注册表 + 修复器 + 自检用例
 │  ├─ store/                 # createStore / 状态切片（project·sim·ui·ai·remote·log·engineering）/ persistence / selectors / actions / 版本快照
 │  ├─ styles/                # tokens / reset / base / components / layout
 │  ├─ templates/             # 8 个内置示例项目
@@ -454,13 +500,14 @@ server {
 
 ## 七、示例场景
 
-`src/templates/` 内置 11 个模板，覆盖演示与教学所需的正常/异常对照：
+`src/templates/` 内置 12 个模板，覆盖演示与教学所需的正常/异常对照：
 
 | 模板 | 规模 | 用途 |
 | --- | --- | --- |
 | 电机正反转互锁（默认） | 10 梯级 / 14 变量 | 正反转互锁 + 启动自锁并联支路 + 停止 / 热继电器常闭 + TON 延时指示；3 分钟演示主场景 |
 | 功能块多实例：电机正反转（v3） | 2 个 POU：MAIN 3 梯级 + FB_MotorRev 4 梯级 / 11 全局变量 + 8 局部变量 | 把正反转互锁抽成 `FB_MotorRev`，MAIN 里 `motorA` / `motorB` 两个实例复用；演示同一 FB 多实例状态隔离、FB 内部 TON 实例（`revDelay`）按实例存状态、`VAR_TEMP` 每次清零 |
 | ST 传送带：定时器 + 状态锁存（v3.x） | MAIN 1 梯级 + `FB_Conveyor` ST 体 15 行 / 10 局部变量 | `FB_Conveyor` 用 ST 实现：`stopTimer(IN := stop AND motor, PT := T#2s)` + IF 故障锁存 + 布尔自锁；MAIN 用梯形图调用，可在 ST 页签直接改代码 |
+| 配方存储与料仓位号（v3.x，数组 + UDT） | MAIN ST 体 28 行 / 4 局部变量 / 7 全局变量 | `TYPE Recipe` + `ARRAY[0..3] OF Recipe`；X0/X1 选择配方，QW0/QW1 输出温度 / 时间；`buf[3]` 与全局数组 `MW20[0..3]` 演示常量下标；变量表可展开数组、局部变量可展开 UDT 字段树 |
 | LD 传送带：ST 等价对照（v3.x） | MAIN 1 梯级 + `FB_Conveyor_LD` 6 梯级 / 10 局部变量 | 与 ST 模板同一接口、同一扫描顺序的梯形图实现；`node scripts/st-equivalence.mjs` 逐扫描对拍 31 个扫描 0 差异 |
 | 传送带延时停止 | 11 梯级 / 13 变量 | 启动 SET 锁存、停止 TON 延时 5s、物料检测、故障锁存与人工复位 |
 | 交通灯循环 | 13 梯级 / 14 变量 | 红 8s → 绿 6s → 黄 2s 定时器链、相位标志 M、行人请求锁存 |
@@ -517,6 +564,14 @@ server {
 | [blindbox-debrief.png](docs/screenshots/blindbox-debrief.png) | 排障复盘报告：四维评分 + 时间线 + 导出 |
 | [tutor-dialog.png](docs/screenshots/tutor-dialog.png) | 反向导师对话：AI 扮演学不懂的同学追问 |
 | [tutor-blindspot-card.png](docs/screenshots/tutor-blindspot-card.png) | 导师生成的盲区卡片与档案 |
+| [recipe-template.png](docs/screenshots/recipe-template.png) | 配方模板运行：X0/X1 切换配方，QW0/QW1 输出温度 / 时间 |
+| [variables-array-expanded.png](docs/screenshots/variables-array-expanded.png) | 变量表展开全局数组 `MW20[0..3]`，逐元素实时值 |
+| [udt-declaration.png](docs/screenshots/udt-declaration.png) | 局部变量页签内的 TYPE（UDT）声明编辑 |
+| [udt-field-tree.png](docs/screenshots/udt-field-tree.png) | 局部变量表展开 UDT 数组字段树（`recipes[0].temp / .time`） |
+| [st-array-access.png](docs/screenshots/st-array-access.png) | ST 数组访问：`buf[3]`、`recipes[sel].temp` |
+| [ld-array-operand.png](docs/screenshots/ld-array-operand.png) | 梯形图元件属性：运算目标 `buf[3]`（常量下标通过校验） |
+| [array-oob-diagnostic.png](docs/screenshots/array-oob-diagnostic.png) | 数组越界诊断：`buf[9]` → E6026 中文提示 |
+| [mobile-array-expanded.png](docs/screenshots/mobile-array-expanded.png) | 手机端展开数组 / UDT，无横向溢出、控件 44px |
 | [engineering-listing.png](docs/screenshots/engineering-listing.png) | 工程视图 · 指令表：地址 / 操作码 / 操作数 / 区可见性注释 / 来源梯级，搜索与区筛选 |
 | [engineering-xref.png](docs/screenshots/engineering-xref.png) | 工程视图 · 交叉引用：Q0.0 的读 / 写 / 标注与引用梯级，只读·只写·未使用过滤 |
 | [engineering-memory.png](docs/screenshots/engineering-memory.png) | 工程视图 · 内存映射：各区容量 / 已用 / 实例槽 / 临时槽 / 总字节，实色占用条 |
@@ -563,7 +618,7 @@ server {
 | [docs/feature-reverse-socratic-tutor.md](docs/feature-reverse-socratic-tutor.md) | 阶段 7：反向苏格拉底导师（AI 扮演学不懂的同学、知识点标签、盲区卡片） |
 | [docs/submission.md](docs/submission.md) | 大赛提交材料清单：赛道、主张、演示脚本、创新点、技术要点、截图、开发过程记录表 |
 | [docs/compat-report.md](docs/compat-report.md) | 旧数据兼容性报告：v1/v2 → v3 迁移、I/Q ↔ X/Y 映射断言 |
-| [docs/rules-report.md](docs/rules-report.md) | 规则自检与性能报告：12 条规则断言、地址等价性、64×16 扫描实测 |
+| [docs/rules-report.md](docs/rules-report.md) | 规则自检与性能报告：16 条规则断言、地址等价性、64×16 扫描实测 |
 | [docs/compiler-and-instruction-set.md](docs/compiler-and-instruction-set.md) | IR / 指令集 / 扫描确定性契约设计，附 v1 + v2 指令实现进度、v3 多 POU / 功能块的调用约定、实例区与 `VAR_TEMP` 规则、诊断码（附录 A.1） |
 | [docs/vm-shadow-report.md](docs/vm-shadow-report.md) | VM 影子对拍报告：场景、扫描数、差异数、每条差异的判定与依据、性能 |
 | [docs/v2-acceptance-report.json](docs/v2-acceptance-report.json) | v2 浏览器验收原始记录：TOF/TP/TONR、数学转换、PID 收敛与限幅、盲盒地址归一化、手机端新元件 |

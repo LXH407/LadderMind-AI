@@ -221,8 +221,8 @@
 
 | 形式 | 示例 | 布局规则 |
 | --- | --- | --- |
-| 数组 | `ARRAY[0..9] OF INT` | 行主序连续；多维按下标从右到左展平；无隐式上下界检查豁免 |
-| 结构体（UDT） | `TYPE Motor : STRUCT run:BOOL; speed:INT; END_STRUCT` | 字段按声明顺序，**2 字节对齐**，末尾补齐 |
+| 数组 | `ARRAY[0..9] OF INT` | 一维、元素连续；元素步长 = 元素字段数（基本类型 1、UDT = 字段总数） |
+| 结构体（UDT） | `TYPE Motor : STRUCT run:BOOL; speed:INT; END_STRUCT` | 字段按声明顺序，每个字段起点对齐到 16B 字段边界；嵌套 UDT 递归展开 |
 | 枚举 | `TYPE State : (Idle, Run, Fault)` | 底层 `INT`，常量折叠 |
 | FB 实例 | `fbDrive : FB_Drive` | 按 FB 类型布局，放在实例区（§2.6） |
 | 别名 | `TYPE Speed : INT` | 编译期擦除 |
@@ -236,7 +236,7 @@
 | 隐式降位 | **禁止** `REAL→INT`、`DINT→INT` | `E3005`，必须显式 `CONV` |
 | 比较 | 两侧先提升到公共类型；`BOOL` 只允许 `=`/`<>` | `E3002` |
 | 位运算 | 仅 `BYTE/WORD/DWORD/BOOL` | `E3002` |
-| 数组下标 | 必须为整数类型；常量下标越界编译期报错，变量下标运行期检查 | `E3003` / `R1003` |
+| 数组下标 | 必须为整数类型；常量下标越界编译期报错，变量下标运行期检查 | `E6026` / `R3001` |
 | 结构体访问 | 字段必须存在 | `E2005` |
 | FB 调用 | 实参类型与 `VAR_INPUT` 匹配；`VAR_OUTPUT` 只读 | `E3006` |
 | 函数返回 | 所有路径必须赋值（v1 简化为：函数体最后一条指令写返回槽） | `E3007` |
@@ -337,58 +337,95 @@ export function resolveAddress(raw: string): AddressRef | null; // 内部调用 
 - 调用深度上限 **16**（`LIMITS.maxCallDepth`）：编译期静态链超限报 `E6002`，运行期超深报 `R2001` 并跳过该次调用。
 - `FUNCTION` 不分配持久实例，只有临时帧；ST 函数在调用点内联，参数与局部变量落到调用点临时槽。
 
-### 2.5 数组与 UDT
+### 2.5 数组与 UDT（v3.x 已实现）
 
-#### 2.5.1 结构定义
+> 本节已按**实际实现**改写：早期草案里的「2 字节对齐 / 多维展平 / `LOAD_IND`」没有落地，
+> 下面给出的是 `src/compiler/dataTypes.ts`、`src/compiler/pouScope.ts` 与 `src/engine/vm.ts` 的真实语义。
 
-```ts
-export interface StructField {
-  id: string;
-  name: string;
-  type: TypeRef;
-  offset: number;   // 字节偏移，由布局器计算
-  bits: number;     // 占用位宽（BOOL 为 1）
-}
-
-export interface StructType {
-  id: string;       // 'udt:Motor'
-  name: string;
-  fields: StructField[];
-  sizeBytes: number;
-  align: 1 | 2 | 4;
-}
-
-export interface ArrayType {
-  id: string;
-  element: TypeRef;
-  dims: Array<{ lower: number; upper: number }>;
-  elementSize: number;
-  totalElements: number;
-}
-```
-
-布局规则：
-- `BOOL` 字段打包到同一字节，跨字节不拆分；结构体里的 `BOOL` 之后如果是 `INT`，从下一个偶数偏移开始。
-- 数组元素大小 = 元素类型 `sizeBytes` 向上取偶。
-- 多维数组 `[a..b, c..d]` 展平：`linear = (i−a)*(d−c+1) + (j−c)`。
-
-#### 2.5.2 访问路径
+#### 2.5.1 结构定义（项目级 TYPE 列表）
 
 ```ts
-export interface AccessPath {
-  base: string;                 // 变量 id 或直接地址
-  steps: Array<
-    | { kind: 'index'; operands: Operand[]; lower: number[]; upper: number[] }
-    | { kind: 'field'; fieldId: string }
-    | { kind: 'bit'; bit: number }
-  >;
+export interface ArrayRange { lower: number; upper: number }
+
+export interface UdtFieldDef {
+  id: string;
+  name: string;          // 大小写不敏感，编译期统一大写比较
+  type: string;          // 基本类型或另一个 UDT 名称
+  array?: ArrayRange;    // 该字段是一维数组
 }
+
+export interface UdtDef {
+  id: string;
+  name: string;
+  fields: UdtFieldDef[];
+}
+
+// 项目：project.types?: UdtDef[]
+// 局部变量：LocalVariable { type: 基本类型 | UDT 名称; array?: ArrayRange }
+// 全局变量：Variable { address: 基地址; array?: ArrayRange }
 ```
 
-lowering 策略：
-- 全部 `index` 为常量 ⇒ 编译期算成固定偏移，生成直接 `LOAD/STORE`，零运行期开销。
-- 含变量下标 ⇒ 生成 `INDEX_ADDR`（计算字节偏移到临时槽）+ `LOAD_IND` / `STORE_IND`，并在 `INDEX_ADDR` 上带边界检查（越界 → `R1003`，进入故障态，输出归零）。
-- 字段访问永远编译成常量偏移，不产生运行期查找。
+校验规则（编译期）：
+
+| 码 | 条件 |
+| --- | --- |
+| `E6020` | TYPE / 字段名称为空或重名 |
+| `E6021` | UDT 自引用或互相递归（DFS + 环路径提示） |
+| `E6022` | 字段类型未定义 |
+| `E6023` | 数组上下界非法（`lower > upper`） |
+| `E6024` | 全局数组元素类型与地址区不匹配（位区只能 BOOL；字区只能 INT/DINT/REAL/TIME/WORD） |
+| `E6025` | 全局变量使用 UDT（不支持；UDT 只能作为 POU 局部变量 / FB 字段） |
+| `E6026` | 常量下标越界 |
+| `E6027` | `VAR_TEMP` 声明数组 / UDT |
+| `E6028` | 下标用在非数组、运行期下标出现在 LD 元件、FB 实例数组 / 多维 / 多运行期下标 |
+| `E6029` | UDT 字段不存在 / 引用 UDT 整体 / 字段访问缺少下标 |
+
+#### 2.5.2 布局与对齐（实例区）
+
+实例区沿用 v3 的 **16 字节字段**粒度（T/C/FB 实例字段相同），不额外引入字节级打包：
+
+- 基本类型标量：1 个字段（16 B）。
+- 数组：元素**连续**排布，`stride = 元素字段数`；`ARRAY[0..3] OF Recipe`（Recipe 有 2 个字段）占 8 个字段 = 128 B。
+- UDT：字段按声明顺序排列，每个字段起点 = 前一字段末尾，且天然对齐到 16 B；嵌套 UDT 递归展开，数组字段 `count × stride`。
+- 变量字节偏移 = `字段下标 × 16`；`MemSymbol.byteOffset` / `bits` 直接给出符号级占用。
+- 符号路径：`MAIN.buf[3]`、`MAIN.recipe.temp`；内存映射与交叉引用折叠到变量级（元素数量 + 字节数 + 字段偏移），不逐元素生成符号。
+
+示例（`Recipe { temp: INT; time: TIME }`）：
+
+| 变量 | 字段偏移 | 字段数 | 字节偏移 |
+| --- | --- | --- | --- |
+| `recipes : ARRAY[0..3] OF Recipe` | 0 | 8 | 0 |
+| `active : Recipe` | 8 | 2 | 128 |
+| `buf : ARRAY[0..7] OF INT` | 10 | 8 | 160 |
+
+#### 2.5.3 访问路径与运行期下标
+
+- 常量下标 + 字段访问 ⇒ 编译期折叠成 `local/frame` 或 `word/bit` 操作数，零运行期开销。
+- 运行期下标 ⇒ `INDEX_ADDR` 计算绝对字段下标到临时槽，再 `LOAD_IDX` / `STORE_IDX`：
+
+```text
+INDEX_ADDR  t_addr, i        ; 参数 space/base/lower/upper/stride/offset/variable
+LOAD_IDX    t_value, t_addr  ; 参数 space=local|word
+STORE_IDX   t_addr, value    ; 参数 space=local|word
+```
+
+`INDEX_ADDR` 的边界策略是 **钳制 + 诊断**：`i < lower` 取 `lower`，`i > upper` 取 `upper`，并产生 `R3001`（每次扫描同类诊断只保留一条），然后继续执行。这样既不会越界读写，也不会因一个坏下标让整台设备停机。常量下标越界在编译期直接 `E6026`，不进入运行期。
+
+#### 2.5.4 全局数组
+
+- 位区（I/Q/M）：`BOOL` 数组按位连续，元素 `i` = 基址位 + `(i−lower)`。
+- 字区（IW/QW/MW）：`INT/WORD/TIME` 每元素 1 字，`DINT/REAL` 每元素 2 字。
+- 全局数组参与容量检查（`E4001`），内存映射显示基址、元素数量、步长与字节数。
+- ST 支持常量下标（`MW20[2]`）；运行期下标访问全局数组暂不支持（`E6028` 明确提示改用局部数组）。
+
+#### 2.5.5 仍不支持项
+
+- 多维数组（`ARRAY[a..b, c..d]`）——解析期直接报「仅支持一维」。
+- 全局 UDT 变量（只能声明在 POU 局部变量表，作为 FB 字段 / 实例区数据）。
+- FB 实例数组（`ARRAY[0..3] OF TON`）。
+- 数组 / UDT 作为 `VAR_TEMP`。
+- 梯形图元件中的运行期下标（只支持 `buf[3]` 常量下标；变量下标请在 ST 体中使用）。
+- 数组整体赋值、UDT 整体赋值、UDT 常量初始化列表。
 
 ### 2.6 功能块实例与状态保持
 
@@ -784,11 +821,11 @@ CompileArtifact（可哈希、可缓存、可 diff）
 | --- | --- | --- |
 | `E1xxx` | 语法/结构 | `E1001` 无法识别的元件组合；`E1002` 梯级缺少写入元件；`E1003` 地址格式错误；`E1004` 并联组嵌套超过 1 层；`E1005` 并联组内出现线圈 |
 | `E2xxx` | 名称/作用域 | `E2001` 未定义变量；`E2002` 重复定义；`E2003` 未声明的 POU；`E2004` 递归调用；`E2005` 结构体无此字段；`E2006` 调用深度超限 |
-| `E3xxx` | 类型 | `E3001` 赋值类型不匹配；`E3002` 运算类型不支持；`E3003` 数组下标越界（常量）；`E3005` 禁止隐式降位；`E3006` 实参类型不匹配；`E3007` 函数缺少返回值；`E3010` 写入只读区 |
+| `E3xxx` | 类型 | `E3001` 赋值类型不匹配；`E3002` 运算类型不支持；`E3005` 禁止隐式降位；`E3006` 实参类型不匹配；`E3007` 函数缺少返回值；`E3010` 写入只读区（v3.x 数组实际使用 `E6023` / `E6026` / `E6028`） |
 | `E4xxx` | 资源 | `E4001` 区容量不足；`E4002` FB 实例超限；`E4003` 临时栈超限；`E4004` 指令数超限；`E4005` 梯级/元件超限 |
 | `E5xxx` | 内部 | `E5001` lowering 失败；`E5002` 优化校验失败；`E5003` 指令选择失败；`E5004` 产物不稳定 |
 | `W2xxx` | 警告 | `W2001` 局部变量遮蔽全局；`W3001` 常量比较恒真/恒假；`W4001` 临时变量未初始化即读 |
-| `R1xxx` | 运行期故障（非编译错误） | `R1001` 除零；`R1002` 整数溢出（v1 饱和）；`R1003` 数组越界；`R1004` 看门狗超时；`R1005` 无效定时器 / 计数器预设 |
+| `R1xxx` | 运行期故障（非编译错误） | `R1001` 除零；`R1002` 整数溢出（v1 饱和）；`R1004` 看门狗超时；`R1005` 无效定时器 / 计数器预设（v3.x 数组越界为 `R3001`，钳制后继续执行） |
 
 **v2 新增诊断码**（2026-12-19）：
 
@@ -1237,7 +1274,22 @@ acc  = 0
 
 **被控对象（仅演示）**：`src/engine/plantModels.ts` 的 `thermal` 场景是一阶热模型——加热功率 `QW0`（0–100%）以增益 `THERMAL_GAIN=3.0` 升温、按 `THERMAL_LOSS=0.05` 向环境（`THERMAL_AMBIENT=25℃`）散热，温度写回 `IW0` 作为 PID 的 PV。模型只用于观察收敛与限幅，不追求物理精度。
 
-### 5.11 运动控制与通讯指令的处理原则
+### 5.11 数组 / UDT 间接访问（v3.x 新增，组 `0x0A`）
+
+| 助记符 | Opcode | 操作数 | 语义 |
+| --- | --- | --- | --- |
+| `INDEX_ADDR` | `0x0144` | dst, index | `dst ← base + (clamp(index) − lower) × stride + offset`；参数 `space=local\|word`、`base`、`lower`、`upper`、`stride`、`offset`、`variable`；越界钳制并产生 `R3001` |
+| `LOAD_IDX` | `0x0A02` | dst, addr | `dst ← fields[frameBase + addr]`（`space=local`）或 `words[area][addr]`（`space=word`） |
+| `STORE_IDX` | `0x0A03` | addr, value | 与 `LOAD_IDX` 对称写入；可选 `c` 作为使能 |
+
+约定：
+
+- 常量下标不会生成上述指令（直接折算成 `local/frame/word/bit` 操作数）。
+- `INDEX_ADDR` 的结果是**字段下标 / 字下标**，不是字节地址；实例区字段固定 16 B，因此 `byteOffset = 字段下标 × 16`。
+- `R3001` 是运行诊断，不改变扫描状态机：钳制后继续执行，输出不会被清零。
+- 指令表 / 交叉引用把 `INDEX_ADDR` 标注为「数组下标 `变量名[表达式]`」，`LOAD_IDX/STORE_IDX` 标注读写来源；`MemSymbol` 提供元素数量、步长、字节数。
+
+### 5.12 运动控制与通讯指令的处理原则
 
 | 组 | 指令 | 判定 | 实现方式 |
 | --- | --- | --- | --- |
@@ -1247,7 +1299,7 @@ acc  = 0
 
 运动模拟的诚实边界：位置积分是"理想伺服"，没有加减速曲线约束、没有跟随误差、没有限位硬停。UI 必须标「虚拟轴（理想模型）」。
 
-### 5.12 明确不做
+### 5.13 明确不做
 
 | 项 | 理由 |
 | --- | --- |
@@ -1308,7 +1360,7 @@ SFC（只读）─► 步骤/转换 ──► 生成布尔表达式 + 顺序逻�
 | 类型规则 | INT/DINT/REAL/WORD/BOOL/TIME；数值提升 `W7001`；收窄 / BOOL / TIME 混用必须显式 `CONV(...)`，否则 `E7005` |
 | 控制流 lowering | IF/CASE/FOR/WHILE 全部生成带标签的 `JMP/JMPC`；FOR 迭代次数编译期校验；WHILE 超限复用 `DIV` 除零诊断触发一次 `R1001` 后退出；FUNCTION 在调用点内联，不新增 VM 调用帧 |
 | 诊断 | `E7001–E7013` / `W7001–W7004`（附录 A.2）；语义错误复用 `E6018/E6014/E6016/E6010/E3010/E3014/E6001` |
-| 不支持 | 数组 / UDT / STRUCT / SFC / 指针 / 字符串 / POU 体内变量声明；写出即 `E7003`，不静默忽略 |
+| 不支持 | 多维数组 / 指针 / 字符串 / SFC / POU 体内变量声明；数组下标、UDT 字段、`TYPE` 已在 POU 变量区支持，多维等写法给出 `E7003` / `E6028` 明确提示 |
 | UI | ST 页签（行号、错误行 / 警告行高亮、诊断列表点击跳行）；LD POU 显示自动生成预览，一键「转为 ST 体」走 Diff 确认；手机端 390×844 无横向溢出、控件 ≥44px |
 | 等价性 | `FB_Conveyor`（ST）与 `FB_Conveyor_LD`（LD）同接口同扫描顺序，`node scripts/st-equivalence.mjs` 对拍 31 个扫描 0 差异；ST 29 条指令 / LD 27 条指令 |
 
@@ -1865,7 +1917,8 @@ P1 与 P0 可以部分并行（IR 类型定义、地址换算可以先写），�
 | `E2007` | error | 定时器实例「{name}」被 {n} 处调用绑定。请为每处调用声明独立实例。 |
 | `E3001` | error | 第 {rung} 梯级：{target} 的类型是 {to}，不能接收 {from} 类型的值。请显式转换或修改变量类型。 |
 | `E3002` | error | 运算符「{op}」不支持类型 {type}。可用类型：{list}。 |
-| `E3003` | error | 数组下标 {index} 超出范围 [{lower}..{upper}]。 |
+| `E6026` | error | 数组「{name}」的常量下标 {index} 越界。声明范围 {lower}..{upper}；请修正。 |
+| `E6029` | error | UDT「{type}」没有字段「{field}」。可用字段：{list}。 |
 | `E3005` | error | 不允许把 {from} 隐式转换为 {to}（会丢失精度）。请使用显式转换。 |
 | `E3006` | error | 功能块「{fb}」的输入「{pin}」需要 {expected}，收到 {actual}。 |
 | `E3007` | error | 函数「{fn}」缺少返回值。请在最后一条语句前给返回值赋值。 |
@@ -1888,7 +1941,7 @@ P1 与 P0 可以部分并行（IR 类型定义、地址换算可以先写），�
 | `W4002` | warning | 定时器实例「{name}」在同一扫描内被多次调用，后一次会覆盖前一次的状态。 |
 | `R1001` | fault | 运行期除零：{detail}。结果为 0，已记录一次故障。 |
 | `R1002` | fault | 运行期整数溢出：{detail}。结果已饱和。 |
-| `R1003` | fault | 运行期数组越界：下标 {index} 超出 [{lower}..{upper}]。 |
+| `R3001` | warning | 运行期数组下标越界：下标 {index} 超出 [{lower}..{upper}]，已钳制为 {clamped}。 |
 | `R1004` | fault | 看门狗超时：单次扫描指令数超过 {max}。已停机并清零输出。 |
 | `R1005` | fault | 定时器 / 计数器预设值无效：{value}。已按边界钳制。 |
 
@@ -1927,7 +1980,7 @@ P1 与 P0 可以部分并行（IR 类型定义、地址换算可以先写），�
 | --- | --- | --- | --- |
 | `E7001` | error | 词法错误：未知字符、时间单位无法识别、块注释未闭合 | 给出 1 起始行列与合法写法 |
 | `E7002` | error | 语法错误：缺 `;`、IF 缺 THEN、缺 END_IF、CASE 缺 OF、FOR 缺 DO 等 | 「位置 + 期望 + 实际 + 动作」，带行列号 |
-| `E7003` | error | 不支持的构造：数组 / UDT / STRUCT / SFC / 指针 / 字符串 / 体内声明块 | 明确说明 ST 子集边界，绝不静默忽略 |
+| `E7003` | error | 不支持的构造：多维数组 / SFC / 指针 / 字符串 / 体内声明块（一维数组与 UDT 字段已在 POU 变量区支持） | 明确说明 ST 子集边界，绝不静默忽略 |
 | `E7004` | error | 赋值目标不可写、把 FB 实例当值、调用写法不合法 | 指出合法左值或调用形式 |
 | `E7005` | error | 赋值 / 运算 / 比较 / CASE 选择器类型不兼容 | 指出目标类型与表达式类型，提示 `CONV(...)` |
 | `E7006` | error | FOR 超 10000 次、按类型调用缺实例、函数参数数量不符 | 要求缩小范围 / 补实例 / 补参数 |

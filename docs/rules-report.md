@@ -2,10 +2,10 @@
 
 > 本文件由 `npm run rules:check`（`scripts/rules-check.mjs`）自动生成，数据来自当前模板与内置规则，禁止手工修改数据表。
 
-- 生成时间：2026-12-19T07:54:47.966Z
-- 内置规则：12 条
+- 生成时间：2026-12-19T09:34:56.074Z
+- 内置规则：16 条
 - 回归模板：电机正反转互锁、传送带延时停止、皮带延时停止（TOF/TP）、恒温箱 PID 调温、指令实验台（v2 运算 / TONR）、交通灯循环、装箱计数与满箱报警、错误示例：缺少互锁 / 双线圈
-- 断言：21 / 21 通过
+- 断言：23 / 23 通过
 
 ## 1. 规则清单
 
@@ -23,6 +23,10 @@
 | word-address-undeclared | 字地址越界 / 未声明 | warning | 否 | 比较触点 / 运算块引用的字地址超出 MW 32 字、IW/QW 8 字容量，或没有在变量表声明，变量表与远程端将无法读到该值。 |
 | pid-output-mapping | PID 输出未映射 / 越界 | warning | 否 | PID 的输出限幅非法、MV 写到只读 IW，或 MV 写入后没有任何比较 / 输出引用时，PID 即使收敛也不会影响被控对象，现场表现为「调了没反应」。 |
 | timer-type-mismatch | 定时器类型与用途不匹配 | warning | 否 | TOF / TP / TONR 与 TON 的完成位语义不同；在驱动梯级之前读取完成位、TP 脉宽小于扫描步长、TONR 缺少复位，都会让延时行为与预期不符。 |
+| array-index-bounds | 数组下标越界 | error | 否 | 常量下标必须落在 ARRAY[lo..hi] 声明范围内；越界会在编译期报 E6026。 |
+| udt-field-check | UDT 字段 / 初始化检查 | warning | 否 | UDT 字段必须存在；声明的 UDT 变量至少要被写入一次，否则运行期值为 0。 |
+| st-address-declared | ST 地址未声明 | error | 否 | ST 体中引用的 X/Y/M/T/C/IW/QW/MW 地址必须先在变量表声明，否则仿真会忽略该地址。 |
+| st-unused-variable | ST 未使用变量 | info | 否 | ST POU 的 VAR / VAR_TEMP / VAR_INPUT 声明后未被引用，通常是重构残留。 |
 
 ## 2. 模板检出矩阵
 
@@ -40,6 +44,10 @@
 | word-address-undeclared | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | pid-output-mapping | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | timer-type-mismatch | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| array-index-bounds | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| udt-field-check | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| st-address-declared | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| st-unused-variable | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 
 ## 3. 错误示例（broken-interlock）实际检出
 
@@ -60,6 +68,10 @@
 - `word-address-undeclared`（字地址越界 / 未声明）：错误示例不含此类缺陷，检出证据见第 5 节夹具。
 - `pid-output-mapping`（PID 输出未映射 / 越界）：错误示例不含此类缺陷，检出证据见第 5 节夹具。
 - `timer-type-mismatch`（定时器类型与用途不匹配）：错误示例不含此类缺陷，检出证据见第 5 节夹具。
+- `array-index-bounds`（数组下标越界）：错误示例不含此类缺陷，检出证据见第 5 节夹具。
+- `udt-field-check`（UDT 字段 / 初始化检查）：错误示例不含此类缺陷，检出证据见第 5 节夹具。
+- `st-address-declared`（ST 地址未声明）：错误示例不含此类缺陷，检出证据见第 5 节夹具。
+- `st-unused-variable`（ST 未使用变量）：错误示例不含此类缺陷，检出证据见第 5 节夹具。
 
 ## 4. 修复器验证（应用补丁后重跑规则）
 
@@ -100,8 +112,8 @@
 
 | 规模 | 元件总数 | 采样次数 | min | avg | p95 | max | 预算 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 规则检查 64 梯级 × 16 元件 | 1024 | 30 | 0.99ms | 1.37ms | 1.82ms | 5.23ms | < 20ms |
-| 扫描引擎 64 梯级 × 16 元件 | 1024 | 30 | 0.361ms | 0.533ms | 0.913ms | 1.010ms | < 8ms |
+| 规则检查 64 梯级 × 16 元件 | 1024 | 30 | 1.37ms | 3.22ms | 4.98ms | 8.22ms | < 20ms |
+| 扫描引擎 64 梯级 × 16 元件 | 1024 | 30 | 0.345ms | 0.507ms | 0.713ms | 0.990ms | < 8ms |
 
 > 地址约定：内部统一保存规范地址 X/Y/M/T/C，界面默认按 I/Q/M 显示（X0 ↔ I0.0、Y0 ↔ Q0.0、M0 ↔ M0.0、T0 ↔ T0），可切换到 X/Y 显示；两种写法共用同一套规则判定。
 
@@ -109,7 +121,7 @@
 
 | 断言 | 结果 | 说明 |
 | --- | --- | --- |
-| 规则注册完整 | PASS | 注册 12 条 / 内置 12 条 |
+| 规则注册完整 | PASS | 注册 16 条 / 内置 16 条 |
 | 错误示例检出双线圈冲突 | PASS | double-coil 1 条 |
 | 错误示例检出缺少互锁 | PASS | missing-interlock 1 条 |
 | 正转示例不误报缺少互锁 | PASS | missing-interlock 0 条 |
@@ -128,8 +140,10 @@
 | 非法地址给出明确中文错误 | PASS | I/Q/M 的位号只能是 0–7，例如 I0.0；收到「I0.8」；地址超出范围：I 区仅 I0.0 ~ I2.1（共 18 点）；地址格式应为 I0.0 / Q0.0 / M0.0 / T0 / C0 / MW0（也兼容 X0 / Y0 / M0）；地址不能为空 |
 | I/Q 与 X/Y 写法规则判定一致 | PASS | 规范地址序列一致=true；问题签名一致=true（0 条） |
 | 并联中再串联 (A·B) ∥ C 求值正确 | PASS | A·B 成立 → 输出=true；A 单独不成立 → 不输出=false；C 单独成立 → 输出=true；两条支路都成立 → 输出=true |
-| 性能 64 梯级 × 16 元件 < 20ms | PASS | avg 1.37ms / p95 1.82ms / max 5.23ms |
-| 扫描性能 64 梯级 × 16 元件单次 < 8ms | PASS | avg 0.533ms / p95 0.913ms / max 1.010ms |
+| 数组 / UDT / ST 规则：越界、字段不存在、ST 未声明地址、ST 未使用变量均可检出 | PASS | array-index-bounds, st-address-declared, udt-field-check, st-unused-variable |
+| UDT 变量未初始化：warning 而不是静默通过 | PASS | UDT 变量未初始化：MAIN.recipe |
+| 性能 64 梯级 × 16 元件 < 20ms | PASS | avg 3.22ms / p95 4.98ms / max 8.22ms |
+| 扫描性能 64 梯级 × 16 元件单次 < 8ms | PASS | avg 0.507ms / p95 0.713ms / max 0.990ms |
 
 ## 9. 构建验证
 
