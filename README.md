@@ -5,10 +5,12 @@
 LadderMind AI 是**纯前端单页应用**，无后端、无数据库、无登录。桌面端是四窗口工作台（梯形图编辑 / PLC 实时仿真 / AI Copilot / 变量表），手机端是同一个应用的移动布局（五 Tab，可编程 + 可远程操作）。两端共用同一份 `LadderProject` 数据模型与同一套 store。
 
 - 在线体验：**https://lxh407.github.io/LadderMind-AI/** （GitHub Pages，推 main 自动部署）
+- 演示视频：**https://lxh407.github.io/LadderMind-AI/video/laddermind-demo-3min.mp4** ｜ [仓库内 MP4](docs/video/laddermind-demo-3min.mp4)（3 分钟，1440×900 / 30fps，关键帧见 `docs/video/keyframes/`）
 - 代码仓库：**https://github.com/LXH407/LadderMind-AI**
 - 大赛赛道：**学习科研**
 - 设计文档：[docs/design.md](docs/design.md)
 - 大赛提交材料：[docs/submission.md](docs/submission.md)
+- 截图索引：[docs/screenshots/README.md](docs/screenshots/README.md)
 
 ---
 
@@ -557,12 +559,64 @@ node tools/gateway-stub/gateway-stub.mjs --port 8090 --ws-path /ws --token <可�
 | 样式 | 原生 CSS + CSS 变量令牌，白色主题，无 UI 组件库 / 无 Tailwind / 无 CSS-in-JS |
 | 状态 | 自研 ~60 行 `createStore` + `useSyncExternalStore` 选择器订阅 |
 | 持久化 | localStorage（带版本号与迁移链）+ 项目 JSON 导入导出 |
-| 仿真 | 纯 JS 离散扫描周期引擎（读输入 → 执行梯级 → 写输出 → 更新定时器） |
+| 仿真 | 离散扫描周期引擎：编译器产出 IR，VM 逐条执行（旧解释引擎保留为回退与对拍基线） |
 | 部署 | 纯静态 `dist/`，无服务端代码 |
 
-分层与依赖方向：`types` → `utils` / `constants` → `engine` / `rules` / `ai` / `remote` / `adapters` / `templates` → `store` → `features`。逻辑层不 import 视图层与 store，输入输出都是普通对象，便于单测与替换。
+分层与依赖方向：`types` → `utils` / `constants` → `engine` / `compiler` / `st` / `rules` / `ai` / `remote` / `adapters` / `templates` → `store` → `features`。逻辑层不 import 视图层与 store，输入输出都是普通对象，便于单测与替换。
 
 「零后端」的代价与补偿：AI Key 可选（无 Key 走演示 Provider）；远程同步不需要自建服务器（MQTT over WebSocket + 本地 BroadcastChannel 兜底）；数据只存在浏览器本地（导入导出 JSON 作为交换格式）。
+
+### 1. 编译流水线（LD / ST → IR → VM）
+
+```
+LadderProject（pous[] · types[] · variables[] · libraries[]）
+        │  ① 语义 / 类型检查：地址区、类型匹配、数组边界、UDT 字段、库依赖
+        ▼
+    IR（类型化三地址指令 + 基本块 + 符号表 + 实例槽 / 临时帧）
+        │  ② 发射（emit）
+        ├──────────► 指令表 listing      → 工程视图「指令表」（电机模板 62 行）
+        ├──────────► 交叉引用 crossRef   → 工程视图「交叉引用」
+        ├──────────► 内存映射 memoryMap  → 工程视图「内存映射」
+        └──────────► 指纹 fingerprint    → 版本比较 / 编译缓存键
+        │  ③ 执行
+        ▼
+   VM（读输入映像 → CALL/RET + 实例区 + VAR_TEMP → 写输出映像 → T/C/PID/字区）
+```
+
+- **唯一编译入口**：`compileProject(project)`。工程视图、VM、版本比较读的是同一份产物，不存在「界面一套、执行一套」。
+- **LD 与 ST 同构**：LD 行式模型与 ST 源码都降为同一指令集，VM 不新增执行路径；`node scripts/st-equivalence.mjs` 对同一工艺的 LD / ST 两版逐扫描对拍 31 个扫描 0 差异。
+- **确定性**：扫描期不做字符串解析、不分配业务对象；同输入同项目 → 同指纹 → 同指令流。
+- **失败保护**：编译有 error 或 VM 运行期抛异常时不执行编译产物，自动回退旧解释引擎并保留仿真。
+
+### 2. 模块表
+
+| 模块 | 职责 | 关键入口 |
+| --- | --- | --- |
+| `src/types/` | 全量类型契约（项目 / POU / 指令 / 仿真 / 远程 / 库） | `types/index.ts` |
+| `src/compiler/` | 语义与类型检查、内存布局、LD 降级、指令表 / 交叉引用 / 内存映射 / 指纹 | `compiler/index.ts` → `compileProject()` |
+| `src/ir/` | IR 指令定义、操作码、类型引用 | `ir/ops.ts` |
+| `src/st/` | ST 词法 / 语法 / AST / 语义 / 降为 IR | `st/lexer.ts`、`st/parser.ts`、`st/lower.ts` |
+| `src/engine/` | 扫描周期、VM、定时器 / 计数器 / PID / 字区、被控对象模型 | `engine/scanCycle.ts`、`engine/vm.ts` |
+| `src/features/fbd/` | FBD 自动布局、画布、有限编辑 | `fbd/layout.ts`、`fbd/FbdCanvas.tsx` |
+| `src/features/il/` | 指令表 → IL 文本映射（只读） | `il/ilMap.ts` |
+| `src/features/engineering/` | 指令表 / 交叉引用 / 内存映射 / 版本比较面板 | `engineering/EngineeringDialog.tsx` |
+| `src/library/`、`src/fblib/` | 功能块库打包 / 安装 / 冲突 / 指纹；内建 FB 注册 | `library/*`、`fblib/registry.ts` |
+| `src/rules/` | 16 条确定性规则 + 注册表 + 修复器 | `rules/registry.ts` |
+| `src/ai/` | Provider（演示 / OpenAI 兼容 / 规则）、上下文、Diff、盲盒教练、反向导师 | `ai/registry.ts` |
+| `src/remote/` | 配对会话、传输注册表（MQTT / BroadcastChannel / 本地演示）、权限与急停 | `remote/transports.ts` |
+| `src/adapters/` | PLCAdapter 接口、Mock、Modbus 网关适配器、Web Serial 占位 | `adapters/registry.ts` |
+| `src/store/` | 切片（project / sim / ui / ai / remote / log / engineering）、持久化、版本快照 | `store/index.ts` |
+
+### 3. 能力边界（三档）
+
+| 档位 | 能力 |
+| --- | --- |
+| **已实现（可演示）** | IR + 编译器 + VM；多 POU / 功能块 / 实例区 / `VAR_TEMP`；ST 前端（IF/CASE/FOR/WHILE、FB 调用、数组 / UDT）；数组与 UDT 类型系统；TON / TOF / TP / TONR、CTU / CTD / CTUD、比较 / 运算 / 移位 / 转换、PID；LD 可编辑、ST 可编辑、FBD 有限编辑、IL 只读；工程视图（指令表 / 交叉引用 / 内存映射 / 版本比较）；功能块库；16 条规则；AI 三 Provider；盲盒 + 教练；手机远程 + 急停审计；网关适配器链路（stub + e2e） |
+| **接口与模拟** | 模拟 PLC 全功能；Modbus 网关只到「适配器契约」（`npm run gateway:stub` + `node scripts/gateway-e2e.mjs` 21 条断言），**不是厂商协议**；Web Serial 接口存在但浏览器不支持时明确提示；AI Key 可选、仅存本地；恒温箱为一阶热模型 |
+| **明确不支持** | **SFC 未实现**（页签禁用）；**厂商协议 / Modbus 帧编解码 / 下载梯形图 / 读 PLC 程序**；**FBD 自由布线**；**IL 编辑**；后端 / 数据库 / 登录 / 云同步；真实硬件安全认证；阶段 8 扫描磁带 |
+
+完整三档矩阵与语言支持表见 [docs/submission.md §4](docs/submission.md)。
+
 
 ## 四、目录结构
 
@@ -615,6 +669,12 @@ npm run gateway:stub # 本地网关 stub（零第三方依赖，默认 127.0.0.1
 npm run gateway:e2e  # 网关适配器链路端到端验收（自动起 stub + 静态服务 + 无头 Chrome）
 node scripts/compiler-check.mjs # 多 POU / FB 实例编译断言 + 编译与扫描性能采样
 node scripts/shadow-compare.mjs # VM 与旧解释引擎影子对拍（模板随机扫描）
+node scripts/st-equivalence.mjs # ST / LD 等价性逐扫描对拍（31 扫描 0 差异）
+node scripts/shots-pou.mjs     # 多 POU 截图（需先 npx vite preview --port 4177）
+node scripts/shots-st.mjs      # ST 截图
+node scripts/shots-arrays.mjs  # 数组 / UDT 截图
+node scripts/shots-multilang.mjs # FBD / IL / 库截图 + 25 条断言
+node scripts/gateway-e2e.mjs   # 网关 6 张截图 + 21 条断言（与网关 e2e 同脚本）
 ```
 
 首次打开会加载默认示例《电机正反转互锁》（10 梯级 / 14 变量），数据写入 localStorage；之后启动读取本地项目。
@@ -680,13 +740,43 @@ server {
 
 配合 `docs/demo-content.md` 的三组对话剧本（转 ST 并检查互锁 / 为什么 Y0 不亮 / 生成传送带延时停止）使用。
 
-## 八、截图
+## 八、截图与演示视频
 
+> 全量分类索引（93 张，按主题分组、每张一句说明）：**[docs/screenshots/README.md](docs/screenshots/README.md)**。下面按功能线列入口，避免一堆无说明的图片。
+>
 > 全部截图来自本仓库当前版本的实际运行界面（阶段 2–7 完成后统一补拍；v2 指令集截图 2026-12-19 在 1440×900 与 390×844 视口实测）。v2 浏览器验收的原始记录见 [docs/v2-acceptance-report.json](docs/v2-acceptance-report.json)。
 >
 > v5（FBD / IL / 库）的 7 张截图与浏览器断言由 `node scripts/shots-multilang.mjs` 生成：先 `npm run build && npx vite preview --port 4177`，再跑脚本，输出 25 条 PASS/FAIL 与 `docs/screenshots/*.png`。
 >
-> 网关链路的 4 张截图与 21 条断言由 `node scripts/gateway-e2e.mjs` 自动生成（自带 stub + 静态服务 + 无头 Chrome），原始结果见 [docs/screenshots/gateway-e2e-result.json](docs/screenshots/gateway-e2e-result.json)。
+> 网关链路的 6 张截图与 21 条断言由 `node scripts/gateway-e2e.mjs` 自动生成（自带 stub + 静态服务 + 无头 Chrome），原始结果见 [docs/screenshots/gateway-e2e-result.json](docs/screenshots/gateway-e2e-result.json)。
+
+### 演示视频（3 分钟）
+
+| 项 | 内容 |
+| --- | --- |
+| 线上播放 | **https://lxh407.github.io/LadderMind-AI/video/laddermind-demo-3min.mp4**（`video/mp4`，Pages 静态托管） |
+| 仓库文件 | [docs/video/laddermind-demo-3min.mp4](docs/video/laddermind-demo-3min.mp4)（与 `public/video/` 同一文件，供 Pages 构建复制到 `dist/video/`） |
+| 规格 | 1440×900 · 30fps · H.264（yuv420p, faststart）· 约 3 分钟 · ≤ 25MB |
+| 关键帧 | `docs/video/keyframes/01-overview.png` … `07-mobile-estop.png`（7 张） |
+| 录制方式 | `/workspace/submission-video-v3/record.mjs`：选择器 + 文本定位、DOM 事件点击（不用裸坐标）、每步轮询断言、失败重试 ≤3 次并写日志 |
+| 断言日志 | `/workspace/submission-video-v3/logs/assertions.json`（含 PASS / RETRY / FAIL 与耗时） |
+
+> 视频在 Pages 上通过 `public/video/laddermind-demo-3min.mp4` 进入 `dist/`；`docs/video/` 是给仓库读者直接点开的副本。两处内容一致，Git 按内容哈希去重，不会把仓库体积翻倍。
+
+### 按功能线的截图入口
+
+| 功能线 | 代表截图 |
+| --- | --- |
+| 工作台与运行 | [desktop-running.png](docs/screenshots/desktop-running.png) · [capacity-64-rungs.png](docs/screenshots/capacity-64-rungs.png) |
+| 编译器与工程视图 | [engineering-listing.png](docs/screenshots/engineering-listing.png) · [engineering-xref.png](docs/screenshots/engineering-xref.png) · [engineering-memory.png](docs/screenshots/engineering-memory.png) |
+| 多 POU / ST | [pou-list.png](docs/screenshots/pou-list.png) · [fb-two-instances.png](docs/screenshots/fb-two-instances.png) · [st-editor.png](docs/screenshots/st-editor.png) |
+| 语言视图 / 库 | [fbd-motor.png](docs/screenshots/fbd-motor.png) · [il-view.png](docs/screenshots/il-view.png) · [library-conflict.png](docs/screenshots/library-conflict.png) |
+| 数组 / UDT | [recipe-template.png](docs/screenshots/recipe-template.png) · [udt-field-tree.png](docs/screenshots/udt-field-tree.png) |
+| 指令集 / PID | [v2-pid-convergence.png](docs/screenshots/v2-pid-convergence.png) · [v2-tof-waveform.png](docs/screenshots/v2-tof-waveform.png) |
+| 手机远程 | [pairing-desktop.png](docs/screenshots/pairing-desktop.png) · [estop-audit.png](docs/screenshots/estop-audit.png) |
+| 网关适配器 | [gateway-settings-connected.png](docs/screenshots/gateway-settings-connected.png) · [gateway-fallback.png](docs/screenshots/gateway-fallback.png) |
+
+下面保留全量清单（与索引文件同源，便于在 GitHub 文件树内直接跳转）：
 
 | 截图 | 场景 |
 | --- | --- |
@@ -788,7 +878,9 @@ server {
 | [docs/demo-content.md](docs/demo-content.md) | 演示内容包：3 组 AI 对话剧本、错误示例诊断、规则用例表、手机远程旁白、3 分钟评委脚本 |
 | [docs/feature-fault-blind-box.md](docs/feature-fault-blind-box.md) | 阶段 6：故障注入盲盒 + AI 排障教练（5 拍训练闭环、评分、复盘报告） |
 | [docs/feature-reverse-socratic-tutor.md](docs/feature-reverse-socratic-tutor.md) | 阶段 7：反向苏格拉底导师（AI 扮演学不懂的同学、知识点标签、盲区卡片） |
-| [docs/submission.md](docs/submission.md) | 大赛提交材料清单：赛道、主张、演示脚本、创新点、技术要点、截图、开发过程记录表 |
+| [docs/submission.md](docs/submission.md) | 大赛提交材料清单：赛道、主张、演示脚本、三档能力矩阵、技术要点、截图分类、开发过程记录表 |
+| [docs/screenshots/README.md](docs/screenshots/README.md) | 截图分类索引（93 张，按工作台 / 规则 / 编译器 / 多 POU / ST / 数组 / 语言视图 / 指令集 / 手机 / 网关分组） |
+| [docs/video/laddermind-demo-3min.mp4](docs/video/laddermind-demo-3min.mp4) | 3 分钟演示视频（1440×900 / 30fps / H.264），关键帧在 `docs/video/keyframes/` |
 | [docs/deployment.md](docs/deployment.md) | 部署指南：Nginx / Vercel / GitHub Pages、base 推导、环境变量与 AI Key 风险；§10 为**网关适配器链路验证**（stub 接口、地址映射、e2e、厂商协议边界） |
 | [docs/compat-report.md](docs/compat-report.md) | 旧数据兼容性报告：v1/v2 → v3 迁移、I/Q ↔ X/Y 映射断言 |
 | [docs/rules-report.md](docs/rules-report.md) | 规则自检与性能报告：16 条规则断言、地址等价性、64×16 扫描实测 |
